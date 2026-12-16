@@ -1,0 +1,96 @@
+{
+  "type": "excalidraw",
+  "version": 2,
+  "source": "hermes-agent",
+  "elements": [
+    {"type":"text","id":"t_title","x":280,"y":10,"width":400,"height":32,"text":"RAG 知识库平台 总体架构","fontSize":28,"fontFamily":1,"strokeColor":"#1e1e1e","originalText":"RAG 知识库平台 总体架构","autoResize":true},
+
+    {"type":"text","id":"t_legend","x":20,"y":580,"width":300,"height":20,"text":"图例: 🟦 Java 层  🟨 Python Worker  🟩 存储  🟧 外部服务","fontSize":14,"fontFamily":1,"strokeColor":"#757575","originalText":"图例: 🟦 Java 层  🟨 Python Worker  🟩 存储  🟧 外部服务","autoResize":true},
+
+    {"type":"rectangle","id":"zone_frontend","x":30,"y":50,"width":740,"height":60,"roundness":{"type":3},"backgroundColor":"#e7f5ff","fillStyle":"solid","strokeColor":"#1e1e1e","strokeWidth":1.5,"boundElements":[{"id":"t_zone_f","type":"text"}]},
+    {"type":"text","id":"t_zone_f","x":320,"y":55,"width":160,"height":20,"text":"前端 (Vue / ai-rag-web)","fontSize":16,"fontFamily":1,"strokeColor":"#1e1e1e","textAlign":"center","verticalAlign":"middle","containerId":"zone_frontend","originalText":"前端 (Vue / ai-rag-web)","autoResize":true},
+
+    {"type":"arrow","id":"a_fe2java","x":400,"y":110,"width":1,"height":30,"points":[[0,0],[0,30]],"endArrowhead":"arrow","strokeColor":"#1e1e1e","boundElements":[{"id":"t_a1","type":"text"}]},
+    {"type":"text","id":"t_a1","x":380,"y":112,"width":80,"height":20,"text":"HTTP API","fontSize":14,"fontFamily":1,"strokeColor":"#1e1e1e","textAlign":"center","verticalAlign":"middle","containerId":"a_fe2java","originalText":"HTTP API","autoResize":true},
+
+    {"type":"rectangle","id":"zone_java","x":30,"y":145,"width":740,"height":220,"roundness":{"type":3},"backgroundColor":"#dbe4ff","fillStyle":"solid","strokeColor":"#1e1e1e","strokeWidth":1,"strokeStyle":"dashed","boundElements":[{"id":"t_zone_j","type":"text"}]},
+    {"type":"text","id":"t_zone_j","x":270,"y":148,"width":220,"height":18,"text":"Java 服务层 (ai-rag-service-java)","fontSize":14,"fontFamily":1,"strokeColor":"#495057","textAlign":"center","verticalAlign":"middle","containerId":"zone_java","originalText":"Java 服务层 (ai-rag-service-java)","autoResize":true},
+
+    {"type":"rectangle","id":"r_ctrl","x":50,"y":175,"width":140,"height":55,"roundness":{"type":3},"backgroundColor":"#a5d8ff","fillStyle":"solid","strokeColor":"#1e1e1e","boundElements":[{"id":"t_ctrl","type":"text"}]},
+    {"type":"text","id":"t_ctrl","x":55,"y":185,"width":130,"height":20,"text":"REST Controllers","fontSize":16,"fontFamily":1,"strokeColor":"#1e1e1e","textAlign":"center","verticalAlign":"middle","containerId":"r_ctrl","originalText":"REST Controllers","autoResize":true},
+
+    {"type":"arrow","id":"a1","x":190,"y":202,"width":60,"height":1,"points":[[0,0],[60,0]],"endArrowhead":"arrow"},
+
+    {"type":"rectangle","id":"r_use","x":250,"y":175,"width":140,"height":55,"roundness":{"type":3},"backgroundColor":"#a5d8ff","fillStyle":"solid","strokeColor":"#1e1e1e","boundElements":[{"id":"t_use","type":"text"}]},
+    {"type":"text","id":"t_use","x":255,"y":185,"width":130,"height":20,"text":"UseCases","fontSize":16,"fontFamily":1,"strokeColor":"#1e1e1e","textAlign":"center","verticalAlign":"middle","containerId":"r_use","originalText":"UseCases","autoResize":true},
+
+    {"type":"arrow","id":"a2","x":390,"y":202,"width":60,"height":1,"points":[[0,0],[60,0]],"endArrowhead":"arrow"},
+
+    {"type":"rectangle","id":"r_svc","x":450,"y":175,"width":140,"height":55,"roundness":{"type":3},"backgroundColor":"#a5d8ff","fillStyle":"solid","strokeColor":"#1e1e1e","boundElements":[{"id":"t_svc","type":"text"}]},
+    {"type":"text","id":"t_svc","x":455,"y":185,"width":130,"height":20,"text":"Domain Services","fontSize":16,"fontFamily":1,"strokeColor":"#1e1e1e","textAlign":"center","verticalAlign":"middle","containerId":"r_svc","originalText":"Domain Services","autoResize":true},
+
+    {"type":"arrow","id":"a3","x":520,"y":205,"width":60,"height":60,"points":[[0,0],[60,50]],"endArrowhead":"arrow"},
+
+    {"type":"rectangle","id":"r_gw","x":610,"y":245,"width":140,"height":50,"roundness":{"type":3},"backgroundColor":"#ffd8a8","fillStyle":"solid","strokeColor":"#1e1e1e","boundElements":[{"id":"t_gw","type":"text"}]},
+    {"type":"text","id":"t_gw","x":615,"y":253,"width":130,"height":20,"text":"Gateway 层","fontSize":16,"fontFamily":1,"strokeColor":"#1e1e1e","textAlign":"center","verticalAlign":"middle","containerId":"r_gw","originalText":"Gateway 层","autoResize":true},
+
+    {"type":"rectangle","id":"r_mcp","x":170,"y":250,"width":130,"height":50,"roundness":{"type":3},"backgroundColor":"#d0bfff","fillStyle":"solid","strokeColor":"#1e1e1e","boundElements":[{"id":"t_mcp","type":"text"}]},
+    {"type":"text","id":"t_mcp","x":175,"y":258,"width":120,"height":20,"text":"MCP Service","fontSize":16,"fontFamily":1,"strokeColor":"#1e1e1e","textAlign":"center","verticalAlign":"middle","containerId":"r_mcp","originalText":"MCP Service","autoResize":true},
+
+    {"type":"rectangle","id":"r_auth","x":50,"y":250,"width":100,"height":50,"roundness":{"type":3},"backgroundColor":"#ffc9c9","fillStyle":"solid","strokeColor":"#1e1e1e","boundElements":[{"id":"t_auth","type":"text"}]},
+    {"type":"text","id":"t_auth","x":55,"y":258,"width":90,"height":20,"text":"Auth / ACL","fontSize":16,"fontFamily":1,"strokeColor":"#1e1e1e","textAlign":"center","verticalAlign":"middle","containerId":"r_auth","originalText":"Auth / ACL","autoResize":true},
+
+    {"type":"rectangle","id":"r_permission","x":320,"y":250,"width":130,"height":50,"roundness":{"type":3},"backgroundColor":"#c3fae8","fillStyle":"solid","strokeColor":"#1e1e1e","boundElements":[{"id":"t_perm","type":"text"}]},
+    {"type":"text","id":"t_perm","x":325,"y":258,"width":120,"height":20,"text":"kb_member 权限","fontSize":14,"fontFamily":1,"strokeColor":"#1e1e1e","textAlign":"center","verticalAlign":"middle","containerId":"r_permission","originalText":"kb_member 权限","autoResize":true},
+
+    {"type":"arrow","id":"a_java2py","x":680,"y":295,"width":1,"height":50,"points":[[0,0],[0,50]],"endArrowhead":"arrow","strokeColor":"#e67700","boundElements":[{"id":"t_java2py","type":"text"}]},
+    {"type":"text","id":"t_java2py","x":662,"y":305,"width":80,"height":16,"text":"HTTP 调用","fontSize":14,"fontFamily":1,"strokeColor":"#e67700","textAlign":"center","verticalAlign":"middle","containerId":"a_java2py","originalText":"HTTP 调用","autoResize":true},
+
+    {"type":"rectangle","id":"zone_py","x":30,"y":380,"width":740,"height":180,"roundness":{"type":3},"backgroundColor":"#fff9db","fillStyle":"solid","strokeColor":"#1e1e1e","strokeWidth":1,"strokeStyle":"dashed","boundElements":[{"id":"t_zone_py","type":"text"}]},
+    {"type":"text","id":"t_zone_py","x":260,"y":383,"width":240,"height":18,"text":"Python Worker 层 (ai-rag-service-python)","fontSize":14,"fontFamily":1,"strokeColor":"#495057","textAlign":"center","verticalAlign":"middle","containerId":"zone_py","originalText":"Python Worker 层 (ai-rag-service-python)","autoResize":true},
+
+    {"type":"rectangle","id":"r_ingest","x":50,"y":408,"width":160,"height":60,"roundness":{"type":3},"backgroundColor":"#fff3bf","fillStyle":"solid","strokeColor":"#1e1e1e","boundElements":[{"id":"t_ingest","type":"text"}]},
+    {"type":"text","id":"t_ingest","x":55,"y":415,"width":150,"height":20,"text":"入库流水线","fontSize":16,"fontFamily":1,"strokeColor":"#1e1e1e","textAlign":"center","verticalAlign":"middle","containerId":"r_ingest","originalText":"入库流水线","autoResize":true},
+    {"type":"text","id":"t_ingest2","x":55,"y":440,"width":150,"height":16,"text":"解析→清洗→分片→Embed","fontSize":13,"fontFamily":1,"strokeColor":"#495057","originalText":"解析→清洗→分片→Embed","autoResize":true},
+
+    {"type":"arrow","id":"a_i1","x":210,"y":438,"width":40,"height":1,"points":[[0,0],[40,0]],"endArrowhead":"arrow"},
+
+    {"type":"rectangle","id":"r_search","x":260,"y":408,"width":160,"height":60,"roundness":{"type":3},"backgroundColor":"#fff3bf","fillStyle":"solid","strokeColor":"#1e1e1e","boundElements":[{"id":"t_search","type":"text"}]},
+    {"type":"text","id":"t_search","x":265,"y":415,"width":150,"height":20,"text":"检索增强","fontSize":16,"fontFamily":1,"strokeColor":"#1e1e1e","textAlign":"center","verticalAlign":"middle","containerId":"r_search","originalText":"检索增强","autoResize":true},
+    {"type":"text","id":"t_search2","x":265,"y":440,"width":150,"height":16,"text":"多路召回→Rerank→改写","fontSize":13,"fontFamily":1,"strokeColor":"#495057","originalText":"多路召回→Rerank→改写","autoResize":true},
+
+    {"type":"rectangle","id":"r_ocr","x":440,"y":408,"width":160,"height":60,"roundness":{"type":3},"backgroundColor":"#fff3bf","fillStyle":"solid","strokeColor":"#1e1e1e","boundElements":[{"id":"t_ocr","type":"text"}]},
+    {"type":"text","id":"t_ocr","x":445,"y":415,"width":150,"height":20,"text":"OCR / 多模态","fontSize":16,"fontFamily":1,"strokeColor":"#1e1e1e","textAlign":"center","verticalAlign":"middle","containerId":"r_ocr","originalText":"OCR / 多模态","autoResize":true},
+    {"type":"text","id":"t_ocr2","x":445,"y":440,"width":150,"height":16,"text":"PaddleOCR + LLM描述","fontSize":13,"fontFamily":1,"strokeColor":"#495057","originalText":"PaddleOCR + LLM描述","autoResize":true},
+
+    {"type":"rectangle","id":"r_task","x":620,"y":408,"width":130,"height":60,"roundness":{"type":3},"backgroundColor":"#fff3bf","fillStyle":"solid","strokeColor":"#1e1e1e","boundElements":[{"id":"t_task","type":"text"}]},
+    {"type":"text","id":"t_task","x":625,"y":415,"width":120,"height":20,"text":"任务消费","fontSize":16,"fontFamily":1,"strokeColor":"#1e1e1e","textAlign":"center","verticalAlign":"middle","containerId":"r_task","originalText":"任务消费","autoResize":true},
+    {"type":"text","id":"t_task2","x":625,"y":440,"width":120,"height":16,"text":"状态机+重试","fontSize":13,"fontFamily":1,"strokeColor":"#495057","originalText":"状态机+重试","autoResize":true},
+
+    {"type":"arrow","id":"a_py2storage","x":400,"y":475,"width":1,"height":50,"points":[[0,0],[0,50]],"endArrowhead":"arrow"},
+
+    {"type":"rectangle","id":"zone_storage","x":30,"y":530,"width":740,"height":45,"roundness":{"type":3},"backgroundColor":"#d3f9d8","fillStyle":"solid","strokeColor":"#1e1e1e","strokeWidth":1,"strokeStyle":"dashed","boundElements":[{"id":"t_zone_s","type":"text"}]},
+    {"type":"text","id":"t_zone_s","x":300,"y":533,"width":200,"height":18,"text":"存储层","fontSize":14,"fontFamily":1,"strokeColor":"#495057","textAlign":"center","verticalAlign":"middle","containerId":"zone_storage","originalText":"存储层","autoResize":true},
+
+    {"type":"rectangle","id":"r_mysql","x":50,"y":538,"width":90,"height":30,"roundness":{"type":3},"backgroundColor":"#b2f2bb","fillStyle":"solid","strokeColor":"#1e1e1e"},
+    {"type":"text","id":"t_mysql","x":55,"y":540,"width":80,"height":20,"text":"MySQL","fontSize":14,"fontFamily":1,"strokeColor":"#1e1e1e","textAlign":"center","verticalAlign":"middle","containerId":"r_mysql","originalText":"MySQL","autoResize":true},
+
+    {"type":"rectangle","id":"r_qdrant","x":170,"y":538,"width":90,"height":30,"roundness":{"type":3},"backgroundColor":"#b2f2bb","fillStyle":"solid","strokeColor":"#1e1e1e"},
+    {"type":"text","id":"t_qdrant","x":175,"y":540,"width":80,"height":20,"text":"Qdrant","fontSize":14,"fontFamily":1,"strokeColor":"#1e1e1e","textAlign":"center","verticalAlign":"middle","containerId":"r_qdrant","originalText":"Qdrant","autoResize":true},
+
+    {"type":"rectangle","id":"r_es","x":290,"y":538,"width":90,"height":30,"roundness":{"type":3},"backgroundColor":"#b2f2bb","fillStyle":"solid","strokeColor":"#1e1e1e"},
+    {"type":"text","id":"t_es","x":295,"y":540,"width":80,"height":20,"text":"ES / BM25","fontSize":14,"fontFamily":1,"strokeColor":"#1e1e1e","textAlign":"center","verticalAlign":"middle","containerId":"r_es","originalText":"ES / BM25","autoResize":true},
+
+    {"type":"rectangle","id":"r_minio","x":410,"y":538,"width":90,"height":30,"roundness":{"type":3},"backgroundColor":"#b2f2bb","fillStyle":"solid","strokeColor":"#1e1e1e"},
+    {"type":"text","id":"t_minio","x":415,"y":540,"width":80,"height":20,"text":"MinIO","fontSize":14,"fontFamily":1,"strokeColor":"#1e1e1e","textAlign":"center","verticalAlign":"middle","containerId":"r_minio","originalText":"MinIO","autoResize":true},
+
+    {"type":"rectangle","id":"r_redis","x":530,"y":538,"width":90,"height":30,"roundness":{"type":3},"backgroundColor":"#b2f2bb","fillStyle":"solid","strokeColor":"#1e1e1e"},
+    {"type":"text","id":"t_redis","x":535,"y":540,"width":80,"height":20,"text":"Redis","fontSize":14,"fontFamily":1,"strokeColor":"#1e1e1e","textAlign":"center","verticalAlign":"middle","containerId":"r_redis","originalText":"Redis","autoResize":true},
+
+    {"type":"rectangle","id":"r_ext","x":650,"y":538,"width":100,"height":30,"roundness":{"type":3},"backgroundColor":"#ffd8a8","fillStyle":"solid","strokeColor":"#1e1e1e"},
+    {"type":"text","id":"t_ext","x":655,"y":540,"width":90,"height":20,"text":"外部LLM","fontSize":14,"fontFamily":1,"strokeColor":"#1e1e1e","textAlign":"center","verticalAlign":"middle","containerId":"r_ext","originalText":"外部LLM","autoResize":true}
+  ],
+  "appState": {
+    "viewBackgroundColor": "#ffffff"
+  }
+}

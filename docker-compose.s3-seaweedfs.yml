@@ -1,0 +1,56 @@
+# SeaweedFS 后端 override（S3 gateway 模式）
+#
+# 用法（与主文件一起使用）：
+#   docker compose -f docker-compose.yml -f docker-compose.s3-seaweedfs.yml up -d
+#
+# 设计要点：
+#   - 单容器同时跑 master(9333) + volume(9080) + s3 gateway(9000)
+#   - 服务名仍为 minio，内部 endpoint 保持 http://minio:9000，应用无需改代码/配置
+#   - SeaweedFS 的 S3 身份来自 s3.json，这里由 entrypoint 从 S3_* 环境变量动态生成
+#   - SeaweedFS 需要预建 bucket，minio-init 替换为 weed shell（mc 不适用）
+#   - 数据卷沿用 minio-data，但格式与 MinIO 不兼容：切换后端不要复用旧数据卷
+services:
+  minio:
+    image: chrislusf/seaweedfs:4.47
+    container_name: airag-seaweedfs
+    entrypoint: ["/bin/sh", "/etc/airag/entrypoint.sh"]
+    command:
+      - server
+      - -dir=/data
+      - -ip.bind=0.0.0.0
+      - -master.port=9333
+      - -volume.port=9080
+      - -s3
+      - -s3.port=9000
+      - -s3.config=/tmp/airag-s3.json
+      - -s3.allowEmptyFolder=true
+      - -s3.allowDeleteBucketNotEmpty=true
+    volumes:
+      - ./deploy/seaweedfs/entrypoint.sh:/etc/airag/entrypoint.sh:ro
+    # SeaweedFS 没有 MinIO 的 9001 控制台，覆盖继承的映射，改为暴露 master UI
+    ports: !override
+      - "${S3_PORT:-9000}:9000"
+      - "${SEAWEEDFS_MASTER_PORT:-9333}:9333"
+    healthcheck:
+      test: ["CMD", "weed", "ping", "-master=127.0.0.1:9333"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  minio-init:
+    image: chrislusf/seaweedfs:4.47
+    container_name: airag-seaweedfs-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        until weed ping -master=minio:9333 >/dev/null 2>&1; do
+          echo "[airag] waiting for SeaweedFS master..."; sleep 2
+        done
+        echo "s3.bucket.create -name ${S3_BUCKET:-ai-rag}" | weed shell -master=minio:9333
+        echo "s3.bucket.create -name ${LANGFUSE_S3_EVENT_UPLOAD_BUCKET:-langfuse-events}" | weed shell -master=minio:9333
+        echo "[airag] SeaweedFS buckets ready"

@@ -1,0 +1,43 @@
+# Docker 构建上下文排除规则
+# context: ./ai-rag-service-python （见 docker-compose.yml）
+# 目的：防止本地密钥/大卷进镜像层，同时避免构建期 .env 覆盖运行期环境变量。
+
+# ① 敏感配置（最高优先级）
+#    .env 内含真实 MYSQL_PASSWORD 等；且 app/main.py 用
+#    load_dotenv(".env", override=True)，镜像里若带此文件会覆盖
+#    compose 通过 env_file/environment 注入的运行期配置。
+.env
+.env.*
+
+# ② 本地虚拟环境与 Python 缓存（宿主机 .venv 是 Windows 版，容器内不可用）
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ③ 日志与本地调试产物
+logs/
+*.log
+probe_routes.py
+test_env.py
+
+# ④ 运行非必需（镜像 CMD 只需 requirements.txt + app/）
+tests/
+docs/
+scripts/
+setup-*.ps1
+setup-*.sh
+start.sh
+
+# ⑤ VCS / CI / 文档
+.git/
+.gitignore
+.gitlab-ci.yml
+AGENTS.md
+README.md
+
+# 本文件自身无需进镜像
+.dockerignore

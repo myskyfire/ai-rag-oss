@@ -1,0 +1,22 @@
+AI-RAG 企业级知识库平台
+Copyright 2026 The AI-RAG Authors
+
+本项目采用 Apache License 2.0 授权，详见 LICENSE 文件。
+
+─────────────────────────────────────────────────────────────
+
+本项目基于以下开源项目构建，特此致谢：
+
+Spring Boot (https://spring.io/projects/spring-boot) — Apache-2.0
+Spring AI (https://spring.io/projects/spring-ai) — Apache-2.0
+MyBatis-Plus (https://baomidou.com/) — Apache-2.0
+Sa-Token (https://sa-token.cc/) — Apache-2.0
+Druid (https://github.com/alibaba/druid) — Apache-2.0
+Hutool (https://hutool.cn/) — MulanPSL-2.0
+FastAPI (https://fastapi.tiangolo.com/) — MIT
+Unstructured (https://github.com/Unstructured-IO/unstructured) — Apache-2.0
+Vue.js (https://vuejs.org/) — MIT
+Vite (https://vitejs.dev/) — MIT
+Ant Design Vue (https://antdv.com/) — MIT
+Qdrant (https://qdrant.tech/) — Apache-2.0
+MinIO (https://min.io/) — AGPL-3.0（作为独立服务使用）

@@ -1,0 +1,11 @@
+node_modules
+.idea
+yarn.lock
+.DS_Store
+dist
+dist-ssr
+*.local
+
+html/
+
+.codegraph/

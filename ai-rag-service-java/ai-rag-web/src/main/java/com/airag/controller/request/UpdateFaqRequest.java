@@ -1,0 +1,40 @@
+package com.airag.controller.request;
+
+public class UpdateFaqRequest {
+
+    private String question;
+    private String answer;
+    private String answerSteps;
+    private String faqCategory;
+    private String productLine;
+    private String visibilityScope;
+    private String questionAlias;
+    private String negativeQuestions;
+    private String reviewStatus;
+    private String effectiveFrom;
+    private String effectiveTo;
+
+    public String getQuestion() { return question; }
+    public void setQuestion(String question) { this.question = question; }
+    public String getAnswer() { return answer; }
+    public void setAnswer(String answer) { this.answer = answer; }
+    public String getAnswerSteps() { return answerSteps; }
+    public void setAnswerSteps(String answerSteps) { this.answerSteps = answerSteps; }
+    public String getFaqCategory() { return faqCategory; }
+    public void setFaqCategory(String faqCategory) { this.faqCategory = faqCategory; }
+    public String getProductLine() { return productLine; }
+    public void setProductLine(String productLine) { this.productLine = productLine; }
+    public String getVisibilityScope() { return visibilityScope; }
+    public void setVisibilityScope(String visibilityScope) { this.visibilityScope = visibilityScope; }
+
+    public String getQuestionAlias() { return questionAlias; }
+    public void setQuestionAlias(String questionAlias) { this.questionAlias = questionAlias; }
+    public String getNegativeQuestions() { return negativeQuestions; }
+    public void setNegativeQuestions(String negativeQuestions) { this.negativeQuestions = negativeQuestions; }
+    public String getReviewStatus() { return reviewStatus; }
+    public void setReviewStatus(String reviewStatus) { this.reviewStatus = reviewStatus; }
+    public String getEffectiveFrom() { return effectiveFrom; }
+    public void setEffectiveFrom(String effectiveFrom) { this.effectiveFrom = effectiveFrom; }
+    public String getEffectiveTo() { return effectiveTo; }
+    public void setEffectiveTo(String effectiveTo) { this.effectiveTo = effectiveTo; }
+}

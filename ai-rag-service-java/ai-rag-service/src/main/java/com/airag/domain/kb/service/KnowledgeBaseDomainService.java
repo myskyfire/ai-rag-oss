@@ -1,0 +1,655 @@
+package com.airag.domain.kb.service;
+
+import cn.hutool.json.JSONObject;
+import cn.hutool.json.JSONUtil;
+import com.airag.common.constant.ErrorCodes;
+import com.airag.common.exception.BizException;
+import com.airag.common.response.PageVO;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.airag.domain.item.service.KnowledgeItemDomainService;
+import com.airag.domain.kb.dto.CreateKnowledgeBaseCommand;
+import com.airag.domain.kb.dto.UpdateKnowledgeBaseCommand;
+import com.airag.domain.kb.vo.KbConfigVO;
+import com.airag.domain.kb.vo.KbMemberVO;
+import com.airag.domain.kb.vo.KnowledgeBaseDetailVO;
+import com.airag.domain.kb.vo.KnowledgeBaseSummaryVO;
+import com.airag.domain.permission.service.AclVersionService;
+import com.airag.domain.team.service.TeamDomainService;
+import com.airag.infrastructure.entity.KbMemberEntity;
+import com.airag.infrastructure.entity.KnowledgeBaseEntity;
+import com.airag.infrastructure.entity.KnowledgeItemEntity;
+import com.airag.infrastructure.entity.ModelEntity;
+import com.airag.infrastructure.repository.FaqRepository;
+import com.airag.infrastructure.repository.KnowledgeBaseRepository;
+import com.airag.infrastructure.repository.KnowledgeItemRepository;
+import com.airag.infrastructure.repository.ModelRepository;
+import java.util.ArrayList;
+import java.util.List;
+import com.airag.domain.identity.service.UnifiedIdentityProvider;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+
+/**
+ * 知识库领域服务。
+ *
+ * <p>设计依据：{@code RAG知识库表结构详细设计.md} §kb_knowledge_base、{@code RAG接口设计文档（HTTP-MCP）.md} §5.1</p>
+ * <p>Repository 返回 Entity，DomainService 做 Entity→VO 映射。</p>
+ *
+ * @author Copilot
+ * @since 2026-06-23
+ */
+@Service
+public class KnowledgeBaseDomainService {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(KnowledgeBaseDomainService.class);
+
+    /** 无可用 embedding 模型时的兜底维度；仅在模型注册表为空时使用。 */
+    private static final int FALLBACK_EMBEDDING_DIMENSION = 1024;
+
+    private final KnowledgeBaseRepository knowledgeBaseRepository;
+    private final KnowledgeItemRepository knowledgeItemRepository;
+    private final FaqRepository faqRepository;
+    private final KnowledgeItemDomainService knowledgeItemDomainService;
+    private final UnifiedIdentityProvider unifiedIdentityProvider;
+    private final AclVersionService aclVersionService;
+    private final TeamDomainService teamDomainService;
+    private final ModelRepository modelRepository;
+
+    public KnowledgeBaseDomainService(KnowledgeBaseRepository knowledgeBaseRepository,
+                                      KnowledgeItemRepository knowledgeItemRepository,
+                                      FaqRepository faqRepository,
+                                      KnowledgeItemDomainService knowledgeItemDomainService,
+                                      UnifiedIdentityProvider unifiedIdentityProvider,
+                                      AclVersionService aclVersionService,
+                                      TeamDomainService teamDomainService,
+                                      ModelRepository modelRepository) {
+        this.knowledgeBaseRepository = knowledgeBaseRepository;
+        this.knowledgeItemRepository = knowledgeItemRepository;
+        this.faqRepository = faqRepository;
+        this.knowledgeItemDomainService = knowledgeItemDomainService;
+        this.unifiedIdentityProvider = unifiedIdentityProvider;
+        this.aclVersionService = aclVersionService;
+        this.teamDomainService = teamDomainService;
+        this.modelRepository = modelRepository;
+    }
+
+    /**
+     * 构造新建知识库的默认模型配置。
+     *
+     * <p>不再硬编码具体模型名——硬编码的 {@code text-embedding-v4} 曾因模型注册表无对应记录，
+     * 导致新建知识库向量检索 100% 失效。改为从模型注册表动态取：优先默认 embedding 模型，
+     * 其次第一个启用的 embedding 模型。一个都没有时留空并告警，由调用方后续配置，
+     * 而不是写入一个注定失效的坏模型名。</p>
+     */
+    private JSONObject buildDefaultExtAttrs() {
+        JSONObject extAttrs = new JSONObject();
+        ModelEntity embedding = modelRepository.findDefaultByType("embedding");
+        if (embedding == null) {
+            List<ModelEntity> enabled = modelRepository.findByType("embedding");
+            embedding = enabled.isEmpty() ? null : enabled.get(0);
+        }
+        if (embedding == null) {
+            LOGGER.warn("【知识库】无可用 embedding 模型，新建知识库暂不设置默认模型，请先到模型管理配置");
+            extAttrs.set("embeddingDimension", FALLBACK_EMBEDDING_DIMENSION);
+            return extAttrs;
+        }
+        extAttrs.set("embeddingModel", embedding.getModelCode());
+        extAttrs.set("embeddingDimension",
+            embedding.getDefaultDimension() != null ? embedding.getDefaultDimension() : FALLBACK_EMBEDDING_DIMENSION);
+        LOGGER.info("【知识库】默认 embedding 模型 | model={} | dim={}",
+            embedding.getModelCode(), extAttrs.get("embeddingDimension"));
+        return extAttrs;
+    }
+
+    /**
+     * 创建知识库。
+     *
+     * @param command 创建命令
+     * @return 新建的知识库详情
+     */
+    public KnowledgeBaseDetailVO create(CreateKnowledgeBaseCommand command) {
+        if (knowledgeBaseRepository.existsByCode(command.getKbCode())) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, "Knowledge base code already exists");
+        }
+
+        // 类型归一：project 已合并到 team（团队空间），不再作为独立类型
+        String kbType = command.getKbType() != null ? command.getKbType() : "team";
+        if ("project".equalsIgnoreCase(kbType)) {
+            kbType = "team";
+        }
+        boolean personal = "personal".equalsIgnoreCase(kbType);
+
+        // 从当前身份自动填充 teamId 和 ownerId（如果未传），兼容内部登录和跨系统调用
+        Long currentUserId = unifiedIdentityProvider.getCurrentUserId();
+        Long ownerId = command.getOwnerId();
+        Long teamId = command.getTeamId();
+        if (currentUserId != null && ownerId == null) {
+            ownerId = currentUserId;
+        }
+
+        // 团队知识库必须绑定一个"当前用户所在"的团队；个人知识库只绑 owner。
+        // 无登录身份的跨系统调用（currentUserId==null）保留旧逻辑，不强制校验。
+        if (!personal && currentUserId != null) {
+            if (teamId == null) {
+                throw new BizException(ErrorCodes.BAD_REQUEST, "团队知识库必须选择所属团队");
+            }
+            if (!teamDomainService.isCurrentUserMember(teamId)) {
+                throw new BizException(ErrorCodes.FORBIDDEN, "当前用户不在该团队中，无法将知识库绑定到该团队");
+            }
+        }
+
+        KnowledgeBaseEntity entity = new KnowledgeBaseEntity();
+        entity.setKbCode(command.getKbCode());
+        entity.setKbName(command.getKbName());
+        entity.setKbType(kbType);
+        entity.setTeamId(personal ? null : teamId);
+        entity.setVisibilityScope(command.getVisibilityScope() != null ? command.getVisibilityScope() : deriveDefaultVisibility(kbType));
+        entity.setOwnerId(ownerId);
+        entity.setDescription(command.getDescription());
+        entity.setStatus("active");
+        entity.setCreatedBy(ownerId);
+        entity.setParentId(command.getParentId() != null && command.getParentId() != 0L ? command.getParentId() : null);
+        entity.setExtAttrs(buildDefaultExtAttrs().toString());
+        entity.setSensitivityLevel(command.getSensitivityLevel() != null ? command.getSensitivityLevel() : "normal");
+        KnowledgeBaseEntity saved = knowledgeBaseRepository.save(entity);
+
+        // 将创建者自动加入成员表（owner 角色）
+        if (ownerId != null) {
+            try {
+                knowledgeBaseRepository.addMember(saved.getId(), ownerId, "owner");
+            } catch (Exception e) {
+                LOGGER.warn("Failed to add creator as member: kbId={}, userId={}", saved.getId(), ownerId, e);
+            }
+        }
+
+        LOGGER.info("【知识库】知识库已创建 | kbId={} | kbCode={} | kbType={}", saved.getId(), saved.getKbCode(), saved.getKbType());
+        return toDetailVO(saved);
+    }
+
+    /**
+     * 多条件分页查询，返回 PageVO（MyBatis-Plus Page）。
+     */
+    public PageVO<KnowledgeBaseSummaryVO> listByFilter(Long teamId, Long userId, String status, String keyword,
+                                                         int pageNo, int pageSize) {
+        return listByFilter(teamId, userId, status, keyword, null, null, pageNo, pageSize);
+    }
+
+    public PageVO<KnowledgeBaseSummaryVO> listByFilter(Long teamId, Long userId, String status, String keyword,
+                                                         Long parentId, int pageNo, int pageSize) {
+        return listByFilter(teamId, userId, status, keyword, parentId, null, pageNo, pageSize);
+    }
+
+    public PageVO<KnowledgeBaseSummaryVO> listByFilter(Long teamId, Long userId, String status, String keyword,
+                                                         Long parentId, String kbType, int pageNo, int pageSize) {
+        Page<KnowledgeBaseEntity> page = knowledgeBaseRepository.selectPageByFilter(teamId, userId, status, keyword, parentId, kbType, pageNo, pageSize);
+        return PageVO.of(pageNo, pageSize, page.getTotal(), toSummaryVOList(page.getRecords()));
+    }
+
+    /**
+     * 查询知识库简要列表。
+     *
+     * @return 简要列表
+     */
+    public List<KnowledgeBaseSummaryVO> listSummaries() {
+        List<KnowledgeBaseEntity> entities = knowledgeBaseRepository.findAllSummaries();
+        return toSummaryVOList(entities);
+    }
+
+    /**
+     * 查询知识库详细列表。
+     *
+     * @return 详细列表
+     */
+    public List<KnowledgeBaseDetailVO> listDetails() {
+        List<KnowledgeBaseEntity> entities = knowledgeBaseRepository.findAllDetails();
+        return toDetailVOList(entities);
+    }
+
+    /**
+     * 查询知识库详情（按 kbCode）。
+     *
+     * @param kbCode 知识库编码（全局唯一）
+     * @return 详情 VO
+     */
+    public KnowledgeBaseDetailVO getByCode(String kbCode) {
+        KnowledgeBaseEntity entity = knowledgeBaseRepository.findByCode(kbCode);
+        if (entity == null) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, "Knowledge base not found");
+        }
+        KnowledgeBaseDetailVO detail = toDetailVO(entity);
+        detail.setItemCount(knowledgeItemRepository.countByKbId(entity.getId()));
+        return detail;
+    }
+
+    /**
+     * 查询知识库详情（按 ID，向后兼容）。
+     *
+     * @param kbId 知识库 ID
+     * @return 详情 VO
+     */
+    public KnowledgeBaseDetailVO getDetail(Long kbId) {
+        KnowledgeBaseEntity entity = knowledgeBaseRepository.findById(kbId);
+        if (entity == null) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, "Knowledge base not found");
+        }
+        KnowledgeBaseDetailVO detail = toDetailVO(entity);
+        detail.setItemCount(knowledgeItemRepository.countByKbId(kbId));
+        return detail;
+    }
+
+    /**
+     * 更新知识库。
+     *
+     * @param kbId    知识库 ID
+     * @param command 更新命令
+     * @return 更新后的知识库详情
+     */
+    public KnowledgeBaseDetailVO update(Long kbId, UpdateKnowledgeBaseCommand command) {
+        if (!knowledgeBaseRepository.existsById(kbId)) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, "Knowledge base not found");
+        }
+        knowledgeBaseRepository.updateMeta(kbId,
+            command.getKbName(), command.getDescription(),
+            command.getVisibilityScope(), command.getStatus(),
+            command.getSensitivityLevel());
+        KnowledgeBaseEntity entity = knowledgeBaseRepository.findById(kbId);
+        LOGGER.info("【知识库】知识库已更新 | kbId={}", kbId);
+        return toDetailVO(entity);
+    }
+
+    /**
+     * 逻辑删除知识库。
+     *
+     * @param kbId 知识库 ID
+     */
+    public void delete(Long kbId) {
+        if (!knowledgeBaseRepository.existsById(kbId)) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, "Knowledge base not found");
+        }
+        long itemCount = knowledgeItemRepository.countByKbId(kbId);
+        if (itemCount > 0) {
+            throw new BizException(ErrorCodes.BAD_REQUEST,
+                    "知识库下还存在 " + itemCount + " 个文档，请先删除所有文档后再删除知识库");
+        }
+        knowledgeBaseRepository.softDelete(kbId);
+        LOGGER.info("【知识库】知识库已删除 | kbId={}", kbId);
+    }
+
+    /**
+     * 查询知识库配置（从 ext_attrs 解析）。
+     *
+     * @param kbId 知识库 ID
+     * @return 配置 VO
+     */
+    public KbConfigVO getConfig(Long kbId) {
+        if (!knowledgeBaseRepository.existsById(kbId)) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, "Knowledge base not found");
+        }
+        String extAttrs = knowledgeBaseRepository.getConfigSnapshot(kbId);
+        return parseConfig(extAttrs);
+    }
+
+    /**
+     * 更新知识库配置。
+     *
+     * @param kbId   知识库 ID
+     * @param config 新配置
+     * @return 更新后的配置
+     */
+    public KbConfigVO updateConfig(Long kbId, KbConfigVO config) {
+        if (!knowledgeBaseRepository.existsById(kbId)) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, "Knowledge base not found");
+        }
+        // 检测配置是否变更（仅 KB 级模型参数影响索引重建）
+        String oldExt = knowledgeBaseRepository.getConfigSnapshot(kbId);
+        KbConfigVO oldConfig = parseConfig(oldExt);
+        boolean needsReindex = detectReindexNeeded(oldConfig, config);
+
+        // 合并模式：在旧 extAttrs 基础上只更新 KbConfigVO 中的字段，
+        // 保留 extAttrs 中 KbConfigVO 之外的字段（如 graphConfig）
+        String newExt = configToJson(config, oldExt);
+        knowledgeBaseRepository.saveExtAttrs(kbId, newExt);
+        LOGGER.info("【知识库】配置已更新 | kbId={}", kbId);
+
+        // embedding 模型或维度变更，触发全部对象重建索引
+        if (needsReindex) {
+            int itemCount = knowledgeItemRepository.countByKbId(kbId);
+            if (itemCount > 0) {
+                LOGGER.info("Index-affecting config changed for KB {}, triggering reindex of {} items", kbId, itemCount);
+                List<KnowledgeItemEntity> items = knowledgeItemRepository.findByKnowledgeBaseId(kbId);
+                for (KnowledgeItemEntity item : items) {
+                    try {
+                        knowledgeItemDomainService.reindex(item.getId());
+                    } catch (Exception e) {
+                        LOGGER.warn("Failed to trigger reindex for item {} in KB {}: {}",
+                                item.getId(), kbId, e.getMessage());
+                    }
+                }
+            }
+        }
+        return parseConfig(newExt);
+    }
+
+    /**
+     * 查询知识库成员列表。
+     *
+     * @param kbId 知识库 ID
+     * @return 成员列表
+     */
+    public List<KbMemberVO> listMembers(Long kbId) {
+        if (!knowledgeBaseRepository.existsById(kbId)) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, "Knowledge base not found");
+        }
+        List<KbMemberEntity> entities = knowledgeBaseRepository.findMembersByKbId(kbId);
+        List<KbMemberVO> result = new ArrayList<>(entities.size());
+        for (KbMemberEntity e : entities) {
+            result.add(new KbMemberVO(e.getId(), e.getKbId(), e.getUserId(),
+                e.getMemberRole() != null ? e.getMemberRole().getCode() : null, e.getStatus()));
+        }
+        return result;
+    }
+
+    /**
+     * 添加知识库成员。
+     *
+     * @param kbId       知识库 ID
+     * @param userId     用户 ID
+     * @param memberRole 成员角色
+     * @return 添加后的成员信息
+     */
+    public KbMemberVO addMember(Long kbId, Long userId, String memberRole) {
+        if (!knowledgeBaseRepository.existsById(kbId)) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, "Knowledge base not found");
+        }
+        KbMemberEntity e = knowledgeBaseRepository.addMember(kbId, userId, memberRole);
+        // 权限已扩大：递增该用户的权限版本，避免命中"变更前召回范围"的旧缓存。
+        aclVersionService.bumpAcl(userId, kbId);
+        LOGGER.info("【知识库】成员已添加 | kbId={} | userId={} | memberRole={}", kbId, userId, memberRole);
+        return new KbMemberVO(e.getId(), e.getKbId(), e.getUserId(),
+            e.getMemberRole() != null ? e.getMemberRole().getCode() : null, e.getStatus());
+    }
+
+    /**
+     * 移除知识库成员。
+     *
+     * @param kbId   知识库 ID
+     * @param userId 用户 ID
+     */
+    public void removeMember(Long kbId, Long userId) {
+        if (!knowledgeBaseRepository.existsById(kbId)) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, "Knowledge base not found");
+        }
+        knowledgeBaseRepository.removeMember(kbId, userId);
+        // 权限已回收：必须递增版本号，否则被回收用户仍能命中旧缓存内容（越权）。
+        aclVersionService.bumpAcl(userId, kbId);
+        LOGGER.info("【知识库】成员已移除 | kbId={} | userId={}", kbId, userId);
+    }
+
+    /**
+     * 创建知识库文件夹。
+     *
+     * @param kbCode   文件夹编码（全局唯一，必填）
+     * @param name     文件夹名称
+     * @param parentId 父文件夹 ID（null/0 表示根）
+     * @return 创建的文件夹详情
+     */
+    public KnowledgeBaseDetailVO createFolder(String kbCode, String name, Long parentId) {
+        if (kbCode == null || kbCode.isBlank()) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, "kbCode must not be blank");
+        }
+        if (knowledgeBaseRepository.existsByCode(kbCode)) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, "Knowledge base code already exists: " + kbCode);
+        }
+        KnowledgeBaseEntity entity = new KnowledgeBaseEntity();
+        entity.setKbCode(kbCode);
+        entity.setKbName(name);
+        entity.setKbType("folder");
+        entity.setStatus("active");
+        entity.setVisibilityScope("team");
+        entity.setParentId(parentId != null && parentId != 0L ? parentId : null);
+        Long currentUserId = unifiedIdentityProvider.getCurrentUserId();
+        entity.setCreatedBy(currentUserId);
+        KnowledgeBaseEntity saved = knowledgeBaseRepository.save(entity);
+        LOGGER.info("【知识库】文件夹已创建 | kbId={} | kbCode={} | name={}", saved.getId(), kbCode, name);
+        return toDetailVO(saved);
+    }
+
+    /**
+     * 获取知识库的层级路径（面包屑）。
+     */
+    public List<KnowledgeBaseDetailVO> getPathChain(Long kbId) {
+        if (kbId == null) {
+            return new ArrayList<>();
+        }
+        List<KnowledgeBaseEntity> chain = knowledgeBaseRepository.findPathChain(kbId);
+        List<KnowledgeBaseDetailVO> result = new ArrayList<>(chain.size());
+        for (KnowledgeBaseEntity entity : chain) {
+            result.add(toDetailVO(entity));
+        }
+        return result;
+    }
+
+    // ==================== Entity → VO ====================
+
+    private KnowledgeBaseDetailVO toDetailVO(KnowledgeBaseEntity entity) {
+        KnowledgeBaseDetailVO detail = new KnowledgeBaseDetailVO();
+        detail.setId(entity.getId());
+        detail.setKbCode(entity.getKbCode());
+        detail.setKbName(entity.getKbName());
+        detail.setKbType(entity.getKbType());
+        detail.setTeamId(entity.getTeamId());
+        detail.setVisibilityScope(entity.getVisibilityScope());
+        detail.setOwnerId(entity.getOwnerId());
+        detail.setDescription(entity.getDescription());
+        detail.setStatus(entity.getStatus());
+        detail.setParentId(entity.getParentId());
+        detail.setSensitivityLevel(entity.getSensitivityLevel());
+        if ("folder".equals(entity.getKbType())) {
+            detail.setChildrenCount(knowledgeBaseRepository.countChildren(entity.getId()));
+        }
+        return detail;
+    }
+
+    private List<KnowledgeBaseDetailVO> toDetailVOList(List<KnowledgeBaseEntity> entities) {
+        List<KnowledgeBaseDetailVO> result = new ArrayList<>(entities.size());
+        for (KnowledgeBaseEntity e : entities) {
+            result.add(toDetailVO(e));
+        }
+        return result;
+    }
+
+    private List<KnowledgeBaseSummaryVO> toSummaryVOList(List<KnowledgeBaseEntity> entities) {
+        List<KnowledgeBaseSummaryVO> result = new ArrayList<>(entities.size());
+        for (KnowledgeBaseEntity e : entities) {
+            KnowledgeBaseSummaryVO vo = new KnowledgeBaseSummaryVO(e.getId(), e.getKbName(),
+                e.getKbCode(), e.getKbType(), e.getStatus(), e.getUpdatedAt());
+            vo.setParentId(e.getParentId());
+            vo.setSensitivityLevel(e.getSensitivityLevel());
+            if ("folder".equals(e.getKbType())) {
+                vo.setChildrenCount(knowledgeBaseRepository.countChildren(e.getId()));
+            }
+            // 填充文档数和 FAQ 数，供仪表盘等页面使用
+            vo.setItemCount(knowledgeItemRepository.countByKbId(e.getId()));
+            vo.setFaqCount(faqRepository.countByKbId(e.getId()));
+            result.add(vo);
+        }
+        return result;
+    }
+
+    // ==================== Config ====================
+
+    private static KbConfigVO parseConfig(String extAttrs) {
+        KbConfigVO config = new KbConfigVO();
+        if (extAttrs == null || extAttrs.isEmpty() || "{}".equals(extAttrs)) {
+            return config;
+        }
+        try {
+            JSONObject json = JSONUtil.parseObj(extAttrs);
+            config.setEmbeddingModel(json.getStr("embeddingModel"));
+            config.setEmbeddingDimension(json.getInt("embeddingDimension"));
+            config.setRerankerModel(json.getStr("rerankerModel"));
+            config.setFileProcessingModel(json.getStr("fileProcessingModel"));
+            config.setLlmModel(json.getStr("llmModel"));
+            config.setMultimodalModel(json.getStr("multimodalModel"));
+            config.setMultimodalEmbeddingModel(json.getStr("multimodalEmbeddingModel"));
+            config.setConfigVersion(json.getStr("configVersion"));
+            // graphConfig: 从 extAttrs 中提取，存储为 JSON 字符串
+            Object graphConfigObj = json.get("graphConfig");
+            if (graphConfigObj != null) {
+                config.setGraphConfig(graphConfigObj instanceof String
+                    ? (String) graphConfigObj
+                    : JSONUtil.toJsonStr(graphConfigObj));
+            }
+            // enableGraph: KB 级图谱开关，默认 false（未配置视为关闭）
+            config.setEnableGraph(json.getBool("enableGraph", Boolean.FALSE));
+            // faqPriorityThreshold: FAQ 直接回答阈值，默认 9.0，钳制到 [6, 10]
+            Double faqThreshold = json.getDouble("faqPriorityThreshold");
+            config.setFaqPriorityThreshold(clampFaqThreshold(faqThreshold));
+            // LLM 思考模式页面开关：null 表示未配置（沿用场景默认值），非 null 时读回用户选择
+            config.setLlmThinkingEnrichment(json.getBool("llmThinkingEnrichment"));
+            config.setLlmThinkingQa(json.getBool("llmThinkingQa"));
+            // metadataSchema: 自定义元数据 schema（JSON 数组），存储时保持字符串形态供前端解析
+            Object metadataSchemaObj = json.get("metadataSchema");
+            if (metadataSchemaObj != null) {
+                config.setMetadataSchema(metadataSchemaObj instanceof String
+                    ? (String) metadataSchemaObj
+                    : JSONUtil.toJsonStr(metadataSchemaObj));
+            }
+            // chunk 问题生成：默认关闭；null 表示未配置（沿用默认 false）
+            config.setEnableFaqGeneration(json.getBool("enableFaqGeneration"));
+            Integer maxQ = json.getInt("faqMaxQuestions");
+            config.setFaqMaxQuestions(maxQ == null ? null : Math.max(1, Math.min(5, maxQ)));
+            // 多路融合策略：weighted/rrf，其他值忽略（沿用默认）
+            String fs = json.getStr("fusionStrategy");
+            config.setFusionStrategy(fs);
+        } catch (Exception e) {
+            LOGGER.warn("parseConfig failed, returning default config | extAttrs={}", extAttrs, e);
+        }
+        return config;
+    }
+
+    /** FAQ 直接回答阈值：null/越界 → 默认 9.0；否则钳制到 [6, 10]。 */
+    private static double clampFaqThreshold(Double value) {
+        if (value == null || Double.isNaN(value) || Double.isInfinite(value)) {
+            return 9.0;
+        }
+        return Math.max(6.0, Math.min(10.0, value));
+    }
+
+    private static String configToJson(KbConfigVO config, String oldExtAttrs) {
+        // 合并模式：在旧 extAttrs 基础上只更新 KbConfigVO 中的字段，
+        // 保留 KbConfigVO 之外的字段（如 graphConfig、entityTypes 等）
+        JSONObject json;
+        if (oldExtAttrs != null && !oldExtAttrs.isEmpty() && !"{}".equals(oldExtAttrs)) {
+            try {
+                json = JSONUtil.parseObj(oldExtAttrs);
+            } catch (Exception e) {
+                LOGGER.warn("configToJson: failed to parse oldExtAttrs, using empty base | oldExtAttrs={}", oldExtAttrs, e);
+                json = new JSONObject();
+            }
+        } else {
+            json = new JSONObject();
+        }
+        if (config.getEmbeddingModel() != null) json.set("embeddingModel", config.getEmbeddingModel());
+        if (config.getEmbeddingDimension() != null) json.set("embeddingDimension", config.getEmbeddingDimension());
+        if (config.getRerankerModel() != null) json.set("rerankerModel", config.getRerankerModel());
+        if (config.getFileProcessingModel() != null) json.set("fileProcessingModel", config.getFileProcessingModel());
+        if (config.getLlmModel() != null) json.set("llmModel", config.getLlmModel());
+        if (config.getMultimodalModel() != null) json.set("multimodalModel", config.getMultimodalModel());
+        if (config.getMultimodalEmbeddingModel() != null) json.set("multimodalEmbeddingModel", config.getMultimodalEmbeddingModel());
+        if (config.getConfigVersion() != null) json.set("configVersion", config.getConfigVersion());
+        // enableGraph: 非 null 时写回（null 表示不修改）
+        if (config.getEnableGraph() != null) json.set("enableGraph", config.getEnableGraph());
+        // faqPriorityThreshold: 非 null 时写回，钳制到 [6, 10]
+        if (config.getFaqPriorityThreshold() != null) {
+            json.set("faqPriorityThreshold", clampFaqThreshold(config.getFaqPriorityThreshold()));
+        }
+        // LLM 思考模式页面开关：非 null 时写回（null 表示不修改）
+        if (config.getLlmThinkingEnrichment() != null) {
+            json.set("llmThinkingEnrichment", config.getLlmThinkingEnrichment());
+        }
+        if (config.getLlmThinkingQa() != null) {
+            json.set("llmThinkingQa", config.getLlmThinkingQa());
+        }
+        // metadataSchema: 非 null 时写回（支持 null 表示不修改）；尝试解析为 JSON 数组存储，失败则按原字符串
+        if (config.getMetadataSchema() != null) {
+            String schema = config.getMetadataSchema();
+            try {
+                json.set("metadataSchema", JSONUtil.parseArray(schema));
+            } catch (Exception e) {
+                LOGGER.warn("configToJson: metadataSchema is not a JSON array, storing as string", e);
+                json.set("metadataSchema", schema);
+            }
+        }
+        // chunk 问题生成开关：非 null 时写回（null 表示不修改）
+        if (config.getEnableFaqGeneration() != null) {
+            json.set("enableFaqGeneration", config.getEnableFaqGeneration());
+        }
+        if (config.getFaqMaxQuestions() != null) {
+            json.set("faqMaxQuestions", Math.max(1, Math.min(5, config.getFaqMaxQuestions())));
+        }
+        if (config.getFusionStrategy() != null) {
+            String fs = config.getFusionStrategy().trim().toLowerCase();
+            if ("rrf".equals(fs) || "weighted".equals(fs)) {
+                json.set("fusionStrategy", fs);
+            }
+        }
+        // graphConfig: 非 null 时写回 extAttrs（支持 null 表示不修改）
+        if (config.getGraphConfig() != null) {
+            // 尝试解析为 JSON 对象存储，保持 extAttrs 中 graphConfig 为对象格式
+            try {
+                json.set("graphConfig", JSONUtil.parseObj(config.getGraphConfig()));
+            } catch (Exception e) {
+                LOGGER.warn("configToJson: failed to parse graphConfig as JSON, storing as string", e);
+                json.set("graphConfig", config.getGraphConfig());
+            }
+        }
+        return json.toString();
+    }
+
+    /**
+     * 检测配置变更是否需要触发索引重建。
+     *
+     * <p>重构后 KB 级配置仅包含模型参数。文档级参数（chunk 策略等）已下沉到上传时的预设模版。</p>
+     * <p>需要重建索引的变更：</p>
+     * <ul>
+     *   <li>embeddingModel — 向量模型变了</li>
+     *   <li>embeddingDimension — 维度变了</li>
+     * </ul>
+     * <p>不需要重建索引的变更（仅影响检索/排序）：</p>
+     * <ul>
+     *   <li>rerankerModel — 仅影响 rerank 结果</li>
+     *   <li>fileProcessingModel — P2 预留，与索引无关</li>
+     * </ul>
+     */
+    private boolean detectReindexNeeded(KbConfigVO oldConfig, KbConfigVO newConfig) {
+        if (changed(oldConfig.getEmbeddingModel(), newConfig.getEmbeddingModel())) {
+            LOGGER.info("Config changed: embeddingModel {} -> {}", oldConfig.getEmbeddingModel(), newConfig.getEmbeddingModel());
+            return true;
+        }
+        if (changed(oldConfig.getEmbeddingDimension(), newConfig.getEmbeddingDimension())) {
+            LOGGER.info("Config changed: embeddingDimension {} -> {}", oldConfig.getEmbeddingDimension(), newConfig.getEmbeddingDimension());
+            return true;
+        }
+        return false;
+    }
+
+    private static <T> boolean changed(T oldVal, T newVal) {
+        if (newVal == null) return false;
+        return !newVal.equals(oldVal);
+    }
+
+    /**
+     * 根据知识库类型推导默认可见范围。
+     *
+     * <p>设计依据：{@code RAG知识库表结构详细设计.md} §6.4 visibility_scope</p>
+     * <p>personal 类型默认私有，其余默认团队可见</p>
+     */
+    private static String deriveDefaultVisibility(String kbType) {
+        if ("personal".equals(kbType)) {
+            return "private";
+        }
+        return "team";
+    }
+}

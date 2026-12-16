@@ -1,0 +1,58 @@
+name: 缺陷报告
+description: 报告一个可复现的问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请尽量提供可复现信息，缺项会让定位变慢。
+  - type: textarea
+    id: what
+    attributes:
+      label: 问题描述
+      description: 期望行为是什么，实际发生了什么？
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+      description: 1. 先启动 ... 2. 打开 ... 3. 点击 ...
+      placeholder: |
+        1. docker compose up -d
+        2. 上传 xxx.pdf
+        3. 检索 "yyy"
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: 涉及组件
+      options:
+        - Java 控制平面
+        - Python 数据平面
+        - Web 前端
+        - Docker/部署
+        - MCP / Webhook / API
+        - 其他
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本 / 提交
+      description: git commit hash 或 tag；未打 tag 时填 `git rev-parse --short HEAD`
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: 部署环境
+      description: OS、Docker/Compose 版本、JDK/Python/Node 版本；S3 后端类型（MinIO/RustFS/SeaweedFS）
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志与截图
+      description: 关键报错日志（注意脱敏密钥、Token、个人信息）
+      render: shell

@@ -1,0 +1,33 @@
+# Docker 构建上下文排除规则
+# context: ./ai-rag-service-java （见 docker-compose.yml）
+# 目的：防止本地配置/构建产物/日志进镜像层。
+
+# ① 敏感配置（运行期配置由 compose env_file/environment 注入，镜像内不需要）
+.env
+.env.*
+
+# ② 构建产物（Dockerfile 内 mvn clean package 会重新生成；本机 target 可能含调试配置）
+target/
+*/target/
+**/target/
+
+# ③ 日志与本地调试产物
+logs/
+*.log
+_*.log
+
+# ④ VCS / CI / 设计文档（构建不需要）
+.git/
+.gitignore
+.gitlab-ci.yml
+AGENTS.md
+*_IMPLEMENTATION_COMPLETE.md
+*_QUICK_START.md
+IMPLEMENTATION_NOTES.md
+
+# ⑤ 本地脚本（镜像 ENTRYPOINT 直接 java -jar，不依赖这些）
+setup-*.ps1
+setup-*.sh
+
+# 本文件自身无需进镜像
+.dockerignore

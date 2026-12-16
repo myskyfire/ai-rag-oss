@@ -1,0 +1,19 @@
+# AI-RAG Web - GitLab CI
+# 构建 Vue 3 前端
+stages:
+  - build
+
+build:
+  stage: build
+  image: node:20-alpine
+  cache:
+    key: "$CI_COMMIT_REF_SLUG"
+    paths:
+      - node_modules/
+  script:
+    - npm install
+    - npm run build
+  artifacts:
+    paths:
+      - dist/
+    expire_in: 1 week

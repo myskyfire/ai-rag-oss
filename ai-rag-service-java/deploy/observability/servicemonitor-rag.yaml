@@ -1,0 +1,40 @@
+# RAG Java 控制平面 — Prometheus Operator ServiceMonitor
+# 前置：application.properties 已暴露 management.endpoints.web.exposure.include=...,prometheus
+# 部署：kubectl apply -n <rag-namespace> -f servicemonitor-rag-java.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: rag-java
+  labels:
+    release: prometheus            # 匹配 Prometheus Operator 的 serviceMonitorSelector
+spec:
+  selector:
+    matchLabels:
+      app: rag-java               # 匹配 RAG Java 服务的 Service 标签
+  endpoints:
+    - port: http                  # Service 中命名的端口（容器端口 80）
+      path: /actuator/prometheus
+      interval: 15s
+      scrapeTimeout: 10s
+      metricRelabelings:
+        # 丢弃高基数标签，防止时间序列爆炸
+        - sourceLabels: [__name__]
+          regex: 'jvm_gc_pause_seconds.*'
+          action: drop
+---
+# RAG Python 处理平面 — 通过 BlackBox 探活（Python 侧暂无 /metrics，只有 /health）
+# 需要先部署 blackbox-exporter，并将其 Job 命名为 blackbox-rag-python
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata:
+  name: rag-python-health
+  labels:
+    release: prometheus
+spec:
+  jobName: blackbox-rag-python
+  interval: 30s
+  module: http_2xx                # blackbox config 中定义的 module
+  targets:
+    staticConfig:
+      static:
+        - http://rag-python.rag-system.svc.cluster.local/health

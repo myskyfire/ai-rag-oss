@@ -1,0 +1,148 @@
+{
+  "title": "RAG 平台总览",
+  "uid": "rag-overview",
+  "schemaVersion": 39,
+  "refresh": "30s",
+  "time": { "from": "now-1h", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "type": "datasource",
+        "query": "prometheus",
+        "label": "数据源"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "服务状态",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Java 控制平面",
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 1 },
+      "targets": [{ "expr": "up{job=\"rag-java\"}" }],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "DOWN", "color": "red" }, "1": { "text": "UP", "color": "green" } } }
+          ],
+          "thresholds": { "steps": [{ "color": "red", "value": null }, { "color": "green", "value": 1 }] }
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Python 处理平面",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 1 },
+      "targets": [{ "expr": "probe_success{job=\"blackbox-rag-python\"}" }],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "DOWN", "color": "red" }, "1": { "text": "UP", "color": "green" } } }
+          ],
+          "thresholds": { "steps": [{ "color": "red", "value": null }, { "color": "green", "value": 1 }] }
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "请求速率 (req/s)",
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 1 },
+      "targets": [{ "expr": "sum(rate(http_server_requests_seconds_count{job=\"rag-java\"}[1m]))" }]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "5xx 错误率",
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 1 },
+      "targets": [
+        { "expr": "sum(rate(http_server_requests_seconds_count{job=\"rag-java\",status=~\"5..\"}[5m])) / sum(rate(http_server_requests_seconds_count{job=\"rag-java\"}[5m]))" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "percentunit", "thresholds": { "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 0.01 }, { "color": "red", "value": 0.02 }] } }
+      }
+    },
+    {
+      "id": 10,
+      "type": "row",
+      "title": "核心接口延迟 (SLO: search P95<2s, ask P95<15s)",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 5 }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "接口 P95 延迟",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 6 },
+      "targets": [
+        { "expr": "histogram_quantile(0.95, sum(rate(http_server_requests_seconds_bucket{job=\"rag-java\",uri=~\"/rag/search|/rag/ask\"}[5m])) by (le, uri))", "legendFormat": "{{uri}} P95" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s", "custom": { "drawStyle": "line" } } }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "接口 QPS 按 URI",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 6 },
+      "targets": [
+        { "expr": "sum(rate(http_server_requests_seconds_count{job=\"rag-java\",uri=~\"/rag/search|/rag/ask|/rag/ask/stream|/rag/chatbot.*|/mcp\"}[5m])) by (uri)", "legendFormat": "{{uri}}" }
+      ]
+    },
+    {
+      "id": 20,
+      "type": "row",
+      "title": "LLM 成本治理 (log_query usage)",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 14 }
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "问答 token 消耗（需暴露 rag_ask_tokens 指标后启用）",
+      "gridPos": { "h": 7, "w": 24, "x": 0, "y": 15 },
+      "description": "V1.24.0 起 log_query 表已含 prompt/completion/total tokens 与 llm_cost 字段。可按需将聚合 SQL（SUM(total_tokens) BY llm_model / DAY）通过 Grafana MySQL 数据源直接出图，或后续在 AskUseCase 落 Micrometer Counter。",
+      "targets": []
+    },
+    {
+      "id": 30,
+      "type": "row",
+      "title": "JVM 与依赖",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 22 }
+    },
+    {
+      "id": 31,
+      "type": "timeseries",
+      "title": "JVM 堆内存",
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 23 },
+      "targets": [
+        { "expr": "jvm_memory_used_bytes{job=\"rag-java\",area=\"heap\"}", "legendFormat": "used" },
+        { "expr": "jvm_memory_max_bytes{job=\"rag-java\",area=\"heap\"}", "legendFormat": "max" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "bytes" } }
+    },
+    {
+      "id": 32,
+      "type": "timeseries",
+      "title": "GC 暂停",
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 23 },
+      "targets": [
+        { "expr": "rate(jvm_gc_pause_seconds_sum{job=\"rag-java\"}[5m])", "legendFormat": "gc time/s" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    },
+    {
+      "id": 33,
+      "type": "stat",
+      "title": "Redis 限流触发（ApiPush 60/min）",
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 23 },
+      "description": "RedisRateLimiter 拒绝计数。需在限流器内落 Micrometer Counter rag_ratelimit_rejected_total 后启用。",
+      "targets": []
+    }
+  ]
+}

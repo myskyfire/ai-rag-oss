@@ -1,0 +1,2006 @@
+# RAG平台 MCP 接口文档（对外）
+
+## 1. 文档信息
+
+| 项目 | 内容 |
+|---|---|
+| 文档名称 | RAG平台 MCP 接口文档（对外） |
+| 版本 | V2.0 |
+| 日期 | 2026-08-07 |
+| 适用范围 | 第三方 AI 客户端（Claude Desktop、Cursor、Codex CLI、自研 Agent 等）通过 MCP 协议调用 RAG 平台 |
+| 协议版本 | Model Context Protocol `2025-03-26` |
+
+---
+
+## 2. 协议概述
+
+### 2.1 什么是 MCP
+
+MCP（Model Context Protocol）是 Anthropic 发布的开放协议，定义了 AI 客户端与外部工具/数据源之间的标准通信方式。通过 MCP，AI 客户端可以自动发现并调用平台提供的能力（检索、问答等），无需人工硬编码接口。
+
+### 2.2 基本信息
+
+| 项目 | 说明 |
+|---|---|
+| 端点 | `POST /ai-rag-service-java/mcp` |
+| 协议 | JSON-RPC 2.0 |
+| 传输方式 | HTTP Streamable（SSE 模式） |
+| 响应格式 | `Content-Type: text/event-stream`，Body 为 `data:<JSON>\n\n` 格式 |
+| 编码 | `application/json; charset=utf-8` |
+| 服务名称 | `RAG-MCP-Server` |
+
+> **SSE 响应格式说明**：MCP Server 采用 Streamable HTTP 传输模式，响应的 `Content-Type` 为 `text/event-stream`，Body 格式为 `data:<JSON-RPC 响应对象>\n\n`。客户端在解析时需先剥离 `data:` 前缀，再对剩余内容进行 JSON 反序列化。部分客户端库（如支持 SSE 的 HTTP 客户端）可自动处理此格式。
+
+### 2.3 通用请求头
+
+| Header | 必填 | 说明 |
+|---|---|---|
+| `X-Trace-Id` | 建议 | 全链路追踪 ID，未传时服务端自动生成 UUID |
+
+### 2.4 鉴权与权限
+
+#### 2.4.1 Token 传递
+
+RAG 平台采用 **Sa-Token 会话认证** + **跨系统 Token 映射** 双层认证机制。
+
+**场景一：同一套用户体系**
+
+调用方与 RAG 平台共用同一套用户库，用户已在 RAG 平台登录并持有 Sa-Token 会话 Cookie。MCP 请求直接携带该 Cookie，平台自动从会话中识别用户身份，**无需额外的 Authorization Header**。
+
+**场景二：不同用户体系**
+
+调用方有自己的用户体系，需在 HTTP Header 中传递跨系统 Token 进行身份映射：
+
+```
+Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>
+```
+
+| 字段 | 类型 | 说明 | 示例 |
+|---|---|---|---|
+| `systemId` | string | 调用方系统标识，由平台分配 | `aiops` |
+| `externalUserId` | string | 调用方系统中的用户 ID | `zhangsan` |
+| `internalUserId` | long | 在 RAG 平台中对应的内部用户 ID | `2` |
+
+**示例**：
+
+```
+Authorization: Bearer aiops:zhangsan:2
+```
+
+> `CrossSystemAuthInterceptor` 会解析 Token 中的三段信息，创建 `UnifiedIdentity` 并注入到当前请求上下文，后续所有权限检查均基于 `internalUserId`。Token 格式 `systemId:externalUserId:internalUserId` 为当前阶段简化格式，后续版本将升级为 JWT。
+
+#### 2.4.2 权限控制
+
+RAG 平台基于 `internalUserId` 进行权限过滤，调用方只能检索到该用户有权访问的知识库和文档：
+
+1. **管理员**（role=admin）：可检索全部知识库
+2. **普通用户**：只能检索到 `visibility_scope != 'private'` 的知识库，或自己拥有的 `private` / `personal` 知识库
+
+> 权限过滤在检索链路中自动生效，调用方无需额外处理。若检索命中数为 0，可能是当前用户无权访问相关数据。
+
+#### 2.4.3 获取 Token
+
+联系平台管理员申请，需提供：
+- 调用方系统名称
+- 需要访问的用户 ID（内部用户 ID）
+
+### 2.5 快速接入（Claude Desktop）
+
+在 Claude Desktop 的配置文件中添加：
+
+```json
+{
+  "mcpServers": {
+    "rag": {
+      "url": "https://your-rag-platform.com/ai-rag-service-java/mcp",
+      "headers": {
+        "Authorization": "Bearer <your-token>"
+      }
+    }
+  }
+}
+```
+
+### 2.6 快速接入（Codex CLI）
+
+```bash
+codex mcp add rag --url https://your-rag-platform.com/ai-rag-service-java/mcp \
+  --header "Authorization: Bearer <your-token>"
+```
+
+---
+
+### 2.5 MCP 能力边界
+
+MCP 仅暴露检索、问答和已注册的通用知识条目能力。`POST /rag/upstream/kbs/{kbCode}/structured-sources/publish` 是已登记跨系统的 HTTP 专用发布接口：它接收严格受限的 PRD JSON，持久化 `Idempotency-Key` 所有权，触发异步正文入库并同步声明图关系；初始 Chunk 尚未就绪时由内部 Java↔Python 补锚流程恢复锚点。`POST /rag/graph-query` 同样是 **HTTP 专用的只读图谱分析接口**，不是 MCP Tool 或 ResourceTemplate；因此 `tools/list`、`tools/call`、`resources/list` 和 `resources/read` 不会暴露 `sourceResults`、`referenceImpact`、图路径或 provenance 响应。HTTP 调用方应查阅 [HTTP API 参考](http-api.md) 的“通用图谱分析”章节。**不提供 MCP tool、MCP resource 或任何对外补锚接口**，第三方 AI 客户端不能调用。
+
+---
+
+## 3. 知识组织方式：两级文件夹 + 标签模式
+
+> 本节为调用方说明 RAG 平台中知识的组织体系。对应的 HTTP REST 接口详见 [HTTP API 参考](http-api.md)。MCP 侧已提供 `ragListKbs`（查询知识库列表）、`ragListFolderItems`（遍历文件夹）、`ragCreateTextItem`（创建知识对象），文件夹创建等其余管理操作可通过 HTTP REST 接口完成。
+
+RAG 平台提供**两级文件夹体系**和**标签分类**三种组织方式。两级文件夹解决"在哪里找"（按部门/系统归档知识库 + 按模块/类别归档文档），标签解决"按什么维度筛"（多维度灵活过滤）。
+
+> **关于 kbCode（知识库编码）**：每个知识库（含文件夹）都有一个全局唯一的 `kbCode`，创建时必须指定，**创建后不可修改**。建议使用业务域的永久标识（如系统简称 `sys_a_kb`）。调用方通过 `kbCode` 即可定位知识库，无需维护 Snowflake ID。删除后的知识库 kbCode 会被释放（追加 `_del_` 后缀），同名可重建。
+
+---
+
+**方式一：平台级文件夹（KB Folder）—— 组织知识库**
+
+在"知识库管理"页面可以创建多级文件夹目录，将知识库按业务系统/部门/项目分组归档：
+
+```
+平台根目录
+├── 📁 文件夹「系统A团队」
+│   ├── 📚 知识库「系统A-接口文档」
+│   ├── 📚 知识库「系统A-故障案例」
+│   └── 📁 文件夹「系统A-子项目」
+│       └── 📚 知识库「子项目-设计文档」
+└── 📁 文件夹「系统B团队」
+    ├── 📚 知识库「系统B-部署手册」
+    └── 📚 知识库「系统B-运维手册」
+```
+
+- 文件夹和知识库共用 `kb_knowledge_base` 表，通过 `kb_type='folder'` 区分
+- 通过 `parentId` 实现多级嵌套（`parentId=0` 或为空表示在平台根目录）
+- 创建文件夹：`POST /ai-rag-service-java/rag/kbs/folders`（HTTP REST）
+- 查看层级路径：`GET /ai-rag-service-java/rag/kbs/{kbId}/paths`（HTTP REST）
+- 查询某文件夹下的子知识库：`GET /ai-rag-service-java/rag/kbs?parentId={folderId}`（HTTP REST）
+
+**方式二：知识库内文件夹（Item Folder）—— 组织文档**
+
+在每个知识库内部，可以创建多级文件夹目录来组织文档：
+
+```
+知识库「系统A-接口文档」
+├── 📁 文件夹「HTTP接口」
+│   ├── 📄 文档「用户管理接口.md」
+│   └── 📄 文档「订单管理接口.md」
+├── 📁 文件夹「RPC接口」
+│   └── 📄 文档「gRPC接口规范.md」
+└── 📄 文档「接口设计总览.md」
+```
+
+- 文件夹和文档共用 `kb_item` 表，通过 `knowledge_type='folder'` 区分
+- 通过 `parentId` 实现多级嵌套（`parentId=0` 或为空表示在知识库根目录）
+- 创建文件夹：`POST /ai-rag-service-java/rag/items/folders`（HTTP REST）
+- 查看层级路径：`GET /ai-rag-service-java/rag/items/{itemId}/paths`（HTTP REST）
+- 查询某文件夹下的子对象：`GET /ai-rag-service-java/rag/items?parentId={folderId}`（HTTP REST）
+
+**方式三：标签/KV 模式（Tag Mode）**
+
+通过标签实现扁平的 key-value 多维度分类，一个知识对象可同时携带多个标签：
+
+- 标签体系通过 `kb_tag` 表统一管理，标签本身支持树状层级（`parent_tag_id`）
+- 创建知识对象时通过 `tags` 参数打标：`"tags": ["系统A", "故障排查", "P0"]`
+- **检索时通过 `ragSearch` 的 `filters` 字段实现等效的"按分类过滤"**：
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "ragSearch",
+    "arguments": {
+      "query": "升级失败",
+      "kbCodes": ["sys_a_kb"],
+      "filters": { "tags": ["系统A"] },
+      "topK": 10
+    }
+  }
+}
+```
+
+> **注意**：以上 `filters`、`sortBy`、`returnFields`、`resultView` 及多路召回权重参数已在 v1.3 正式纳入 inputSchema，详情见 [§6.1](#61-ragsearch--语义检索)。
+
+**两级文件夹对比**：
+
+| 维度 | 平台级文件夹（KB Folder） | 知识库内文件夹（Item Folder） |
+|---|---|---|
+| 作用范围 | 整个平台（跨知识库） | 单个知识库内部 |
+| 组织对象 | 知识库 | 文档/知识对象 |
+| 存储表 | `kb_knowledge_base` | `kb_item` |
+| 类型区分 | `kb_type='folder'` | `knowledge_type='folder'` |
+| 创建接口 | `POST /ai-rag-service-java/rag/kbs/folders` | `POST /ai-rag-service-java/rag/items/folders` |
+| 路径查询 | `GET /ai-rag-service-java/rag/kbs/{kbId}/paths` | `GET /ai-rag-service-java/rag/items/{itemId}/paths` |
+| 子对象列表 | `GET /ai-rag-service-java/rag/kbs?parentId=...` | `GET /ai-rag-service-java/rag/items?parentId=...` |
+
+**三种方式的综合对比**：
+
+| 维度 | 平台级文件夹 | 知识库内文件夹 | 标签模式 |
+|---|---|---|---|
+| 结构 | 树状层级 | 树状层级 | 扁平 KV |
+| 唯一归属 | ✅（一个 KB 在一个文件夹下） | ✅（一个文档在一个文件夹下） | ❌（一个文档可有多个标签） |
+| 路径感知 | 支持面包屑 | 支持面包屑 | 无层级路径 |
+| 检索过滤 | `GET /ai-rag-service-java/rag/kbs?parentId=...` | `GET /ai-rag-service-java/rag/items?parentId=...` | `filters: {"tags": [...]}` |
+| 适用场景 | 按部门/系统/项目归档知识库 | 按模块/类别归档文档 | 多维度灵活分类 |
+
+> **推荐实践**：
+> - **平台级文件夹**用于知识库的顶层组织（如按团队、系统归档），一次性规划好目录结构
+> - **知识库内文件夹**用于单个知识库内部的文档分类，适合文件归档式管理
+> - **标签模式**适合 AI Agent 等外部调用方 —— 用 `tags: ["sys-a", "fault-case"]` 标记"系统A的故障案例"，通过 `ragSearch` 的 `filters.tags` 精准过滤，无需手动维护文件夹树
+> - 三种方式互不冲突，可同时使用。例如：平台级文件夹按团队组织 → 知识库内按模块建文件夹 → 文档额外打上多维度标签
+
+---
+
+## 4. 协议交互流程
+
+### 4.1 完整调用流程
+
+```
+客户端                           RAG MCP Server
+  |                                      |
+  |--- initialize (握手) ----------------->|
+  |<-- server info + capabilities --------|
+  |                                      |
+  |--- tools/list (工具发现) ------------->|
+  |<-- 返回可用工具列表 -------------------|
+  |                                      |
+  |--- tools/call (调用工具) -------------->|
+  |<-- 返回业务结果 ----------------------|
+```
+
+### 4.2 支持的 MCP 方法
+
+| 方法 | 说明 |
+|---|---|
+| `initialize` | 协议握手，协商版本和能力 |
+| `tools/list` | 获取可用工具列表及参数 schema |
+| `tools/call` | 调用指定工具并获取结果 |
+| `resources/list` | 获取可用资源列表（v1.6 新增，兼容 Codex） |
+| `resources/read` | 读取指定资源（v1.6 新增，兼容 Codex） |
+| `ping` | 心跳检测（可选） |
+
+### 4.3 Session 管理
+
+MCP 采用 Streamable HTTP 传输模式，服务端在 `initialize` 握手阶段会创建 Session，后续所有请求（`tools/list`、`tools/call` 等）必须携带 Session ID。
+
+**Session 获取**
+
+`initialize` 请求成功后，服务端在 HTTP 响应中返回 Session ID：
+
+- **响应 Header**：`Mcp-Session-Id: <sessionId>`
+- **响应 Body**：`result.sessionId`（与 Header 一致，取其一即可）
+
+**后续请求携带**
+
+所有 `initialize` 之后的请求（`tools/list`、`tools/call`、`resources/list`、`resources/read` 等）必须在 HTTP Header 中携带：
+
+```
+Mcp-Session-Id: <sessionId>
+```
+
+> **注意**：若未携带或携带过期的 Session ID，服务端返回 `404` 或要求重新 `initialize`。
+
+**Session 有效期**
+
+- Session 默认有效期为 1 小时，超时后需重新 `initialize`
+- 每次成功调用会自动续期
+
+---
+
+## 5. 协议消息规范
+
+### 5.1 握手：initialize
+
+**请求**
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "initialize",
+  "params": {
+    "protocolVersion": "2025-03-26",
+    "capabilities": { "tools": {} },
+    "clientInfo": { "name": "MyCopilot", "version": "1.0" }
+  }
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `protocolVersion` | 必须为 `"2025-03-26"` |
+| `capabilities` | 客户端能力声明，调用工具需声明 `"tools": {}` |
+| `clientInfo` | 客户端标识（用于审计日志） |
+
+**响应**
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "protocolVersion": "2025-03-26",
+    "capabilities": { "tools": {} },
+    "serverInfo": { "name": "RAG-MCP-Server", "version": "1.0" }
+  }
+}
+```
+
+### 5.2 工具发现：tools/list
+
+**请求**
+
+```json
+{ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }
+```
+
+**响应**
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "tools": [
+      {
+        "name": "ragSearch",
+        "description": "在 RAG 知识库中执行语义检索，返回最相关的知识分块列表。支持 hybrid/vector/keyword/title_tag 四种检索模式，v1.6 新增 freshssPreset/minFreshness 知识新鲜度控制，v1.7 新增 searchIntent/contextWindow 搜索意图预设与上下文窗口",
+        "inputSchema": { ... }
+      },
+      {
+        "name": "ragAnswer",
+        "description": "基于 RAG 知识库回答问题，先检索再调用 LLM 生成答案，可返回引用来源",
+        "inputSchema": { ... }
+      },
+      {
+        "name": "ragGetItem",
+        "description": "按 ID 获取单个知识对象的详情（标题、类型、摘要等），不包含完整分块内容",
+        "inputSchema": { ... }
+      },
+      {
+        "name": "ragGetItemChunks",
+        "description": "按 ID 获取知识对象的所有分块文本内容",
+        "inputSchema": { ... }
+      },
+      {
+        "name": "ragListKbs",
+        "description": "查询当前用户有权访问的知识库列表，支持按状态/关键词筛选分页",
+        "inputSchema": { ... }
+      },
+      {
+        "name": "ragListFolderItems",
+        "description": "查询指定文件夹下的子对象（文档/子文件夹），支持按类型筛选",
+        "inputSchema": { ... }
+      },
+      {
+        "name": "ragCreateTextItem",
+        "description": "通过 API 推送文本创建知识对象，可指定所属文件夹",
+        "inputSchema": { ... }
+      },
+      {
+        "name": "ragAsk",
+        "description": "向 RAG 平台 Agent 提交一个问题，进入待处理队列等待回复。用于调用方 AI（如 AI-OPS）与 RAG 平台 AI 之间的需求对齐：能力询问、差距确认、使用指导、替代方案咨询、功能需求等。提交后返回 questionId，通过 ragGetReply 查询回复。",
+        "inputSchema": { ... }
+      },
+      {
+        "name": "ragGetReply",
+        "description": "查询之前通过 ragAsk 提交的问题的回复状态和内容。若仍为 pending 状态可稍后重试，若已 replied 则返回完整回复（摘要、详细回答、能力匹配度、行动项、参考文档等）。",
+        "inputSchema": { ... }
+      },
+      {
+        "name": "ragSystemHealth",
+        "description": "RAG 系统健康检查，返回服务运行状态。调用方在首次使用 RAG MCP 工具前可调用此工具确认服务可用，避免在服务不可用时进行无效的检索/问答调用。",
+        "inputSchema": { ... }
+      },
+      {
+        "name": "ragListModels",
+        "description": "查询 RAG 平台可用的模型列表，按类型（embedding/reranker/file_processing/llm/multimodal/multimodal_embedding）分组返回，包含模型编码、名称、提供商、默认维度、最大 Token 数、API 地址（脱敏）等信息。可选 modelType 参数筛选特定类型的模型",
+        "inputSchema": { ... }
+      },
+      {
+        "name": "ragGetModel",
+        "description": "按类型获取 RAG 平台的默认模型配置，返回模型编码、名称、提供商、默认维度、最大 Token 数、API 地址（脱敏）、扩展配置等完整信息。用于调用方了解当前正在使用的模型参数",
+        "inputSchema": { ... }
+      }
+    ]
+  }
+}
+```
+
+> **v1.9 更新**：新增 `ragListModels` 和 `ragGetModel` 两个模型管理查询工具，调用方可查询 RAG 平台已配置的模型列表和默认模型信息。**v2.0 更新**：开放 `ragAnswer` 问答工具（原二期预留），支持基于 RAG 知识库检索后调用 LLM 生成答案。当前共 12 个 MCP 工具。
+
+### 5.3 工具调用：tools/call
+
+**请求**
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "method": "tools/call",
+  "params": {
+    "name": "<tool-name>",
+    "arguments": { ... }
+  }
+}
+```
+
+**成功响应**
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "<JSON 序列化的业务结果>"
+      }
+    ],
+    "isError": false
+  }
+}
+```
+
+> 业务结果以 JSON 字符串形式放在 `content[0].text` 中，客户端需反序列化后使用。
+
+**错误响应**
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "error": {
+    "code": -32602,
+    "message": "Invalid params: query is required"
+  }
+}
+```
+
+### 5.4 MCP 层错误码
+
+| code | 含义 |
+|---|---|
+| `-32700` | JSON 解析错误 |
+| `-32600` | 无效请求 |
+| `-32601` | 方法不存在（如拼写错误） |
+| `-32602` | 参数无效（缺少必填项或类型错误） |
+| `-32603` | 服务端内部错误 |
+
+业务层的错误信息（如检索无结果、知识库不存在）会正常通过 `tools/call` 的结果返回，不会映射到 MCP 错误码。
+
+---
+
+## 6. 可用工具
+
+### 6.1 ragSearch — 语义检索
+
+在 RAG 知识库中执行语义检索，返回最相关的知识分块列表。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "query": {
+      "type": "string",
+      "description": "检索问题或关键词，长度 1-200"
+    },
+    "kbIds": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "限定知识库 ID 列表（Snowflake 19 位字符串），为空则检索全部可见知识库。与 kbCodes 同时传时后者优先"
+    },
+    "kbCodes": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "v1.2 新增 知识库编码列表，优先于 kbIds。调用方无需关心 Snowflake ID，只需维护 {系统A→sys_a_kb} 的字符串映射"
+    },
+    "topK": {
+      "type": "integer",
+      "description": "返回条数上限，默认 10，范围 1-100"
+    },
+    "searchMode": {
+      "type": "string",
+      "enum": ["vector", "keyword", "title_tag", "hybrid"],
+      "description": "检索模式：vector（向量）/ keyword（BM25关键词）/ title_tag（标题匹配）/ hybrid（多路融合+ReRank，默认推荐）"
+    },
+    "needRerank": {
+      "type": "boolean",
+      "description": "是否启用 ReRank 语义重排序，默认 true"
+    },
+    "vectorTopK": {
+      "type": "integer",
+      "description": "v1.3 新增 向量召回候选数，覆盖知识库配置"
+    },
+    "bm25TopK": {
+      "type": "integer",
+      "description": "v1.3 新增 BM25 关键词召回候选数，覆盖知识库配置"
+    },
+    "titleTopK": {
+      "type": "integer",
+      "description": "v1.3 新增 标题匹配召回候选数，覆盖知识库配置"
+    },
+    "vectorWeight": {
+      "type": "number",
+      "description": "v1.3 新增 向量召回融合权重 [0,1]，覆盖知识库配置"
+    },
+    "bm25Weight": {
+      "type": "number",
+      "description": "v1.3 新增 BM25 召回融合权重 [0,1]，覆盖知识库配置"
+    },
+    "titleWeight": {
+      "type": "number",
+      "description": "v1.3 新增 标题召回融合权重 [0,1]，覆盖知识库配置"
+    },
+    "rerankTopN": {
+      "type": "integer",
+      "description": "v1.3 新增 ReRank 排序后保留条数，覆盖知识库配置"
+    },
+    "scoreThreshold": {
+      "type": "number",
+      "description": "v1.3 新增 检索得分最低阈值 [0,1]，低于此分数的结果会被过滤"
+    },
+    "tags": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "v1.9 新增 标签筛选快捷参数。等价于 filters={\"tags\":[...]}，调用方无需构造嵌套 JSON。与 filters.tags 合并取并集。示例：[\"升级\", \"故障\"]"
+    },
+    "filters": {
+      "type": "object",
+      "description": "v1.3 新增 过滤条件。支持的 key：knowledgeTypes、kbIds、teamIds、tags、status、visibility、parentId、createdAtRange、updatedAtRange、extAttrs。extAttrs 子字段开放使用，无需注册；推荐标准键：systemCode、docClass、traceId、version、versionStatus、function、page。操作符白名单：eq/in/range/contains（P2.1 起未知字段或操作符返回 400，不再静默忽略）"
+    },
+    "exclude": {
+      "type": "object",
+      "description": "v1.3 新增 排除/否定过滤条件。语义：排除匹配条件的文档，与 filters 为 AND 逻辑，exclude 内部多个条件为 AND 逻辑。支持的 key 同 filters"
+    },
+    "sortBy": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "field": { "type": "string", "description": "排序字段，白名单：score / rerankScore / updatedAt / createdAt / verified / referenceCount" },
+          "order": { "type": "string", "enum": ["asc", "desc"], "description": "排序方向" }
+        }
+      },
+      "description": "v1.3 新增 排序策略"
+    },
+    "returnFields": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "v1.3 新增 返回字段裁剪，如 [\"itemId\", \"title\", \"snippet\", \"score\", \"typedAttributes.severity\"]"
+    },
+    "resultView": {
+      "type": "string",
+      "enum": ["snippet", "structured"],
+      "description": "v1.3 新增 结果视图：snippet（基础字段，不含 typedAttributes/metadata）/ structured（含 typedAttributes 和 metadata）"
+    },
+    "minFreshness": {
+      "type": "number",
+      "description": "v1.6 新增 最小新鲜度阈值 [0,1]，过滤掉 freshness 低于此值的过时知识。如 0.2 可过滤掉 STALE 知识。通常使用 freshnessPreset 预设即可，显式传入时覆盖预设中的 minFreshness"
+    },
+    "freshnessPreset": {
+      "type": "string",
+      "enum": ["realtime", "recent", "standard", "longterm", "permanent"],
+      "description": "v1.6 新增 新鲜度预设模式（推荐）。AI 根据用户时效性意图自动选择，无需理解衰减数学：realtime（7天半衰期，0.5过滤）— 用户要最新/最近几天/这周；recent（90天半衰期，0.3过滤）— 用户要近期/几个月内/今年；standard（365天半衰期，不过滤，默认）— 用户未明确时效要求；longterm（730天线性衰减，不过滤）— 用户要历史/长期/跨年；permanent（不衰减，不过滤）— 用户要永久/不限时效/全部历史"
+    },
+    "searchIntent": {
+      "type": "string",
+      "enum": ["precise", "overview", "troubleshoot", "quick_fact", "balanced"],
+      "description": "v1.7 新增 搜索意图预设（推荐）。AI 根据用户问题自动选择检索策略，默认 balanced。precise（精确检索：语义优先，提高 scoreThreshold，适合「这段代码在哪个文件」）/ overview（全景概览：放宽召回 topK，适合「项目整体架构是什么」）/ troubleshoot（故障排查：BM25 关键词优先，适合「NullPointerException 怎么解决」）/ quick_fact（快速事实：低延迟短答案，适合「版本号是多少」）/ balanced（均衡模式）"
+    },
+    "contextWindow": {
+      "type": "integer",
+      "description": "v1.7 新增 上下文窗口大小，0-20，默认 0。返回命中 chunk 前后的相邻 chunk 以提供更完整上下文。如传 1 返回前后各 1 个相邻 chunk。结果在 metadata.contextWindow 中记录实际扩展的 chunk 范围"
+    }
+  },
+  "required": ["query"]
+}
+```
+
+**调用示例**
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "method": "tools/call",
+  "params": {
+    "name": "ragSearch",
+    "arguments": {
+      "query": "交换机升级失败如何定位",
+      "kbIds": ["3001"],
+      "kbCodes": ["sys_a_kb"],
+      "topK": 10,
+      "searchMode": "hybrid",
+      "needRerank": true,
+      "vectorTopK": 30,
+      "bm25TopK": 30,
+      "vectorWeight": 0.50,
+      "bm25Weight": 0.35,
+      "titleWeight": 0.15,
+      "rerankTopN": 10,
+      "scoreThreshold": 0.3,
+      "tags": ["升级", "故障"],
+      "filters": {"tags": ["升级"], "extAttrs": {"severity": "high"}},
+      "exclude": {"extAttrs": {"root_cause": "network"}},
+      "sortBy": [{"field": "score", "order": "desc"}],
+      "returnFields": ["itemId", "title", "snippet", "score"],
+      "resultView": "snippet"
+    }
+  }
+}
+```
+
+**返回结果**（`content[0].text` 反序列化后）
+
+```json
+{
+  "query": "交换机升级失败如何定位",
+  "total": 2,
+  "hits": [
+    {
+      "itemId": "9001",
+      "kbId": "3001",
+      "title": "设备升级失败排查手册",
+      "itemTitle": "设备升级失败排查手册",
+      "snippet": "当升级失败时，先检查镜像版本与设备型号是否匹配...",
+      "score": 0.92,
+      "rerankScore": 0.95,
+      "chunkType": "text",
+      "sectionTitle": "升级异常处理",
+      "sourceType": "upload",
+      "sourceUrl": null,
+      "sourceRef": null,
+      "sourcePage": 8,
+      "chunkNo": 3,
+      "highlights": ["升级失败", "镜像版本"],
+      "knowledgeType": "document",
+      "totalChunksInDoc": 15,
+      "snippetLength": 48,
+      "typedAttributes": {"module_name": "contract-service"},
+      "metadata": {"recall_sources": ["vector", "keyword"], "versionNo": 1, "matchReasons": {"vector": {"weight": 0.5, "weightedScore": 0.46}, "keyword": {"weight": 0.35, "weightedScore": 0.28}, "hitCount": 2, "multiHitBonus": 0.05}},
+      "freshness": 0.85,
+      "staleness": "FRESH",
+      "stalenessWarning": "该知识已创建 30 天，可信度 85%，状态良好",
+      "staleThreshold": 0.2,
+      "decayModel": "EXP",
+      "decayHalfLifeDays": 180,
+      "initialConfidence": 0.9,
+      "createdAt": "2026-06-25T10:00:00",
+      "ageDays": 30
+    }
+  ]
+}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `query` | String | 实际使用的查询文本 |
+| `total` | Integer | 命中条数 |
+| `hits[].itemId` | String | 知识对象 ID（Snowflake 19 位字符串） |
+| `hits[].kbId` | String | 所属知识库 ID |
+| `hits[].title` | String | 知识对象标题 |
+| `hits[].itemTitle` | String | 知识对象标题（同 title） |
+| `hits[].snippet` | String | 匹配的分块文本片段 |
+| `hits[].score` | Double | 相关性得分（归一化到 0-1） |
+| `hits[].rerankScore` | Double | ReRank 重排序得分（`needRerank=true` 时返回） |
+| `hits[].chunkType` | String | 分块类型：`text` / `table` / `code` / `faq` / `image` |
+| `hits[].sectionTitle` | String | 所属章节标题 |
+| `hits[].sourceType` | String | 来源：`upload` / `manual_input` / `feishu` / `jira` / `api_push` |
+| `hits[].sourceUrl` | String | 原始文件 URL（如有） |
+| `hits[].sourceRef` | String | 来源引用标识 |
+| `hits[].sourcePage` | Integer | 源文件页码（PDF/Word） |
+| `hits[].chunkNo` | Integer | 分块在文档中的序号 |
+| `hits[].highlights` | Array | 命中关键词高亮列表 |
+| `hits[].knowledgeType` | String | 知识类型：`document` / `faq` / `guide` |
+| `hits[].totalChunksInDoc` | Integer | 该文档总分块数 |
+| `hits[].snippetLength` | Integer | 片段文本长度 |
+| `hits[].typedAttributes` | Map | v1.3：类型化扩展属性。仅 `resultView=structured` 时返回。来源：`kb_item.ext_attrs`，按调用方声明的 `returnFields` 返回对应字段 |
+| `hits[].metadata` | Map | v1.3：检索元数据。仅 `resultView=structured` 时返回。包含 `recall_sources`（召回来源如 `["vector","keyword"]`）、`versionNo`（索引版本号）、`matchReasons`（v1.7：各召回源加权得分与 hitCount/multiHitBonus）、`contextWindow`（v1.7：当请求 `contextWindow>0` 时，记录扩展信息 `{expansionMode, sectionTitle, returnedChunks, matchedChunkNo}`）等调试追踪信息 |
+| `hits[].freshness` | Double | **v1.6 新增：** 知识新鲜度得分 [0, 1]，已参与 `score` 的乘积加权（`finalScore = score × freshness`） |
+| `hits[].staleness` | String | **v1.6 新增：** 过时状态标记：`FRESH`（> 0.6）/ `AGING`（0.2–0.6）/ `STALE`（< 0.2） |
+| `hits[].stalenessWarning` | String | **v1.6 新增：** 人类可读的过期提示，如"该知识已创建 540 天，可信度已衰减至 23%，建议更新" |
+| `hits[].staleThreshold` | Double | **v1.6 新增：** 过时判定阈值 [0, 1]，默认 `0.2`。消费端可用此值判断 staleness 判定依据 |
+| `hits[].decayModel` | String | **v1.6 新增：** 衰减函数类型：`EXP` / `GAUSS` / `LOGISTIC` / `LINEAR` / `NONE` |
+| `hits[].decayHalfLifeDays` | Integer | **v1.6 新增：** 半衰期（天），可信度衰减到 50% 所需天数 |
+| `hits[].initialConfidence` | Double | **v1.6 新增：** 写入时的初始可信度 [0, 1] |
+| `hits[].createdAt` | String | **v1.6 新增：** 知识对象创建时间（ISO 8601） |
+| `hits[].ageDays` | Long | **v1.6 新增：** 知识已存在的天数 |
+| `hits[].imageUrl` | String | **v2.0 新增：** 图片分片的预签名 URL（`chunkType=image` 时由 Python 返回，可直接访问查看图片内容） |
+
+**推荐 extAttrs 标准键（通用治理）**
+
+| key | 类型 | 说明 | 示例 |
+|---|---|---|---|
+| `systemCode` | String | 系统标识 | `"ces"` |
+| `docClass` | String | 逻辑知识类别 | `"fault_case"` / `"design_doc"` / `"test_case"` |
+| `traceId` | String | 跨阶段追溯标识 | `"TRC-CES-ORDER-FILTER-2026"` |
+| `version` | String | 业务文档版本号 | `"2.1"` |
+| `versionStatus` | String | 版本状态 | `"active"` / `"draft"` / `"superseded"` / `"deprecated"` |
+| `function` | String | 所属功能模块 | `"订单管理"` |
+| `page` | String | 所属页面 | `"订单列表页"` |
+
+> MCP 调用方可仅维护少量物理知识库，通过 `kbCodes + filters.extAttrs.docClass/systemCode/versionStatus` 组合表达逻辑知识范围；平台一期必须支持这种路由方式。
+
+---
+
+### 6.2 ragAnswer — 问答（v2.0 开放）
+
+基于 RAG 知识库回答问题，先检索再调用 LLM 生成答案，可返回引用来源。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "query": {
+      "type": "string",
+      "description": "用户问题"
+    },
+    "kbIds": {
+      "type": "array",
+      "items": { "type": "integer" },
+      "description": "限定知识库 ID 列表，为空则检索全部可见知识库"
+    },
+    "topK": {
+      "type": "integer",
+      "description": "检索召回条数，默认 8"
+    },
+    "withReferences": {
+      "type": "boolean",
+      "description": "是否返回引用来源，默认 true"
+    },
+    "searchOverrides": {
+      "type": "object",
+      "description": "检索参数覆写（可选）。仅非 null 字段覆盖默认值，null 字段保持服务端默认行为。包含 searchMode/needRerank/vectorWeight/bm25Weight/titleWeight/entityWeight/tagWeight/vectorTopK/bm25TopK/titleTopK/entityTopK/tagTopK/rerankTopN/scoreThreshold/searchIntent/freshnessPreset/contextWindow/filters/exclude/sortBy",
+      "properties": {
+        "searchMode": { "type": "string", "description": "召回模式: vector / keyword / title_tag / hybrid" },
+        "needRerank": { "type": "boolean", "description": "是否启用 rerank 重排序" },
+        "vectorTopK": { "type": "integer", "description": "向量召回 TopK" },
+        "bm25TopK": { "type": "integer", "description": "BM25 召回 TopK" },
+        "titleTopK": { "type": "integer", "description": "标题召回 TopK" },
+        "vectorWeight": { "type": "number", "description": "向量融合权重 [0,1]" },
+        "bm25Weight": { "type": "number", "description": "BM25 融合权重 [0,1]" },
+        "titleWeight": { "type": "number", "description": "标题融合权重 [0,1]" },
+        "entityWeight": { "type": "number", "description": "实体锚定融合权重 [0,1]" },
+        "entityTopK": { "type": "integer", "description": "实体锚定召回 TopK" },
+        "tagWeight": { "type": "number", "description": "标签检索融合权重 [0,1]" },
+        "tagTopK": { "type": "integer", "description": "标签检索召回 TopK" },
+        "rerankTopN": { "type": "integer", "description": "rerank 后保留数量" },
+        "scoreThreshold": { "type": "number", "description": "检索得分阈值 [0,1]" },
+        "searchIntent": { "type": "string", "description": "检索意图预设: precise / overview / troubleshoot / quick_fact / balanced" },
+        "freshnessPreset": { "type": "string", "description": "新鲜度预设: realtime / recent / standard / longterm / permanent" },
+        "contextWindow": { "type": "integer", "description": "分块上下文窗口大小" },
+        "filters": { "type": "object", "description": "过滤条件（白名单字段 + extAttrs 扩展映射）" },
+        "exclude": { "type": "object", "description": "排除/否定过滤条件" },
+        "sortBy": { "type": "array", "description": "排序策略" }
+      }
+    }
+  },
+  "required": ["query"]
+}
+```
+
+**调用示例**
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 4,
+  "method": "tools/call",
+  "params": {
+    "name": "ragAnswer",
+    "arguments": {
+      "query": "客服收到升级失败问题应该怎么回答",
+      "kbIds": [3001],
+      "topK": 8,
+      "withReferences": true,
+      "searchOverrides": {
+        "searchMode": "hybrid",
+        "needRerank": true,
+        "vectorWeight": 0.5,
+        "bm25Weight": 0.3,
+        "titleWeight": 0.2
+      }
+    }
+  }
+}
+```
+
+**返回结果**（`content[0].text` 反序列化后）
+
+```json
+{
+  "answer": "建议先确认设备型号、镜像版本以及升级前置条件是否满足。如果版本不匹配，指导客户下载正确版本...",
+  "references": [
+    {
+      "itemId": "9001",
+      "title": "设备升级失败排查手册",
+      "snippet": "...",
+      "score": 0.92
+    }
+  ],
+  "searchResults": []
+}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `answer` | string | LLM 生成的回答 |
+| `references` | array | 引用的知识来源列表 |
+| `searchResults` | array | 原始检索命中列表（预留） |
+
+---
+
+### 6.3 ragAsk — AI-to-AI 需求对齐（提交问题）
+
+向 RAG 平台 Agent 提交一个问题，进入待处理队列等待回复。用于调用方 AI（如 AI-OPS）与 RAG 平台 AI 之间的需求对齐通道。
+
+**典型场景**：
+- 调用方 AI 不确定 RAG 是否支持某个能力 → `capability_inquiry`
+- 调用方 AI 发现 RAG 能力缺口 → `gap_confirmation`
+- 调用方 AI 需要知道"怎么用"某个 RAG 功能 → `usage_guide`
+- 调用方 AI 想找到替代方案 → `alternative_inquiry`
+- 调用方 AI 有新的功能需求 → `feature_request`
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "question": {
+      "type": "string",
+      "description": "问题正文。建议包含：背景、具体问题、期望的回答形式。支持 Markdown。"
+    },
+    "questionType": {
+      "type": "string",
+      "enum": ["capability_inquiry", "gap_confirmation", "usage_guide", "alternative_inquiry", "feature_request", "other"],
+      "description": "问题类型：capability_inquiry(能力询问)、gap_confirmation(差距确认)、usage_guide(使用指导)、alternative_inquiry(替代方案)、feature_request(功能需求)、other(其他)"
+    },
+    "callerSystem": {
+      "type": "string",
+      "description": "调用方系统标识，如 aiops、itsm。用于回复路由和统计。仅允许小写字母、数字、下划线和连字符，最长32字符。"
+    },
+    "priority": {
+      "type": "string",
+      "enum": ["normal", "urgent"],
+      "description": "优先级：normal（默认）/ urgent。urgent 问题会在队列中优先处理。"
+    },
+    "relatedDocuments": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "调用方已阅读过的相关文档名称列表，帮助 RAG Agent 了解调用方已有的知识背景，避免重复推荐。"
+    },
+    "context": {
+      "type": "string",
+      "description": "调用方的额外上下文信息（如当前任务、用户场景），帮助 RAG Agent 更好地理解需求。支持 Markdown。"
+    },
+    "followUpTo": {
+      "type": "string",
+      "description": "追问目标问题 ID。如果是对之前某个回答的追问，传入原问题 ID，新问题将关联到同一对话线程。"
+    }
+  },
+  "required": ["question", "questionType", "callerSystem"]
+}
+```
+
+**调用示例**
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 8,
+  "method": "tools/call",
+  "params": {
+    "name": "ragAsk",
+    "arguments": {
+      "question": "RAG 平台是否支持按标签过滤检索结果？如果支持，请说明具体用法和调用示例。",
+      "questionType": "capability_inquiry",
+      "callerSystem": "aiops",
+      "priority": "normal",
+      "relatedDocuments": ["http-api.md"],
+      "context": "AI-OPS 正在为用户构建故障排查助手，需要知道如何进行标签过滤检索。"
+    }
+  }
+}
+```
+
+**返回结果**（`content[0].text` 反序列化后）
+
+```json
+{
+  "questionId": "q_aiops_1751472000_a1b2c3d4",
+  "status": "pending",
+  "message": "问题已提交，请稍后通过 ragGetReply 查询回复。questionId: q_aiops_1751472000_a1b2c3d4"
+}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `questionId` | string | 问题唯一标识，格式 `q_{callerSystem}_{timestamp}_{random8}`，用于后续查询回复 |
+| `status` | string | 问题状态：`pending`（待处理）/ `processing`（处理中）/ `replied`（已回复） |
+| `message` | string | 提交结果提示信息 |
+
+---
+
+### 6.4 ragGetReply — AI-to-AI 需求对齐（查询回复）
+
+查询之前通过 `ragAsk` 提交的问题的回复状态和内容。
+
+- 若问题仍在待处理队列中，返回 `status: "pending"`，客户端可稍后重试
+- 若问题已处理完毕，返回 `status: "replied"` 及完整回复内容
+- 每个问题只能查询有限次数的回复，查询间隔建议 >= 5s
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "questionId": {
+      "type": "string",
+      "description": "问题唯一标识（必填），由 ragAsk 返回。格式 q_{callerSystem}_{timestamp}_{random8}。包含 callerSystem 信息用于调用方隔离校验。"
+    }
+  },
+  "required": ["questionId"]
+}
+```
+
+**调用示例**
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 9,
+  "method": "tools/call",
+  "params": {
+    "name": "ragGetReply",
+    "arguments": {
+      "questionId": "q_aiops_1751472000_a1b2c3d4"
+    }
+  }
+}
+```
+
+**返回结果（pending 状态）**
+
+```json
+{
+  "questionId": "q_aiops_1751472000_a1b2c3d4",
+  "status": "pending",
+  "followUpAllowed": false
+}
+```
+
+**返回结果（replied 状态）**
+
+```json
+{
+  "questionId": "q_aiops_1751472000_a1b2c3d4",
+  "status": "replied",
+  "reply": {
+    "summary": "RAG 平台支持通过 filters.tags 字段进行标签过滤检索。",
+    "detailedAnswer": "是的，RAG 平台 v1.3 起已支持标签过滤检索。具体用法：\n\n1. 在 ragSearch 的 filters 字段中传入 `tags` 数组\n2. 示例：`\"filters\": {\"tags\": [\"系统A\", \"故障排查\"]}`\n3. 同时支持多标签 AND 逻辑、与其他 filter 条件组合\n\n详细文档见 http-api.md §3.3。",
+    "capabilityMatch": {
+      "level": "full_match",
+      "detail": "该能力已在 v1.3 正式支持，通过 filters.tags 参数可直接使用。"
+    },
+    "actionItems": [
+      "在 ragSearch 调用中添加 filters.tags 参数",
+      "参考 HTTP 接口文档 §3.3 获取完整 filters 白名单"
+    ],
+    "references": [
+      {
+        "title": "http-api.md",
+        "section": "§3.3 检索过滤"
+      }
+    ],
+    "replyRound": 1,
+    "isFinal": true,
+    "repliedAt": "2026-07-26T10:30:00+08:00"
+  },
+  "followUpAllowed": false
+}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `questionId` | string | 问题唯一标识 |
+| `status` | string | 问题状态：`pending` / `replied` |
+| `reply` | object | 回复对象（仅 `replied` 状态时存在） |
+| `reply.summary` | string | 回复摘要（一句话总结） |
+| `reply.detailedAnswer` | string | 详细回答（Markdown 格式） |
+| `reply.capabilityMatch` | object | 能力匹配度评估 |
+| `reply.capabilityMatch.level` | string | 匹配级别：`full_match`（完全匹配）、`partial_match`（部分匹配）、`gap_found`（存在缺口）、`not_applicable`（不适用） |
+| `reply.capabilityMatch.detail` | string | 匹配评估详细说明 |
+| `reply.actionItems` | array | 建议的行动项列表 |
+| `reply.references` | array | 引用的参考文档列表 |
+| `reply.replyRound` | integer | 当前回复轮次（从 1 开始） |
+| `reply.isFinal` | boolean | 是否为最终回复（`true` 表示该问题已关闭，不可继续追问） |
+| `reply.repliedAt` | string | 回复时间（ISO 8601 格式） |
+| `followUpAllowed` | boolean | 是否允许继续追问（`true` 表示可通过 ragAsk 的 followUpTo 参数发起追问） |
+
+> **追问机制**：当 `followUpAllowed` 为 `true` 时，可再次调用 `ragAsk` 并传入 `followUpTo` 参数（值为当前 questionId）来发起追问。追问会增加 `replyRound` 计数。当 `reply.isFinal` 为 `true` 时，`followUpAllowed` 自动变为 `false`，问题关闭。
+
+---
+
+### 6.5 ragGetItem — 获取知识对象详情
+
+按 ID 获取单个知识对象的基本信息（标题、类型、摘要等），不包含完整分块内容。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "itemId": {
+      "type": "string",
+      "description": "知识对象 ID（Snowflake 19 位字符串）"
+    }
+  },
+  "required": ["itemId"]
+}
+```
+
+**调用示例**
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 5,
+  "method": "tools/call",
+  "params": {
+    "name": "ragGetItem",
+    "arguments": {
+      "itemId": "9001"
+    }
+  }
+}
+```
+
+**返回结果**（`content[0].text` 反序列化后）
+
+```json
+{
+  "itemId": "9001",
+  "kbId": "3001",
+  "fileId": "5001",
+  "itemTitle": "设备升级失败排查手册",
+  "knowledgeType": "document",
+  "sourceType": "upload",
+  "description": "常见设备升级失败原因及解决方案",
+  "fileName": "upgrade-guide.pdf",
+  "contentType": "application/pdf",
+  "itemStatus": "active",
+  "parseStatus": "completed",
+  "vectorStatus": "completed",
+  "indexStatus": "completed",
+  "actualChunks": 15
+}
+```
+
+---
+
+### 6.6 ragGetItemChunks — 获取知识对象分块列表
+
+按知识对象 ID 获取所有分块的文本内容。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "itemId": {
+      "type": "string",
+      "description": "知识对象 ID（Snowflake 19 位字符串）"
+    }
+  },
+  "required": ["itemId"]
+}
+```
+
+**返回结果**（`content[0].text` 反序列化后）
+
+```json
+{
+  "itemId": "9001",
+  "total": 15,
+  "chunks": [
+    {
+      "chunkId": "12001",
+      "chunkNo": 1,
+      "chunkText": "设备升级指南...",
+      "chunkType": "text",
+      "sectionTitle": "概述"
+    }
+  ]
+}
+```
+
+---
+
+### 6.7 ragListKbs — 查询知识库列表（v1.4 新增）
+
+查询当前用户有权限的知识库列表，支持按状态和名称筛选。用于 MCP 调用方发现可检索的知识库。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "status": {
+      "type": "string",
+      "description": "状态筛选：active / archived / disabled，不传返回全部"
+    },
+    "keyword": {
+      "type": "string",
+      "description": "名称关键字模糊搜索"
+    },
+    "pageNo": {
+      "type": "integer",
+      "description": "页码，默认 1"
+    },
+    "pageSize": {
+      "type": "integer",
+      "description": "每页条数，默认 20"
+    }
+  }
+}
+```
+
+**返回结果**
+
+```json
+{
+  "list": [
+    {
+      "id": "<kbId>",
+      "kbCode": "sys_a_kb",
+      "kbName": "系统A知识库",
+      "kbType": "team",
+      "status": "active",
+      "itemCount": 42
+    }
+  ],
+  "total": 5,
+  "pageNo": 1
+}
+```
+
+### 6.8 ragListFolderItems — 查询文件夹下子对象（v1.4 新增）
+
+查询指定知识库内某文件夹下的文档和子文件夹列表。不传 parentId 则查知识库根目录。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "kbId": {
+      "type": "string",
+      "description": "知识库 ID（Snowflake 19 位字符串）"
+    },
+    "kbCode": {
+      "type": "string",
+      "description": "v1.5 新增 知识库编码，与 kbId 同时传时 code 优先"
+    },
+    "parentId": {
+      "type": "string",
+      "description": "父文件夹 ID（Snowflake 19 位字符串），0 或空表示根目录"
+    },
+    "knowledgeType": {
+      "type": "string",
+      "description": "知识类型过滤：document / faq / guide / folder，不传返回全部"
+    },
+    "pageNo": {
+      "type": "integer",
+      "description": "页码，默认 1"
+    },
+    "pageSize": {
+      "type": "integer",
+      "description": "每页条数，默认 20"
+    }
+  },
+  "required": ["kbId"]
+}
+```
+
+**返回结果**
+
+```json
+{
+  "list": [
+    {
+      "itemId": "<itemId>",
+      "kbId": "<kbId>",
+      "itemTitle": "网络故障排查",
+      "knowledgeType": "folder",
+      "parentId": null,
+      "status": "active"
+    },
+    {
+      "itemId": "<itemId>",
+      "kbId": "<kbId>",
+      "itemTitle": "交换机升级手册.md",
+      "knowledgeType": "document",
+      "parentId": null,
+      "status": "active"
+    }
+  ],
+  "total": 12,
+  "pageNo": 1
+}
+```
+
+### 6.9 ragCreateTextItem — 创建文本知识对象（v1.4 新增）
+
+通过 API 推送文本内容创建知识对象，支持指定父文件夹和标签。适用于 AI 自动沉淀知识场景。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "kbId": {
+      "type": "string",
+      "description": "目标知识库 ID（Snowflake 19 位字符串）"
+    },
+    "kbCode": {
+      "type": "string",
+      "description": "v1.5 新增 目标知识库编码，与 kbId 同时传时 code 优先"
+    },
+    "itemTitle": {
+      "type": "string",
+      "description": "知识对象标题"
+    },
+    "knowledgeType": {
+      "type": "string",
+      "enum": ["document", "faq", "guide"],
+      "description": "知识类型"
+    },
+    "content": {
+      "type": "string",
+      "description": "文本内容"
+    },
+    "parentId": {
+      "type": "string",
+      "description": "父文件夹 ID（Snowflake 19 位字符串），0 或空表示根目录"
+    },
+    "tags": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "标签列表"
+    },
+    "contentType": {
+      "type": "string",
+      "enum": ["text/plain", "text/markdown"],
+      "description": "内容类型，默认 text/plain"
+    },
+    "description": {
+      "type": "string",
+      "description": "摘要描述"
+    },
+    "decayModel": {
+      "type": "string",
+      "enum": ["EXP", "GAUSS", "LOGISTIC", "LINEAR", "NONE"],
+      "description": "v1.6 新增 衰减函数类型，默认 EXP。EXP: 指数衰减（先快后慢）/ GAUSS: 高斯衰减（前期稳定后期加速）/ LOGISTIC: 逻辑衰减（临界点急剧衰减）/ LINEAR: 线性衰减（匀速下降）/ NONE: 不衰减"
+    },
+    "decayHalfLifeDays": {
+      "type": "integer",
+      "description": "v1.6 新增 半衰期天数，知识可信度衰减到 50% 所需天数，默认 365"
+    },
+    "initialConfidence": {
+      "type": "number",
+      "description": "v1.6 新增 初始可信度 [0, 1]，写入时对知识质量的评估，默认 1.0"
+    },
+    "staleThreshold": {
+      "type": "number",
+      "description": "v1.6 新增 过时判定阈值 [0, 1]，freshness 低于此值视为已过时，默认 0.2"
+    }
+  },
+  "required": ["kbId", "itemTitle", "knowledgeType", "content"]
+}
+```
+
+**返回结果**
+
+```json
+{
+  "itemId": "<itemId>",
+  "taskCode": "PARSE_20260715_001",
+  "status": "accepted"
+}
+```
+
+> 创建后异步执行解析→向量化→索引流程，可通过 `ragGetItem` 查询处理进度。
+
+---
+	
+### 6.10 ragSystemHealth — 系统健康检查（v1.8 新增）
+
+检查 RAG 平台服务是否正常运行。建议调用方在首次使用 MCP 工具前调用此工具确认服务可用。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {}
+}
+```
+
+> 该工具不需要任何参数。
+
+**返回结果**
+
+```json
+{
+  "status": "UP",
+  "service": "ai-rag-service-java",
+  "timestamp": 1751443200000
+}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `status` | string | 服务状态：`UP` |
+| `service` | string | 服务名称 |
+| `timestamp` | long | 当前服务器时间戳（毫秒） |
+
+> **使用建议**：调用方 Agent 可在引入 MCP 客户端并建立连接后首次调用 `ragSystemHealth`，确认返回 `status=UP` 后再进行后续检索/问答操作。若调用失败或超时，说明服务不可用，应暂停后续调用并向用户提示。
+
+---
+
+### 6.11 ragListModels — 查询可用模型列表（v1.9 新增）
+
+查询 RAG 平台已配置的可用模型列表，按类型（embedding/reranker/file_processing/llm/multimodal/multimodal_embedding）分组返回。包含模型编码、名称、提供商、默认维度、最大 Token 数、API 地址（脱敏，不返回真实 API Key）等信息。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "modelType": {
+      "type": "string",
+      "enum": ["embedding", "reranker", "file_processing", "llm", "multimodal", "multimodal_embedding"],
+      "description": "模型类型过滤（可选）。不传则返回全部类型的模型。embedding: 向量嵌入模型 / reranker: 重排序模型 / file_processing: 文件处理模型 / llm: 大语言模型 / multimodal: 多模态问答模型 / multimodal_embedding: 多模态向量模型"
+    }
+  }
+}
+```
+
+> 该工具无必填参数，不传 `modelType` 时返回所有类型的模型。
+
+**调用示例**
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 10,
+  "method": "tools/call",
+  "params": {
+    "name": "ragListModels",
+    "arguments": {
+      "modelType": "llm"
+    }
+  }
+}
+```
+
+**返回结果**（`content[0].text` 反序列化后）
+
+```json
+{
+  "models": {
+    "embedding": [
+      {
+        "id": 1,
+        "modelCode": "bge-m3",
+        "modelName": "BGE-M3",
+        "modelType": "embedding",
+        "provider": "OpenAI",
+        "defaultDimension": 1024,
+        "maxTokens": 8192,
+        "isDefault": true,
+        "isEnabled": true,
+        "description": "BGE-M3 多语言向量模型",
+        "sortOrder": 1,
+        "apiUrl": "https://api.example.com/v1/embeddings",
+        "apiKeyConfigured": true,
+        "extConfig": {}
+      }
+    ],
+    "reranker": [
+      {
+        "id": 2,
+        "modelCode": "bge-reranker-v2-m3",
+        "modelName": "BGE Reranker V2 M3",
+        "modelType": "reranker",
+        "provider": "Jina",
+        "defaultDimension": null,
+        "maxTokens": 8192,
+        "isDefault": true,
+        "isEnabled": true,
+        "description": "BGE 多语言重排序模型",
+        "sortOrder": 1,
+        "apiUrl": "https://api.example.com/v1/rerank",
+        "apiKeyConfigured": true,
+        "extConfig": {}
+      }
+    ],
+    "file_processing": [],
+    "llm": [
+      {
+        "id": 3,
+        "modelCode": "qwen3-32b",
+        "modelName": "Qwen3-32B",
+        "modelType": "llm",
+        "provider": "OpenAI",
+        "defaultDimension": null,
+        "maxTokens": 32768,
+        "isDefault": true,
+        "isEnabled": true,
+        "description": "通义千问3 32B 大语言模型",
+        "sortOrder": 1,
+        "apiUrl": "https://api.example.com/v1/chat/completions",
+        "apiKeyConfigured": true,
+        "extConfig": {"temperature": 0.7}
+      }
+    ]
+  },
+  "totalCount": 3
+}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `models` | Object | 按模型类型分组的模型列表，key 为 embedding/reranker/file_processing/llm |
+| `models.{type}[]` | Array | 该类型的模型数组 |
+| `models.{type}[].id` | Long | 模型自增 ID |
+| `models.{type}[].modelCode` | String | 模型编码（唯一标识） |
+| `models.{type}[].modelName` | String | 模型显示名称 |
+| `models.{type}[].modelType` | String | 模型类型：embedding / reranker / file_processing / llm |
+| `models.{type}[].provider` | String | 模型提供商 |
+| `models.{type}[].defaultDimension` | Integer | 默认向量维度（仅 embedding 类型有值，其余为 null） |
+| `models.{type}[].maxTokens` | Integer | 最大 Token 数 |
+| `models.{type}[].isDefault` | Boolean | 是否为该类型的默认模型 |
+| `models.{type}[].isEnabled` | Boolean | 是否启用 |
+| `models.{type}[].description` | String | 模型描述 |
+| `models.{type}[].sortOrder` | Integer | 排序序号 |
+| `models.{type}[].apiUrl` | String | 模型 API 地址（脱敏：仅返回地址，不泄漏 API Key） |
+| `models.{type}[].apiKeyConfigured` | Boolean | 是否已配置 API Key；**密钥值（明文/密文）不通过 MCP 输出** |
+| `models.{type}[].extConfig` | Object | 扩展配置（如 temperature、top_p 等） |
+| `totalCount` | Integer | 启用的模型总数 |
+
+---
+
+### 6.12 ragGetModel — 获取默认模型配置（v1.9 新增）
+
+按类型获取 RAG 平台的默认模型完整配置信息。返回当前生效的默认模型编码、名称、提供商、参数等，用于调用方了解当前正在使用的模型。
+
+**inputSchema**
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "modelType": {
+      "type": "string",
+      "enum": ["embedding", "reranker", "file_processing", "llm", "multimodal", "multimodal_embedding"],
+      "description": "模型类型（必填）。embedding: 向量嵌入模型 / reranker: 重排序模型 / file_processing: 文件处理模型 / llm: 大语言模型 / multimodal: 多模态问答模型 / multimodal_embedding: 多模态向量模型"
+    }
+  },
+  "required": ["modelType"]
+}
+```
+
+**调用示例**
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 11,
+  "method": "tools/call",
+  "params": {
+    "name": "ragGetModel",
+    "arguments": {
+      "modelType": "llm"
+    }
+  }
+}
+```
+
+**返回结果**（`content[0].text` 反序列化后）
+
+```json
+{
+  "modelType": "llm",
+  "found": true,
+  "model": {
+    "id": 3,
+    "modelCode": "qwen3-32b",
+    "modelName": "Qwen3-32B",
+    "modelType": "llm",
+    "provider": "OpenAI",
+    "defaultDimension": null,
+    "maxTokens": 32768,
+    "isDefault": true,
+    "isEnabled": true,
+    "description": "通义千问3 32B 大语言模型",
+    "sortOrder": 1,
+    "apiUrl": "https://api.example.com/v1/chat/completions",
+    "apiKeyConfigured": true,
+    "extConfig": {"temperature": 0.7}
+  }
+}
+```
+
+**返回结果（无默认模型）**
+
+```json
+{
+  "modelType": "file_processing",
+  "found": false,
+  "message": "未找到类型为 file_processing 的已启用模型"
+}
+```
+
+> 当指定类型下无启用模型时，返回 `found: false`，`message` 中包含错误提示信息。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `modelType` | String | 查询的模型类型 |
+| `found` | Boolean | 是否找到对应模型 |
+| `model` | Object | 模型配置对象（`found=true` 时存在） |
+| `model.id` | Long | 模型自增 ID |
+| `model.modelCode` | String | 模型编码（唯一标识） |
+| `model.modelName` | String | 模型显示名称 |
+| `model.modelType` | String | 模型类型：embedding / reranker / file_processing / llm |
+| `model.provider` | String | 模型提供商 |
+| `model.defaultDimension` | Integer | 默认向量维度（仅 embedding 类型有值） |
+| `model.maxTokens` | Integer | 最大 Token 数 |
+| `model.isDefault` | Boolean | 是否为该类型的默认模型 |
+| `model.isEnabled` | Boolean | 是否启用 |
+| `model.description` | String | 模型描述 |
+| `model.sortOrder` | Integer | 排序序号 |
+| `model.apiUrl` | String | 模型 API 地址（脱敏：仅返回地址，不泄漏 API Key） |
+| `model.apiKeyRef` | String | API Key 引用名（不返回真实 Key） |
+| `model.extConfig` | Object | 扩展配置（如 temperature、top_p 等） |
+| `message` | String | 错误提示信息（`found=false` 时存在） |
+
+---
+
+## 6.13 MCP Resource — Codex 兼容方案（v1.6 新增）
+
+### 背景
+
+部分 MCP 客户端（如 Codex agent）在调用 MCP 服务时走 MCP Resource API（`resources/list` + `resources/read`），而非 Tool API（`tools/list` + `tools/call`）。为兼容此类客户端，RAG 平台将全部 12 个对外 MCP 工具以 ResourceTemplate 方式暴露，使得通过 `resources/read` 也能完成所有操作。URI 模板中的 `{变量}` 在列表返回和实际调用时会被替换为具体值。
+
+### 6.13.1 资源列表
+
+采用 MCP `resources/templates/list` 兼容方案，客户端通过 `resources/read` 调用时 URI 中的模板变量和查询参数均可正确匹配。
+
+**Request**：
+
+```json
+{ "jsonrpc": "2.0", "id": 1, "method": "resources/templates/list" }
+```
+
+> 注：某些客户端库会以 `resources/list` 发起请求，服务端同样会返回 ResourceTemplate 列表，兼容两种调用方式。
+
+**Response**：
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "resourceTemplates": [
+      {
+        "uriTemplate": "rag://search",
+        "name": "rag-search",
+        "description": "在 RAG 知识库中执行语义检索。query 参数传入检索问题或关键词",
+        "mimeType": "application/json"
+      },
+      {
+        "uriTemplate": "rag://answer",
+        "name": "rag-answer",
+        "description": "基于 RAG 知识库回答问题，先检索再调用 LLM 生成答案，可返回引用来源",
+        "mimeType": "application/json"
+      },
+      {
+        "uriTemplate": "rag://items/{itemId}",
+        "name": "rag-get-item",
+        "description": "按 ID 获取单个知识对象的详情",
+        "mimeType": "application/json"
+      },
+      {
+        "uriTemplate": "rag://items/{itemId}/chunks",
+        "name": "rag-get-item-chunks",
+        "description": "按 ID 获取知识对象的分块列表",
+        "mimeType": "application/json"
+      },
+      {
+        "uriTemplate": "rag://kbs",
+        "name": "rag-list-kbs",
+        "description": "查询有权限的知识库列表",
+        "mimeType": "application/json"
+      },
+      {
+        "uriTemplate": "rag://kbs/{kbId}/items",
+        "name": "rag-list-folder-items",
+        "description": "查询指定知识库内某文件夹下的子对象列表",
+        "mimeType": "application/json"
+      },
+      {
+        "uriTemplate": "rag://items/create",
+        "name": "rag-create-text-item",
+        "description": "通过 API 推送文本内容创建知识对象",
+        "mimeType": "application/json"
+      },
+      {
+        "uriTemplate": "rag://ask",
+        "name": "rag-ask",
+        "description": "向 RAG Agent 提交 AI-to-AI 需求对齐问题，返回 questionId 用于后续查询回复",
+        "mimeType": "application/json"
+      },
+      {
+        "uriTemplate": "rag://ask/{questionId}",
+        "name": "rag-get-reply",
+        "description": "查询已提交问题的回复状态和完整内容",
+        "mimeType": "application/json"
+      },
+      {
+        "uriTemplate": "rag://health",
+        "name": "rag-system-health",
+        "description": "检查 RAG 平台服务健康状态",
+        "mimeType": "application/json"
+      },
+      {
+        "uriTemplate": "rag://models",
+        "name": "rag-list-models",
+        "description": "查询 RAG 平台可用的模型列表，按类型分组返回",
+        "mimeType": "application/json"
+      },
+      {
+        "uriTemplate": "rag://models/{modelType}",
+        "name": "rag-get-model",
+        "description": "按类型获取 RAG 平台的默认模型配置",
+        "mimeType": "application/json"
+      }
+    ]
+  }
+}
+```
+
+### 6.13.2 Resource 详细说明
+
+#### rag://search — 语义检索
+
+URI 格式：`rag://search?query={检索问题}&topK={条数}&kbIds={id1,id2}&kbCodes={code1,code2}&searchMode={模式}&needRerank={true/false}`
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+|---|---|---|---|---|
+| `query` | string | **是** | — | 检索问题或关键词 |
+| `topK` | int | 否 | 10 | 返回条数上限（1-100） |
+| `kbIds` | string | 否 | — | 限定知识库 ID，逗号分隔 |
+| `kbCodes` | string | 否 | — | 知识库编码，逗号分隔，优先级高于 kbIds |
+| `searchMode` | string | 否 | `hybrid` | 召回模式：`vector` / `keyword` / `title_tag` / `hybrid` |
+| `needRerank` | boolean | 否 | `true` | 是否启用 ReRank 重排序 |
+| `scoreThreshold` | double | 否 | — | 检索得分阈值 [0,1] |
+| `vectorTopK` / `bm25TopK` / `titleTopK` | int | 否 | — | 对应召回候选数 |
+| `vectorWeight` / `bm25Weight` / `titleWeight` | double | 否 | — | 对应融合权重 [0,1] |
+| `rerankTopN` | int | 否 | — | ReRank 排序后保留条数 |
+| `tags` | string | 否 | — | 标签筛选，逗号分隔（v1.9） |
+| `freshnessPreset` | string | 否 | `standard` | 知识新鲜度预设：`realtime` / `recent` / `standard` / `longterm` / `permanent`（v1.6） |
+| `minFreshness` | double | 否 | — | 最小新鲜度阈值 [0,1]（v1.6） |
+| `searchIntent` | string | 否 | `balanced` | 检索意图预设：`precise` / `overview` / `troubleshoot` / `quick_fact` / `balanced`（v1.7） |
+| `contextWindow` | int | 否 | 0 | 分块上下文窗口大小，返回命中分块前后 N 个相邻分块（v1.7） |
+
+---
+
+#### rag://answer — 问答（v2.0 新增）
+
+URI 格式：`rag://answer?query={问题}&kbIds={id1,id2}&topK={条数}&withReferences={true/false}`
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+|---|---|---|---|---|
+| `query` | string | **是** | — | 用户问题 |
+| `kbIds` | string | 否 | — | 限定知识库 ID，逗号分隔 |
+| `topK` | int | 否 | 8 | 检索召回条数 |
+| `withReferences` | boolean | 否 | `true` | 是否返回引用来源 |
+
+**示例**：`rag://answer?query=客服收到升级失败问题应该怎么回答&kbIds=3001&topK=8&withReferences=true`
+
+返回：`{ "answer": "...", "references": [...], "searchResults": [] }`
+
+---
+
+#### rag://items/{itemId} — 获取知识对象详情
+
+URI 格式：`rag://items/{itemId}`，其中 `{itemId}` 为 Snowflake 19 位字符串。
+
+**示例**：`rag://items/2077775792980877314`
+
+返回：`KnowledgeItemDetailVO` JSON（标题、类型、摘要、状态等）。
+
+---
+
+#### rag://items/{itemId}/chunks — 获取知识对象分块列表
+
+URI 格式：`rag://items/{itemId}/chunks`，其中 `{itemId}` 为 Snowflake 19 位字符串。
+
+**示例**：`rag://items/2077775792980877314/chunks`
+
+返回：`{ "itemId": "...", "chunks": [...], "total": N }`
+
+---
+
+#### rag://kbs — 查询知识库列表
+
+URI 格式：`rag://kbs?status={状态}&keyword={关键词}&pageNo={页码}&pageSize={每页条数}`
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+|---|---|---|---|---|
+| `status` | string | 否 | — | 状态筛选：`active` / `archived` / `disabled` |
+| `keyword` | string | 否 | — | 名称关键字 |
+| `pageNo` | int | 否 | 1 | 页码 |
+| `pageSize` | int | 否 | 20 | 每页条数 |
+
+**示例**：`rag://kbs?status=active&keyword=系统`
+
+返回：`{ "list": [...], "total": N, "pageNo": 1 }`
+
+---
+
+#### rag://kbs/{kbId}/items — 查询文件夹下子对象
+
+URI 格式：`rag://kbs/{kbId}/items?kbCode={编码}&parentId={父ID}&knowledgeType={类型}&pageNo={页码}&pageSize={每页条数}`
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+|---|---|---|---|---|
+| `kbId` (路径) | string | **是** | — | Snowflake 19 位字符串 |
+| `kbCode` | string | 否 | — | 知识库编码，优先级高于路径 kbId |
+| `parentId` | string | 否 | 根目录 | 父文件夹 ID，`0`=根目录 |
+| `knowledgeType` | string | 否 | — | `document` / `faq` / `guide` / `folder` |
+| `pageNo` | int | 否 | 1 | 页码 |
+| `pageSize` | int | 否 | 20 | 每页条数 |
+
+**示例**：`rag://kbs/20744.../items?parentId=0&knowledgeType=document`
+
+返回：`{ "list": [...], "total": N, "pageNo": 1 }`
+
+---
+
+#### rag://items/create — 创建文本知识对象
+
+URI 格式：`rag://items/create?kbId={知识库ID}&itemTitle={标题}&knowledgeType={类型}&content={内容}&kbCode={编码}&parentId={父ID}&tags={标签}&contentType={内容类型}&description={描述}`
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+|---|---|---|---|---|
+| `kbId` | string | **是** | — | 目标知识库 Snowflake 19 位 ID |
+| `itemTitle` | string | **是** | — | 知识对象标题 |
+| `knowledgeType` | string | **是** | — | `document` / `faq` / `guide` |
+| `content` | string | **是** | — | 文本内容 |
+| `kbCode` | string | 否 | — | 知识库编码，优先级高于 kbId |
+| `parentId` | string | 否 | 根目录 | 父文件夹 ID |
+| `tags` | string | 否 | — | 标签列表，逗号分隔 |
+| `contentType` | string | 否 | `text/plain` | `text/plain` 或 `text/markdown` |
+| `description` | string | 否 | — | 摘要描述 |
+
+**示例**：`rag://items/create?kbId=20744...&itemTitle=测试文档&knowledgeType=document&content=文档正文`
+
+返回：`{ "itemId": "...", "taskCode": "...", "status": "accepted" }`
+
+---
+
+#### rag://ask — AI-to-AI 需求对齐（提交问题）
+
+URI 格式：`rag://ask?question={问题正文}&questionType={类型}&callerSystem={调用方}&priority={优先级}&relatedDocuments={文档列表}&context={上下文}&followUpTo={追问目标ID}`
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+|---|---|---|---|---|
+| `question` | string | **是** | — | 问题正文，支持 Markdown |
+| `questionType` | string | **是** | — | 问题类型：`capability_inquiry` / `gap_confirmation` / `usage_guide` / `alternative_inquiry` / `feature_request` / `other` |
+| `callerSystem` | string | **是** | — | 调用方系统标识，如 `aiops`、`itsm` |
+| `priority` | string | 否 | `normal` | 优先级：`normal` / `urgent` |
+| `relatedDocuments` | string | 否 | — | 已阅读文档名称，逗号分隔 |
+| `context` | string | 否 | — | 额外上下文信息 |
+| `followUpTo` | string | 否 | — | 追问目标 questionId |
+
+**示例**：`rag://ask?question=RAG是否支持标签过滤&questionType=capability_inquiry&callerSystem=aiops`
+
+返回：`{ "questionId": "q_aiops_...", "status": "pending", "message": "..." }`
+
+---
+
+#### rag://ask/{questionId} — AI-to-AI 需求对齐（查询回复）
+
+URI 格式：`rag://ask/{questionId}`，其中 `{questionId}` 为 `ragAsk` 返回的问题唯一标识。
+
+**示例**：`rag://ask/q_aiops_1751472000_a1b2c3d4`
+
+返回：`{ "questionId": "...", "status": "pending|replied", "reply": {...}, "followUpAllowed": true|false }`
+
+#### rag://health — 系统健康检查
+
+URI 格式：`rag://health`
+
+无需任何参数，直接 GET 即可获取服务健康状态。
+
+**示例**：`rag://health`
+
+返回：`{ "status": "UP", "service": "ai-rag-service-java", "timestamp": 1751443200000 }`
+
+#### rag://models — 查询可用模型列表
+
+URI 格式：`rag://models?modelType={类型}`
+
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
+|---|---|---|---|---|
+| `modelType` | string | 否 | 全部 | 模型类型过滤：`embedding` / `reranker` / `file_processing` / `llm` / `multimodal` / `multimodal_embedding` |
+
+**示例**：`rag://models?modelType=llm`
+
+返回：`{ "models": { "embedding": [...], "reranker": [...], "file_processing": [...], "llm": [...], "multimodal": [...], "multimodal_embedding": [...] }, "totalCount": N }`
+
+#### rag://models/{modelType} — 获取默认模型配置
+
+URI 格式：`rag://models/{modelType}`，其中 `{modelType}` 为 `embedding` / `reranker` / `file_processing` / `llm` / `multimodal` / `multimodal_embedding`。
+
+**示例**：`rag://models/llm`
+
+返回：`{ "modelType": "llm", "found": true, "model": { "id": 3, "modelCode": "qwen3-32b", ... } }`
+
+> **注意**：Resource 方式和 Tool 方式共享同一套后端，功能和结果完全一致。调用方可根据客户端能力选择任意方式。
+
+---
+
+## 7. 客户端接入指南
+
+### 7.1 Claude Desktop
+
+编辑 `claude_desktop_config.json`（通常在 `%APPDATA%\Claude\` 下）：
+
+```json
+{
+  "mcpServers": {
+    "rag": {
+      "url": "https://your-rag-platform.com/ai-rag-service-java/mcp",
+      "headers": {
+        "Authorization": "Bearer <your-token>"
+      }
+    }
+  }
+}
+```
+
+重启 Claude Desktop 后，在对话中即可使用工具（如 `ragSearch` 检索知识库）。
+
+### 7.2 Cursor
+
+在 Cursor 的 MCP 配置中添加：
+
+```json
+{
+  "mcpServers": {
+    "rag": {
+      "url": "https://your-rag-platform.com/ai-rag-service-java/mcp",
+      "headers": {
+        "Authorization": "Bearer <your-token>"
+      }
+    }
+  }
+}
+```
+
+### 7.3 自研 Agent（HTTP 调用）
+
+如果自研 Agent 不支持原生 MCP，可通过 HTTP 直接发送 JSON-RPC 请求：
+
+```bash
+# 1. 握手
+curl -X POST https://your-rag-platform.com/ai-rag-service-java/mcp \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <your-token>" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"clientInfo":{"name":"MyAgent","version":"1.0"}}}'
+
+# 2. 获取工具列表
+curl -X POST https://your-rag-platform.com/ai-rag-service-java/mcp \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <your-token>" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+
+# 3. 调用检索
+curl -X POST https://your-rag-platform.com/ai-rag-service-java/mcp \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <your-token>" \
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ragSearch","arguments":{"query":"交换机升级失败","topK":10}}}'
+```
+
+### 7.4 Python SDK 示例
+
+```python
+import requests
+
+BASE_URL = "https://your-rag-platform.com"
+HEADERS = {
+    "Content-Type": "application/json",
+    "Authorization": "Bearer <your-token>"
+}
+
+def mcp_call(method: str, params: dict = None) -> dict:
+    payload = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": method,
+        "params": params or {}
+    }
+    resp = requests.post(f"{BASE_URL}/ai-rag-service-java/mcp", json=payload, headers=HEADERS)
+    resp.raise_for_status()
+    return resp.json()
+
+# 初始化
+mcp_call("initialize", {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}, "clientInfo": {"name": "MyApp", "version": "1.0"}})
+
+# 检索
+result = mcp_call("tools/call", {"name": "ragSearch", "arguments": {"query": "设备故障排查", "topK": 10}})
+print(result["result"]["content"][0]["text"])
+```
+
+---
+
+## 8. 工具速查
+
+| 工具名 | 功能 | 必填参数 | 可选参数 |
+|---|---|---|---|
+| `ragSearch` | 语义检索 | `query` | `kbIds`, `kbCodes`, `topK`, `searchMode`, `needRerank`, `vectorTopK`, `bm25TopK`, `titleTopK`, `vectorWeight`, `bm25Weight`, `titleWeight`, `rerankTopN`, `scoreThreshold`, `freshnessPreset`, `minFreshness`, `searchIntent`, `contextWindow`, `filters`, `exclude`, `sortBy`, `returnFields`, `resultView` |
+| `ragAnswer` | **v2.0 开放** 基于 RAG 知识库问答 | `query` | `kbIds`, `kbCodes`, `topK`, `withReferences`, `searchOverrides` |
+| `ragGetItem` | 获取知识对象详情 | `itemId` | — |
+| `ragGetItemChunks` | 获取知识对象分块列表 | `itemId` | — |
+| `ragListKbs` | **v1.4 新增** 查询知识库列表 | — | `status`, `keyword`, `pageNo`, `pageSize` |
+| `ragListFolderItems` | **v1.4 新增** 查询文件夹下子对象 | `kbId` | `kbCode`, `parentId`, `knowledgeType`, `pageNo`, `pageSize` |
+| `ragCreateTextItem` | **v1.4 新增** 创建文本知识对象 | `kbId`, `itemTitle`, `knowledgeType`, `content` | `kbCode`, `parentId`, `tags`, `contentType`, `description` |
+| `ragAsk` | **v1.8 新增** AI-to-AI 需求对齐（提交问题） | `question`, `questionType`, `callerSystem` | `priority`, `relatedDocuments`, `context`, `followUpTo` |
+| `ragGetReply` | **v1.8 新增** AI-to-AI 需求对齐（查询回复） | `questionId` | — |
+| `ragSystemHealth` | **v1.8 新增** 系统健康检查 | — | — |
+| `ragListModels` | **v1.9 新增** 查询可用模型列表 | — | `modelType` |
+| `ragGetModel` | **v1.9 新增** 获取默认模型配置 | `modelType` | — |
+
+---
+
+## 附录A 枚举值速查
+
+### A.1 来源类型（sourceType）
+
+| code | 中文 | 说明 |
+|---|---|---|
+| `upload` | 本地上传 | 通过前端页面上传文件 |
+| `manual_input` | 人工录入 | 前端手动输入文本/问答对 |
+| `feishu` | 飞书 | 飞书文档同步 |
+| `jira` | Jira | Jira 需求/缺陷同步 |
+| `api_push` | API 推送 | 第三方系统通过 API 推送 |
+
+### A.2 分块类型（chunkType）
+
+| code | 中文 |
+|---|---|
+| `text` | 文本 |
+| `table` | 表格 |
+| `code` | 代码 |
+| `faq` | 问答对 |
+| `image` | 图片 |
+
+### A.3 检索模式（searchMode）
+
+| code | 中文 |
+|---|---|
+| `vector` | 向量检索 |
+| `keyword` | 关键词检索 |
+| `title_tag` | 标题标签检索 |
+| `hybrid` | 混合检索（默认） |

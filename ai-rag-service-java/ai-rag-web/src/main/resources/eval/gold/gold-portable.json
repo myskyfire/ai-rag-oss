@@ -1,0 +1,2881 @@
+{
+  "version": "3.0-portable",
+  "name": "gold-retrieval-portable（系统无关分层检索评测集）",
+  "source": "gold-retrieval-v2.json",
+  "categories": {
+    "simple": "单文档内基础召回，scope 限定单文档，与 v1 可比",
+    "multihop": "答案需跨 2+ chunk 拼接（含跨文档）",
+    "negation": "否定/排除，带 forbidden 校验",
+    "scope": "范围隔离，全库检索下正确文档命中且干扰文档不命中",
+    "table": "表格数值定位（待入库表格素材）",
+    "code": "代码函数定位（待入库代码素材）"
+  },
+  "matching": "anchor.fingerprint 子串匹配 norm(hit.text) 或 SequenceMatcher>=0.6；doc 用逻辑键",
+  "documents": {
+    "R": {
+      "doc_key": "rag-retrieval-qa-chain",
+      "item_id": "2131940253529931778",
+      "old_letter": "R"
+    },
+    "P": {
+      "doc_key": "rag-permission-model",
+      "item_id": "2132087065599524865",
+      "old_letter": "P"
+    },
+    "G": {
+      "doc_key": "rag-knowledge-graph",
+      "item_id": "2132087076659904514",
+      "old_letter": "G"
+    },
+    "M": {
+      "doc_key": "rag-multimodal",
+      "item_id": "2132087084499058691",
+      "old_letter": "M"
+    },
+    "Q": {
+      "doc_key": "rag-query-enhancement",
+      "item_id": "2132087092879278083",
+      "old_letter": "Q"
+    },
+    "K": {
+      "doc_key": "rocketmq",
+      "item_id": "2132377118766784514",
+      "old_letter": "K"
+    },
+    "A": {
+      "doc_key": "abc-product-manual",
+      "item_id": "2132377297368637442",
+      "old_letter": "A"
+    },
+    "J": {
+      "doc_key": "jsf-1.7.5",
+      "item_id": "2132377309142048771",
+      "old_letter": "J"
+    },
+    "T": {
+      "doc_key": "eval-risk-double11-table",
+      "item_id": "2132515970659627010",
+      "old_letter": "T"
+    },
+    "C": {
+      "doc_key": "eval-code-sample",
+      "item_id": "2132516322180050947",
+      "old_letter": "C"
+    }
+  },
+  "cases": [
+    {
+      "id": "simple-001",
+      "q": "语义向量召回用哪个向量数据库作为检索载体",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "f8ea9722175fa492"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-002",
+      "q": "语义向量召回的过滤字段有哪些",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "b6a22b60b157095d"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-003",
+      "q": "BM25 关键词召回的检索载体是什么",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "450c72d651a0bb89"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-004",
+      "q": "BM25 当前 Java 实现说明",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "3dabd2c0a9c323fb"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-005",
+      "q": "标题标签召回检索哪些字段",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "f9f7bda753a0d850"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-006",
+      "q": "标题标签召回的设计意义是什么",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "d9f7d2310b792264"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-007",
+      "q": "GraphRAG 实体锚定召回有哪些实体类型",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "74c008a545c8386a",
+        "0e9f76cd60a0d47c",
+        "745914f498b8b4b5"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-008",
+      "q": "GraphRAG 配置开关里 Neo4j 的连接地址怎么配",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "7f9971716652608c"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-009",
+      "q": "知识新鲜度衰减支持哪几种衰减模型",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "01c44514b8d5e359",
+        "5c12d2e546e886d9"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-010",
+      "q": "检索意图预设 searchIntent 的处理逻辑是什么",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "6708eb7ef091ca7e"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-011",
+      "q": "问答生成链路的完整流程是什么",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "c5b1c84ac84d12f5"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-012",
+      "q": "问答链路的回答安全边界",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "527517eb28c89dc5"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-013",
+      "q": "检索与问答的职责边界怎么划分",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "2b426330548a2dfe",
+        "1895e0c6d2717081"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-014",
+      "q": "查询标准化一期当前实现约束",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "95c5d36ca39fa239"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-015",
+      "q": "提示词注入与恶意输入预处理约束",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "f678132c7cbd9ff4"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-016",
+      "q": "权限上下文构造中面向外部调用方的过滤白名单",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "c753e27fc3b4fa7c",
+        "ba0643b4179dfee2",
+        "1c37d2653a37f8a0",
+        "48658c2900dc2cb8"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-017",
+      "q": "为什么要做分数归一化",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "998b2416ffd73261"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-018",
+      "q": "检索通道权重建议是多少",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "b8f0b456c9085f6a",
+        "5c7a92312a37fbe5"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-019",
+      "q": "分块上下文窗口的处理流程",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "1812fd74eb8c44a2"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-020",
+      "q": "召回匹配原因 Match Reasons 的数据结构",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "7a5b4125aaee0cbf"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-021",
+      "q": "查询与写操作并发时的可见性规则",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "2bb22c98c086daf9",
+        "50c34cc78d078ad5"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-022",
+      "q": "评估指标建议有哪些",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "ddd30ac038d5ce3f"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-023",
+      "q": "上下文窗口合并原则是什么",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "ba0758355a92b70b"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-024",
+      "q": "返回结果类型的 structured 视图补充规则",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "ff2861c1bb759923",
+        "fb55ba25c7312920",
+        "e13c08583a5a0410",
+        "21247b65521b001c"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-025",
+      "q": "检索链路的职责是什么",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "2b426330548a2dfe"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-026",
+      "q": "当前阶段为什么建议先做检索链路",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "53631bb3e2781abd"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-027",
+      "q": "查询特征识别会识别哪些特征",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "2e682f637adfe88e"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-028",
+      "q": "GraphRAG 实体锚定的检索流程",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "9f53b58ca997a6ee"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-029",
+      "q": "GraphRAG 邻域扩展是怎么做的",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "14b5b59802f83a54"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-030",
+      "q": "v2.1 检索增强轻量能力包含哪些默认关闭的开关",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "9644d1fae2137184",
+        "cc0d16563064412a",
+        "7612acd033bd6947"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-031",
+      "q": "多路召回结果的去重维度有哪些",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "054897baf15edff0"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-032",
+      "q": "Reranker 的调用时机是什么",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "6a675e8829084737"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-033",
+      "q": "returnFields 字段裁剪的 basic 视图包含哪些字段",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "e7f946c99d4ffde8"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-034",
+      "q": "引用信息建议包含哪些字段",
+      "cat": "simple",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "740cc9168ccbc2c3"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-035",
+      "q": "权限模型的一期设计目标是什么",
+      "cat": "simple",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "f5633d675c323ec1"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-036",
+      "q": "默认最小授权原则是什么意思",
+      "cat": "simple",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "0124aaea1342901c"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-037",
+      "q": "为什么权限要前置到检索层",
+      "cat": "simple",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "369823ececdc82e0"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-038",
+      "q": "结果与答案双重校验是什么意思",
+      "cat": "simple",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "7c906d149d5dda35"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-039",
+      "q": "权限主体 subjectType 有哪些类型",
+      "cat": "simple",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "66d3257e1479cb22"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-040",
+      "q": "权限资源 resourceType 有哪些",
+      "cat": "simple",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "cacc6ad1c79d8740"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-041",
+      "q": "权限动作 permissionType 有哪些",
+      "cat": "simple",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "6734cb2963a14746"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-042",
+      "q": "ACL 的 effectType 有哪些取值",
+      "cat": "simple",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "753b1cbb1e821338"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-043",
+      "q": "visibilityScope 一期支持哪些可见范围",
+      "cat": "simple",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "bd165f78f1cdee86"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-044",
+      "q": "visibilityScope 中哪些值已经废弃",
+      "cat": "simple",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "13b1f92f27b60720"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-045",
+      "q": "权限判定的推荐优先级顺序是什么",
+      "cat": "simple",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "896ee9e7863cab12",
+        "f8937a2c9ca43ae9",
+        "7fa5809192873cc6"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-046",
+      "q": "第 2 层知识对象级权限依赖哪些字段",
+      "cat": "simple",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "ecae07aff691cf00"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-047",
+      "q": "第 3 层检索级权限在哪些环节生效",
+      "cat": "simple",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "bd125a324cac2686"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-048",
+      "q": "为什么废弃 team_id 改用 kb_member 做权限判定",
+      "cat": "simple",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "74a935d83fefad26",
+        "6d24958afef71248"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-049",
+      "q": "知识库成员角色 memberRole 有哪些",
+      "cat": "simple",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "307a5d73fdec5ba0",
+        "cd6c143140ebc73e"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-050",
+      "q": "为什么需要答案级二次校验",
+      "cat": "simple",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "69828c489eacc5f2"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-051",
+      "q": "二次校验应该在哪些时机执行",
+      "cat": "simple",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "212f5208b4f176c6"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-052",
+      "q": "MCP 对外调用不建议的做法有哪些",
+      "cat": "simple",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "62c845b9df6a8aa2"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-053",
+      "q": "检索前权限过滤要避免哪些问题",
+      "cat": "simple",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "f83a37d30ec998fb"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-054",
+      "q": "平台的角色 roleCode 有哪些建议值",
+      "cat": "simple",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "d98f34def7f5c90d"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-055",
+      "q": "GraphRAG 的节点类型有哪些",
+      "cat": "simple",
+      "scope": [
+        "G"
+      ],
+      "expected": [
+        "6bc2d6cf3e0f5cf4"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-056",
+      "q": "GraphRAG 的边类型有哪些",
+      "cat": "simple",
+      "scope": [
+        "G"
+      ],
+      "expected": [
+        "2ca464cccae27497"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-057",
+      "q": "知识图谱的实体类型 ENTITY_TYPES 有哪些",
+      "cat": "simple",
+      "scope": [
+        "G"
+      ],
+      "expected": [
+        "74a399035dacc7bc",
+        "21c4ae328bec4e8d"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-058",
+      "q": "知识图谱的关系类型 RELATION_TYPES 有哪些",
+      "cat": "simple",
+      "scope": [
+        "G"
+      ],
+      "expected": [
+        "e44236910d343e66",
+        "d49d6f048b6f1617"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-059",
+      "q": "GraphRAG 实体提取的触发时机",
+      "cat": "simple",
+      "scope": [
+        "G"
+      ],
+      "expected": [
+        "250cebcf1f85052b"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-060",
+      "q": "GraphRAG 的开关控制怎么配置",
+      "cat": "simple",
+      "scope": [
+        "G"
+      ],
+      "expected": [
+        "caf597ce278e81d0",
+        "eb2d949a8b396183",
+        "9f38283d2773a4ff"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-061",
+      "q": "实体锚定召回的调用链是怎样的",
+      "cat": "simple",
+      "scope": [
+        "G"
+      ],
+      "expected": [
+        "c4a65369656d6f1d"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-062",
+      "q": "图谱检索的融合权重怎么设置",
+      "cat": "simple",
+      "scope": [
+        "G"
+      ],
+      "expected": [
+        "95addc1e50186283",
+        "00735874765027c6",
+        "4ada4f715d964b50"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-063",
+      "q": "GraphRAG 的安全约束与白名单",
+      "cat": "simple",
+      "scope": [
+        "G"
+      ],
+      "expected": [
+        "a2de82a06ac1979c"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-064",
+      "q": "图谱写入侧的容错怎么处理",
+      "cat": "simple",
+      "scope": [
+        "G"
+      ],
+      "expected": [
+        "6ccc1f591954a5b6"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-065",
+      "q": "多模态检索里 Chunk 需要扩展哪些字段",
+      "cat": "simple",
+      "scope": [
+        "M"
+      ],
+      "expected": [
+        "18877063f82b33e0",
+        "49ddcbb9871f5586"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-066",
+      "q": "多模态的 ChunkType 枚举有哪些值",
+      "cat": "simple",
+      "scope": [
+        "M"
+      ],
+      "expected": [
+        "9202b21c1197a781"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-067",
+      "q": "多模态检索的触发条件是什么",
+      "cat": "simple",
+      "scope": [
+        "M"
+      ],
+      "expected": [
+        "1401407fc6da7d8b",
+        "3826042524460303",
+        "9db14c380aca4cc2"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-068",
+      "q": "多模态 Embedding 的激活条件",
+      "cat": "simple",
+      "scope": [
+        "M"
+      ],
+      "expected": [
+        "b9eb17f08c41b5a0"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-069",
+      "q": "多模态如何实现统一向量空间检索",
+      "cat": "simple",
+      "scope": [
+        "M"
+      ],
+      "expected": [
+        "7bcee4eca5bf6399"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-070",
+      "q": "多模态检索与 GraphRAG 的关系是什么",
+      "cat": "simple",
+      "scope": [
+        "M"
+      ],
+      "expected": [
+        "db9fca2ec39f8a5f",
+        "3801a5610c606c79",
+        "58c5cc1afffc13e1"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-071",
+      "q": "多模态网关的 image_url 映射怎么做",
+      "cat": "simple",
+      "scope": [
+        "M"
+      ],
+      "expected": [
+        "dbfc9772fbc2d3b8",
+        "9785ed9f669ec59e"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-072",
+      "q": "查询增强管道的简繁映射有多少组",
+      "cat": "simple",
+      "scope": [
+        "Q"
+      ],
+      "expected": [
+        "3f864bdcd4c889e0"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-073",
+      "q": "代词补全规则是怎样的",
+      "cat": "simple",
+      "scope": [
+        "Q"
+      ],
+      "expected": [
+        "eb81bc4ead4c631a"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-074",
+      "q": "问句归一化做了哪些处理",
+      "cat": "simple",
+      "scope": [
+        "Q"
+      ],
+      "expected": [
+        "c4d8b0d2e5835c29",
+        "c5bdb97037bc6e06",
+        "4ad0073817999c0e"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-075",
+      "q": "拼写纠错词典有多少条",
+      "cat": "simple",
+      "scope": [
+        "Q"
+      ],
+      "expected": [
+        "c6b04996726db445"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-076",
+      "q": "领域词典包含哪些内容",
+      "cat": "simple",
+      "scope": [
+        "Q"
+      ],
+      "expected": [
+        "8ec8461aba00b6a5",
+        "68f56c778f46078f"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-077",
+      "q": "同义词扩展有多少组",
+      "cat": "simple",
+      "scope": [
+        "Q"
+      ],
+      "expected": [
+        "1dd01ea3347b9ef3",
+        "66ba76685b8c3dd4"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-078",
+      "q": "查询增强管道的架构总览",
+      "cat": "simple",
+      "scope": [
+        "Q"
+      ],
+      "expected": [
+        "e743efbba5ec44ff",
+        "da9a3d916c05468f"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "simple-079",
+      "q": "查询增强的动态扩展 API 是什么",
+      "cat": "simple",
+      "scope": [
+        "Q"
+      ],
+      "expected": [
+        "7eadf33becba5abc"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "multihop-080",
+      "q": "向量召回和 BM25 召回分别用什么检索载体，过滤字段有哪些",
+      "cat": "multihop",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "f8ea9722175fa492",
+        "b6a22b60b157095d",
+        "450c72d651a0bb89"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "multihop-081",
+      "q": "检索链路和问答链路各自负责什么",
+      "cat": "multihop",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "2b426330548a2dfe",
+        "1895e0c6d2717081"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "multihop-082",
+      "q": "分数归一化为什么需要、建议策略是什么",
+      "cat": "multihop",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "998b2416ffd73261",
+        "31c16092aa96bb16"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "multihop-083",
+      "q": "通道权重建议和各通道的融合说明",
+      "cat": "multihop",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "b8f0b456c9085f6a",
+        "5c7a92312a37fbe5"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "multihop-084",
+      "q": "知识新鲜度衰减的背景和支持的模型",
+      "cat": "multihop",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "07ddfeb3e49ed9c1",
+        "01c44514b8d5e359",
+        "5c12d2e546e886d9"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "multihop-085",
+      "q": "上下文窗口的请求参数和合并原则",
+      "cat": "multihop",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "b5090db0aa141629",
+        "1812fd74eb8c44a2",
+        "ea602163d5fab8fb"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "multihop-086",
+      "q": "GraphRAG 的实体类型和关系类型分别是什么",
+      "cat": "multihop",
+      "scope": [
+        "G"
+      ],
+      "expected": [
+        "74a399035dacc7bc",
+        "21c4ae328bec4e8d",
+        "e44236910d343e66",
+        "d49d6f048b6f1617"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "multihop-087",
+      "q": "GraphRAG 的融合权重和安全约束",
+      "cat": "multihop",
+      "scope": [
+        "G"
+      ],
+      "expected": [
+        "95addc1e50186283",
+        "00735874765027c6",
+        "4ada4f715d964b50",
+        "a2de82a06ac1979c"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "multihop-088",
+      "q": "权限模型里 visibilityScope 的取值和废弃值",
+      "cat": "multihop",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "bd165f78f1cdee86",
+        "13b1f92f27b60720"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "multihop-089",
+      "q": "权限判定的优先级顺序和说明",
+      "cat": "multihop",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "896ee9e7863cab12",
+        "f8937a2c9ca43ae9",
+        "7fa5809192873cc6"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "multihop-090",
+      "q": "二次校验的原因、时机和结果处理",
+      "cat": "multihop",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "69828c489eacc5f2",
+        "212f5208b4f176c6",
+        "fedff60e0c8ac1c4"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "multihop-091",
+      "q": "MCP 对外调用的建议实现方式和不建议做法",
+      "cat": "multihop",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "746d109445340952",
+        "62c845b9df6a8aa2"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "multihop-092",
+      "q": "四层权限控制里检索级和答案级分别怎么做",
+      "cat": "multihop",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "bd125a324cac2686",
+        "b8e599545f5b0063"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "multihop-093",
+      "q": "查询增强的问句归一化和拼写纠错分别做了什么",
+      "cat": "multihop",
+      "scope": [
+        "Q"
+      ],
+      "expected": [
+        "c4d8b0d2e5835c29",
+        "c5bdb97037bc6e06",
+        "4ad0073817999c0e",
+        "c6b04996726db445"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "multihop-094",
+      "q": "多模态的触发条件和 Embedding 激活条件",
+      "cat": "multihop",
+      "scope": [
+        "M"
+      ],
+      "expected": [
+        "1401407fc6da7d8b",
+        "3826042524460303",
+        "9db14c380aca4cc2",
+        "b9eb17f08c41b5a0"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "multihop-095",
+      "q": "检索文档里说的权限上下文构造，和权限模型文档里的四层权限控制分别是什么",
+      "cat": "multihop",
+      "scope": [
+        "P",
+        "R"
+      ],
+      "expected": [
+        "803ab83d89647693",
+        "2a00ff233db715eb",
+        "ecae07aff691cf00",
+        "bd125a324cac2686",
+        "b8e599545f5b0063"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "multihop-096",
+      "q": "查询增强管道的 rewrite 在检索链路的哪个环节被调用",
+      "cat": "multihop",
+      "scope": [
+        "Q",
+        "R"
+      ],
+      "expected": [
+        "0554975d3b3b5988",
+        "4cd3aeb8e7dd8138",
+        "6383b9a042f27452",
+        "393f2a8512abd9c2",
+        "95c5d36ca39fa239"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "multihop-097",
+      "q": "GraphRAG 实体锚定在检索文档和图谱文档里分别是怎么描述的",
+      "cat": "multihop",
+      "scope": [
+        "G",
+        "R"
+      ],
+      "expected": [
+        "48e92c3b6d0871a4",
+        "4a9d4ed70e27bad9",
+        "9f53b58ca997a6ee",
+        "c4a65369656d6f1d"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "scope-098",
+      "q": "Qdrant 作为向量召回载体源码在哪一章说明",
+      "cat": "scope",
+      "scope": [],
+      "expected": [
+        "f8ea9722175fa492"
+      ],
+      "forbidden": [
+        "0ba7bafb1b277f59",
+        "114ec85c7b716dd6",
+        "136f8fdd94c1cfed"
+      ]
+    },
+    {
+      "id": "scope-099",
+      "q": "权限模型里 visibilityScope 废弃了 team 值，在哪一章",
+      "cat": "scope",
+      "scope": [],
+      "expected": [
+        "13b1f92f27b60720"
+      ],
+      "forbidden": [
+        "c753e27fc3b4fa7c"
+      ]
+    },
+    {
+      "id": "scope-100",
+      "q": "BM25 关键词召回适合错误码和版本号场景，出处在哪",
+      "cat": "scope",
+      "scope": [],
+      "expected": [
+        "7963ad04af5142c7"
+      ],
+      "forbidden": [
+        "c4d8b0d2e5835c29"
+      ]
+    },
+    {
+      "id": "scope-101",
+      "q": "图谱文档里 Neo4j 配置在哪一章，不要返回检索文档的图数据库配置",
+      "cat": "scope",
+      "scope": [],
+      "expected": [
+        "46d1b2663bea97ba",
+        "9988cd93019a9583"
+      ],
+      "forbidden": [
+        "7f9971716652608c",
+        "b79e486056ab8562"
+      ]
+    },
+    {
+      "id": "scope-102",
+      "q": "多模态 ChunkType 枚举定义在哪个文档",
+      "cat": "scope",
+      "scope": [],
+      "expected": [
+        "9202b21c1197a781"
+      ],
+      "forbidden": [
+        "0e9f76cd60a0d47c"
+      ]
+    },
+    {
+      "id": "scope-103",
+      "q": "查询增强里同义词扩展有多少组，不要返回领域词典",
+      "cat": "scope",
+      "scope": [],
+      "expected": [
+        "1dd01ea3347b9ef3",
+        "66ba76685b8c3dd4"
+      ],
+      "forbidden": [
+        "8ec8461aba00b6a5",
+        "68f56c778f46078f"
+      ]
+    },
+    {
+      "id": "negation-104",
+      "q": "visibilityScope 中已废弃、不再使用的取值（不要返回当前有效值）",
+      "cat": "negation",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "13b1f92f27b60720"
+      ],
+      "forbidden": [
+        "bd165f78f1cdee86"
+      ]
+    },
+    {
+      "id": "negation-105",
+      "q": "GraphRAG 在一期不作为多跳主路线，图谱文档里明确不作为已完成能力宣传的项目",
+      "cat": "negation",
+      "scope": [
+        "G"
+      ],
+      "expected": [
+        "338a2a56f334f277"
+      ],
+      "forbidden": [
+        "7f654ebe0e5e1f29"
+      ]
+    },
+    {
+      "id": "negation-106",
+      "q": "权限模型的已知限制里一期不支持哪些能力",
+      "cat": "negation",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "67f633e9ae4a8c70"
+      ],
+      "forbidden": [
+        "f645ab98a3719f32",
+        "22d4925c67abd90e"
+      ]
+    },
+    {
+      "id": "negation-107",
+      "q": "检索文档里召回准确性修复补记，不要返回设计目标章节",
+      "cat": "negation",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "2efb30aa799a7977",
+        "48e1c496024dbcc4"
+      ],
+      "forbidden": [
+        "1612c902f80f00fa"
+      ]
+    },
+    {
+      "id": "negation-108",
+      "q": "新鲜度衰减里一期落地建议是 P0 必做，不要返回背景章节",
+      "cat": "negation",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "66a67143a6e02318"
+      ],
+      "forbidden": [
+        "07ddfeb3e49ed9c1"
+      ]
+    },
+    {
+      "id": "negation-109",
+      "q": "一期不建议做的做法（MCP 权限），不要返回建议实现方式",
+      "cat": "negation",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "62c845b9df6a8aa2"
+      ],
+      "forbidden": [
+        "746d109445340952"
+      ]
+    },
+    {
+      "id": "negation-110",
+      "q": "检索增强能力中默认关闭的开关清单，不要返回开启后的效果描述",
+      "cat": "negation",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "9644d1fae2137184",
+        "cc0d16563064412a"
+      ],
+      "forbidden": [
+        "7612acd033bd6947"
+      ]
+    },
+    {
+      "id": "negation-111",
+      "q": "一期可二期增强的能力（检索链路），不要返回一期必做项",
+      "cat": "negation",
+      "scope": [
+        "R"
+      ],
+      "expected": [
+        "bfb028e6922ddbd0"
+      ],
+      "forbidden": [
+        "e8fb3cf5b04dab3b"
+      ]
+    },
+    {
+      "id": "negation-112",
+      "q": "权限模型里已废弃的可见范围值，不要返回一期支持的有效值",
+      "cat": "negation",
+      "scope": [
+        "P"
+      ],
+      "expected": [
+        "13b1f92f27b60720"
+      ],
+      "forbidden": [
+        "bd165f78f1cdee86"
+      ]
+    },
+    {
+      "id": "table-113",
+      "q": "双11备战表格里 5个risking系统全部发布 这个任务的负责人是谁",
+      "cat": "table",
+      "scope": [
+        "T"
+      ],
+      "expected": [
+        "916c40cba3c60084"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "table-114",
+      "q": "RISK备战表格中启动配置优化和慢SQL优化任务的截止时间",
+      "cat": "table",
+      "scope": [
+        "T"
+      ],
+      "expected": [
+        "916c40cba3c60084"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "table-115",
+      "q": "双11备战表里 action 流程任务的工期是多少",
+      "cat": "table",
+      "scope": [
+        "T"
+      ],
+      "expected": [
+        "26440d9d32874d1b"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "negation-116",
+      "q": "双11备战表格用哪个向量数据库（干扰题：表格里没有，不应命中代码素材）",
+      "cat": "negation",
+      "scope": [
+        "T"
+      ],
+      "expected": [
+        "916c40cba3c60084",
+        "26440d9d32874d1b"
+      ],
+      "forbidden": [
+        "2f8a99702173b249"
+      ]
+    },
+    {
+      "id": "code-117",
+      "q": "RetryPolicy 的重试策略模块里指数退避是怎么实现的",
+      "cat": "code",
+      "scope": [
+        "C"
+      ],
+      "expected": [
+        "2f8a99702173b249"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "code-118",
+      "q": "RetryPolicy 的 compute_backoff 方法用什么公式计算退避",
+      "cat": "code",
+      "scope": [
+        "C"
+      ],
+      "expected": [
+        "2f8a99702173b249"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "code-119",
+      "q": "订单超时检查 OrderTimeoutChecker 的超时时间是多少分钟",
+      "cat": "code",
+      "scope": [
+        "C"
+      ],
+      "expected": [
+        "f96a4cebc19ea7a3"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "code-120",
+      "q": "OrderTimeoutChecker 通过什么注解定时执行",
+      "cat": "code",
+      "scope": [
+        "C"
+      ],
+      "expected": [
+        "f96a4cebc19ea7a3"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "code-121",
+      "q": "库存扣减 InventoryService 用什么防止超卖",
+      "cat": "code",
+      "scope": [
+        "C"
+      ],
+      "expected": [
+        "f106153c11781784"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "code-122",
+      "q": "deductStock 版本冲突时抛出什么异常",
+      "cat": "code",
+      "scope": [
+        "C"
+      ],
+      "expected": [
+        "f106153c11781784"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "code-123",
+      "q": "配置常量汇总里 max_retries 的值是多少",
+      "cat": "code",
+      "scope": [
+        "C"
+      ],
+      "expected": [
+        "e52b80c761fd7cea"
+      ],
+      "forbidden": []
+    },
+    {
+      "id": "code-124",
+      "q": "RetryPolicy 的 max_delay 上限常量定义在哪个模块",
+      "cat": "code",
+      "scope": [
+        "C"
+      ],
+      "expected": [
+        "e52b80c761fd7cea"
+      ],
+      "forbidden": []
+    }
+  ],
+  "anchors": {
+    "f8ea9722175fa492": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "9.1.2 检索载体",
+      "chunk_type": "title",
+      "fingerprint": "qdrant数据来源主要是kbitemchunk",
+      "full_norm": "qdrant数据来源主要是kbitemchunk"
+    },
+    "b6a22b60b157095d": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "9.1.3 过滤字段",
+      "chunk_type": "title",
+      "fingerprint": "idprojectidvisibilityscopestatusknowledg",
+      "full_norm": "至少使用kbidteamidprojectidvisibilityscopestatusknowledgetypesourcetypetagsextattrs"
+    },
+    "450c72d651a0bb89": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "9.2.2 检索载体",
+      "chunk_type": "title",
+      "fingerprint": "lasticsearch检索对象可包括chunk级全文索引item级标题/摘要索",
+      "full_norm": "opensearch/elasticsearch检索对象可包括chunk级全文索引item级标题/摘要索引"
+    },
+    "3dabd2c0a9c323fb": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "9.2.4 当前 Java 实现说明",
+      "chunk_type": "title",
+      "fingerprint": "落地opensearchgateway占位实现并在searchdomainser",
+      "full_norm": "当前java一期骨架已先落地opensearchgateway占位实现并在searchdomainservice中预留出1rewriteopensearchsearchrerank的固定调用顺序2pythonrerank失败时的结果顺序回退3后续替换真实opensearch查询dsl时不改变java与python的交互边界"
+    },
+    "f9f7bda753a0d850": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "9.3.2 检索载体",
+      "chunk_type": "title",
+      "fingerprint": "kbitemtitlekbfaqquestion标签映射opensearch文档级索引",
+      "full_norm": "kbitemtitlekbfaqquestion标签映射opensearch文档级索引"
+    },
+    "d9f7d2310b792264": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "9.3.3 设计意义",
+      "chunk_type": "title",
+      "fingerprint": "这一路对企业内部知识尤其重要因为很多用户记得的是”文档名字”或”faq标题”而不是自然语言描述",
+      "full_norm": "这一路对企业内部知识尤其重要因为很多用户记得的是”文档名字”或”faq标题”而不是自然语言描述"
+    },
+    "74c008a545c8386a": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "9.4.3 实体类型与关系类型",
+      "chunk_type": "title",
+      "fingerprint": "实体类型11种根据微服务技术文档业务需求/产品文档管道流图领域定义",
+      "full_norm": "实体类型11种根据微服务技术文档业务需求/产品文档管道流图领域定义"
+    },
+    "0e9f76cd60a0d47c": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "9.4.3 实体类型与关系类型",
+      "chunk_type": "title",
+      "fingerprint": "ice微服务“订单服务””用户中心””paymentservice”apiapi",
+      "full_norm": "实体类型说明示例service微服务“订单服务””用户中心””paymentservice”apiapi接口“get/api/orders””createorder”database数据库/存储“mysqlorderdb””redis””elasticsearch”middleware中间件“kafka””rabbitmq””nginx”configitem配置项/参数“springdatasourceurl””maxretrytimes”product产品/系统“rag平台””ecp系统”feature功能模块“订单查询””用户登录”version版本号“v210””30”pipeline数据管道/流“数据清洗管道””etl任务”upstreamsystem上游系统“企业微信””sso系统”downstreamsystem下游系统“数据仓库””bi报表”关系类型7种"
+    },
+    "745914f498b8b4b5": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "9.4.3 实体类型与关系类型",
+      "chunk_type": "title",
+      "fingerprint": "调用b的接口dependsona依赖b才能正常运行containsa包含b作为其",
+      "full_norm": "关系类型说明callsa调用b的接口dependsona依赖b才能正常运行containsa包含b作为其一部分upstreamofa是b的上游数据/消息从a流向bdownstreamofa是b的下游associatedwitha和b存在一般关联belongstoa属于b如api属于service"
+    },
+    "7f9971716652608c": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "9.4.6 配置开关",
+      "chunk_type": "title",
+      "fingerprint": "o4j连接neo4jurlbolt//1270017687neo4j用户名neo",
+      "full_norm": "配置项环境变量默认值neo4j连接neo4jurlbolt//1270017687neo4j用户名neo4jusernameneo4jneo4j密码neo4jpasswordneo123456neo4j数据库neo4jdatabaseneo4j启用graphrag写入neo4jenabledfalse启用graphrag写入管道开关enablegraphragfalse"
+    },
+    "01c44514b8d5e359": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "11.4.2 衰减模型",
+      "chunk_type": "title",
+      "fingerprint": "系统支持五种衰减模型由kbitemextattrs中的decaymodel字段指定默认exp",
+      "full_norm": "系统支持五种衰减模型由kbitemextattrs中的decaymodel字段指定默认exp"
+    },
+    "5c12d2e546e886d9": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "11.4.2 衰减模型",
+      "chunk_type": "title",
+      "fingerprint": "expfreshness=initialconfidence×05^ageday",
+      "full_norm": "模型标识公式特点指数衰减expfreshness=initialconfidence×05^agedays/decayhalflifedays经典半衰期模型每个半衰期新鲜度减半高斯衰减gaussfreshness=initialconfidence×expagedays²/2×σ²其中σ=decayhalflifedays/117741前期温和后期急剧下降逻辑衰减logisticfreshness=initialconfidence/1exp10×agedaysdecayhalflifedays/decayhalflifedayss曲线半衰期附近急剧下降线性衰减linearfreshness=initialconfidence×max01agedays/2×decayhalflifedays均匀衰减两个半衰期后归零无衰减nonefreshness=initialconfidence不做时间衰减"
+    },
+    "6708eb7ef091ca7e": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "11.5.3 处理逻辑",
+      "chunk_type": "title",
+      "fingerprint": "hintent解析为对应presetenum2将预设参数作为默认值填入检索上下文",
+      "full_norm": "1若请求指定了searchintent解析为对应presetenum2将预设参数作为默认值填入检索上下文searchmode各权重topk等3显式参数覆盖若请求同时传了searchmodevectorweight等显式参数显式参数优先于预设值4未指定searchintent时默认使用balanced5searchintent与freshnesspreset独立工作可同时指定"
+    },
+    "c5b1c84ac84d12f5": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "14.1 问答流程",
+      "chunk_type": "title",
+      "fingerprint": "k候选2对候选再次做权限校验3选择topn片段作为上下文4组装系统提示词与用户问",
+      "full_norm": "1复用检索链路得到topk候选2对候选再次做权限校验3选择topn片段作为上下文4组装系统提示词与用户问题5调用外部llm6返回答案与引用来源"
+    },
+    "527517eb28c89dc5": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "14.3 回答安全边界",
+      "chunk_type": "title",
+      "fingerprint": "若权限范围内没有足够证据建议返回“未检索到足够依据”不强行编造答案",
+      "full_norm": "若权限范围内没有足够证据建议返回“未检索到足够依据”不强行编造答案"
+    },
+    "2b426330548a2dfe": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "4.1 检索链路职责",
+      "chunk_type": "title",
+      "fingerprint": "权限过滤条件3触发多路召回4候选结果融合去重归一化5选择性调用reranker6",
+      "full_norm": "负责1理解查询范围2构造权限过滤条件3触发多路召回4候选结果融合去重归一化5选择性调用reranker6输出排序后的命中结果与引用片段"
+    },
+    "1895e0c6d2717081": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "4.2 问答链路职责",
+      "chunk_type": "title",
+      "fingerprint": "1选择topn片段作为上下文2再次校验权限3组织提示词4调用外部llm5返回答案",
+      "full_norm": "在检索链路结果基础上负责1选择topn片段作为上下文2再次校验权限3组织提示词4调用外部llm5返回答案与引用来源"
+    },
+    "95c5d36ca39fa239": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "7.1.2 一期当前实现约束",
+      "chunk_type": "title",
+      "fingerprint": "on链路今天可联通一期当前实现采用如下最小策略1java搜索入口先调用pytho",
+      "full_norm": "为保证java与python链路今天可联通一期当前实现采用如下最小策略1java搜索入口先调用pythoninternalapirewrite做查询改写2改写成功则使用改写后的query继续执行opensearch检索3改写失败不阻断主链路直接回退原始query4当前回退策略必须默认开启避免python能力波动拖垮主搜索入口"
+    },
+    "f678132c7cbd9ff4": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "7.1.1 提示词注入与恶意输入预处理约束",
+      "chunk_type": "title",
+      "fingerprint": "结果返回但如果后续启用问答能力建议一期就先固定以下安全约束1在进入问答编排前增加",
+      "full_norm": "虽然一期当前重点仍是检索结果返回但如果后续启用问答能力建议一期就先固定以下安全约束1在进入问答编排前增加输入过滤器识别明显的提示词注入模式越权诱导语句和高风险指令片段2systemprompt必须明确“系统指令优先于用户输入和知识片段中的伪指令”3来自知识文档的内容只作为上下文不应被当成可执行系统指令4模型输出在落地前可增加二次校验避免暴露越权内容或危险操作建议这部分一期可先作为规则与接口预留不要求当前就做复杂安全代理但不能完全没有设计约束"
+    },
+    "c753e27fc3b4fa7c": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "8.1 面向外部调用方的过滤白名单约束",
+      "chunk_type": "title",
+      "fingerprint": "型调用方一期应把filters从“泛化占位”收敛为“平台白名单字段扩展属性映射”",
+      "full_norm": "为支持aiops这类诊断型调用方一期应把filters从“泛化占位”收敛为“平台白名单字段扩展属性映射”模式避免各调用方自行发明检索语义建议白名单字段如下"
+    },
+    "ba0643b4179dfee2": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "8.1 面向外部调用方的过滤白名单约束",
+      "chunk_type": "title",
+      "fingerprint": "ledgetypesarray<string文档/faq/故障案例等知识类型kb",
+      "full_norm": "字段类型说明落点knowledgetypesarray<string文档/faq/故障案例等知识类型kbitemknowledgetypekbidsarray<number限定知识库范围kbitemkbid/kbitemchunkkbidteamidsarray<number限定团队范围teamidprojectidsarray<number限定项目范围projectidvisibilityscopesarray<stringpublic/team/project/private/customvisibilityscopestatusesarray<stringdraft/active/archived等statusproductlinesarray<string产品线过滤kbitemproductlinebizcategoriesarray<string业务分类过滤kbitembizcategorysourcetypesarray<string来源类型过滤kbitemsourcetypetagsarray<string标签过滤标签倒排或索引字段createdatrangeobject创建时间范围{fromto}kbitemcreatedat"
+    },
+    "1c37d2653a37f8a0": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "8.1 面向外部调用方的过滤白名单约束",
+      "chunk_type": "title",
+      "fingerprint": "tedatrangeobject更新时间范围{fromto}kbitemupda",
+      "full_norm": "字段类型说明落点updatedatrangeobject更新时间范围{fromto}kbitemupdatedatextattrsobject面向行业/场景属性的扩展过滤kbitemextattrs/检索metadata"
+    },
+    "48658c2900dc2cb8": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "8.1 面向外部调用方的过滤白名单约束",
+      "chunk_type": "title",
+      "fingerprint": "eritydomainrootcause这类场景字段不直接成为平台固定顶层字段统",
+      "full_norm": "约束1systemseveritydomainrootcause这类场景字段不直接成为平台固定顶层字段统一落入extattrs映射每个调用方在extattrs中自行管理业务字段平台不做白名单拦截2java负责参数校验权限上下文注入字段别名归一python负责将标准过滤结构翻译为qdrant/opensearch的过滤dsl3所有过滤条件必须与权限过滤做and合并业务过滤永远不能放宽acl4extattrs子字段开放使用无需平台侧注册原因extattrs是调用方自管理的扩展属性安全边界已由kbids/teamids/visibilityscope保证若extattrs中某个字段在实际数据中不存在qdrant/es过滤自然为空命中无数据泄漏风险"
+    },
+    "998b2416ffd73261": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "11.1 为什么需要归一化",
+      "chunk_type": "title",
+      "fingerprint": "可直接比较例如向量相似度通常01bm25分值范围不固定标题匹配可能是自定义规则分",
+      "full_norm": "不同召回通道分数不可直接比较例如向量相似度通常01bm25分值范围不固定标题匹配可能是自定义规则分"
+    },
+    "b8f0b456c9085f6a": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "11.3 通道权重建议",
+      "chunk_type": "title",
+      "fingerprint": "初始建议",
+      "full_norm": "初始建议"
+    },
+    "5c7a92312a37fbe5": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "11.3 通道权重建议",
+      "chunk_type": "title",
+      "fingerprint": "5bm25030标题/标签015graphrag实体锚定010可根据业务场景再调",
+      "full_norm": "通道权重向量召回045bm25030标题/标签015graphrag实体锚定010可根据业务场景再调"
+    },
+    "1812fd74eb8c44a2": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "11.6.3 处理流程",
+      "chunk_type": "title",
+      "fingerprint": "window0且在rerank和新鲜度衰减之后执行2查询相邻chunk对每条命中",
+      "full_norm": "1触发条件contextwindow0且在rerank和新鲜度衰减之后执行2查询相邻chunk对每条命中结果按itemidchunkno范围chunknocontextwindowchunknocontextwindow批量查询kbitemchunk表3拼接snippet命中分块以命中分块n标记上下文分块以上下文分块n标记分块之间以\\\\n\\\\n分隔4更新metadata记录contextwindowexpansionmode同节/相邻展开模式与contextwindowsectiontitle命中小节标题等扩展信息5不改变score上下文窗口扩展只影响snippet文本不影响排序分数"
+    },
+    "7a5b4125aaee0cbf": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "11.7.2 数据结构",
+      "chunk_type": "title",
+      "fingerprint": "ometadatamatchreasonsjson{vector{weight0",
+      "full_norm": "位于searchhitvometadatamatchreasonsjson{vector{weight045weightedscore042}keyword{weight030weightedscore025}titletag{weight015weightedscore010}entity{weight010weightedscore008}hitcount4multihitbonus005}"
+    },
+    "2bb22c98c086daf9": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "10.4 查询与写操作并发时的可见性规则",
+      "chunk_type": "title",
+      "fingerprint": "问题否则开发时最容易出现”有人正在更新文档用户查到半套旧数据或半套新数据”的问题",
+      "full_norm": "这是一期必须明确的边界问题否则开发时最容易出现”有人正在更新文档用户查到半套旧数据或半套新数据”的问题"
+    },
+    "50c34cc78d078ad5": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "10.4.1 总原则",
+      "chunk_type": "title",
+      "fingerprint": "本”查询2新版本未完成前旧版本继续可见3删除请求已受理后应按逻辑删除状态尽快对检",
+      "full_norm": "1检索只面向”当前生效版本”查询2新版本未完成前旧版本继续可见3删除请求已受理后应按逻辑删除状态尽快对检索侧隐藏4任何时候都不允许把半成品chunk/向量/全文副本混合暴露给同一次查询一期实现状态20260727一期采用单集合覆盖写入模式通过幂等覆盖保证数据一致性mysql的currentversion/effectiveversion/kbitemchunkversionno字段已存在但检索层尚未通过whereversionno=effectiveversion过滤一期只有versionno=1qdrantalias地基已铺ensurecollectionjava检索端始终查询aliasragchunk二期reindex场景再启用effectiveversion切换和collectionalias蓝绿部署详见rag索引双写一致性与可靠性设计文档md§14"
+    },
+    "ddd30ac038d5ce3f": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "15.3 评估指标建议",
+      "chunk_type": "title",
+      "fingerprint": "top3/top5相关率3faq直达率4平均响应耗时5rerank提升效果6无结",
+      "full_norm": "1检索命中率2top1/top3/top5相关率3faq直达率4平均响应耗时5rerank提升效果6无结果率"
+    },
+    "ba0758355a92b70b": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "10.1 合并原则",
+      "chunk_type": "title",
+      "fingerprint": "选结果结构json{resulttypechunkitemid9001chunk",
+      "full_norm": "多路召回后建议统一转成候选结果结构json{resulttypechunkitemid9001chunkid30001title设备升级失败排查手册contentrecallsourcevectorbm25rawscores{vector082bm25135}}"
+    },
+    "ff2861c1bb759923": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "13.2.1 structured 视图补充规则",
+      "chunk_type": "title",
+      "fingerprint": "于为每一种业务知识类型单独定义平台主dto平台应返回统一骨架类型化扩展字段避免把",
+      "full_norm": "structured不等于为每一种业务知识类型单独定义平台主dto平台应返回统一骨架类型化扩展字段避免把故障案例业务规则最佳实践分别固化成不同核心表结构统一结果骨架建议为"
+    },
+    "fb55ba25c7312920": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "13.2.1 structured 视图补充规则",
+      "chunk_type": "title",
+      "fingerprint": "合得分rerankscore重排分可选itemid知识对象idchunkid命中",
+      "full_norm": "字段说明score最终融合得分rerankscore重排分可选itemid知识对象idchunkid命中分片id可选kbid知识库idtitle文档标题summary文档摘要snippet命中片段knowledgetype平台知识类型sourcetype来源类型sourceurl来源地址imageurlv18新增图片url多模态检索命中图片时返回sectiontitle命中章节sourcepage命中页码tags标签列表typedattributes受控扩展字段对象来自kbitemextattrsmetadata调试和追踪字段<br•recallsources召回来源列表<br•versionno索引版本号<br•matchreasonsv17新增各召回源加权得分详情含weightweightedscorehitcountmultihitbonus<br•contextwindowv17新增上下文窗口扩展信息含expansionmodesectiontitlereturnedchunksmatchedchunknofreshness新鲜度衰减因子01staleness过期状态fresh/aging/stale"
+    },
+    "e13c08583a5a0410": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "13.2.1 structured 视图补充规则",
+      "chunk_type": "title",
+      "fingerprint": "swarning人类可读的过期提示decaymodel衰减模型标识decayha",
+      "full_norm": "字段说明stalenesswarning人类可读的过期提示decaymodel衰减模型标识decayhalflifedays半衰期天数initialconfidence初始可信度createdat知识对象创建时间agedays已创建天数"
+    },
+    "21247b65521b001c": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "13.2.1 structured 视图补充规则",
+      "chunk_type": "title",
+      "fingerprint": "tributes只暴露经过平台注册和脱敏后的业务字段不直接把整份extattrs",
+      "full_norm": "设计约束1typedattributes只暴露经过平台注册和脱敏后的业务字段不直接把整份extattrs原样外露2aiops所需的systemseverityrootcauseresolutionaffectedversions等可在“故障案例”知识类型下注册为typedattributes子字段3若请求resultview=structured且命中文档不具备对应属性平台返回空字段或省略字段不为了对齐调用方示例而伪造数据4structured视图仍以检索结果为主不承担统计分析和聚合分析职责"
+    },
+    "53631bb3e2781abd": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "4.3 当前阶段建议",
+      "chunk_type": "title",
+      "fingerprint": "供检索到的数据”建议1先把检索链路做完整2问答能力作为检索结果的后置增强能力预留",
+      "full_norm": "由于你当前阶段“只需要提供检索到的数据”建议1先把检索链路做完整2问答能力作为检索结果的后置增强能力预留3http/mcp首先稳定输出检索结果结构"
+    },
+    "2e682f637adfe88e": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "7.2 查询特征识别",
+      "chunk_type": "title",
+      "fingerprint": "误码2是否包含版本号3是否像文档名/标题4是否像faq问句5是否像工单编号/ji",
+      "full_norm": "可做轻量识别1是否包含错误码2是否包含版本号3是否像文档名/标题4是否像faq问句5是否像工单编号/jirakey识别结果用于调整召回权重"
+    },
+    "9f53b58ca997a6ee": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "9.4.4 检索流程",
+      "chunk_type": "title",
+      "fingerprint": "ery中分词提取实体名称候选过滤停用词中文滑动窗口2实体→分块锚定在neo4j中",
+      "full_norm": "1实体候选提取从用户query中分词提取实体名称候选过滤停用词中文滑动窗口2实体→分块锚定在neo4j中查询matcheentitymentionedincchunkwhereenamein$entitynamesandekbidin$kbids3结果归一化锚定命中统一到候选结果结构参与后续融合"
+    },
+    "14b5b59802f83a54": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "9.4.7 邻域扩展(预留)",
+      "chunk_type": "title",
+      "fingerprint": "sto边做1hop/2hop扩展收集相邻实体的关联分块neo4jclientex",
+      "full_norm": "从锚定实体沿relatesto边做1hop/2hop扩展收集相邻实体的关联分块neo4jclientexpandneighborsentitynamekbidhops已实现当前多路召回中暂未启用后续可通过searchmode参数控制"
+    },
+    "9644d1fae2137184": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "9.5 检索增强轻量能力(v2.1,均默认关闭)",
+      "chunk_type": "title",
+      "fingerprint": "与下一代rag以下能力已落地为默认关闭纯增量的开关开启任一能力均不影响默认检索链",
+      "full_norm": "对标业界graphrag与下一代rag以下能力已落地为默认关闭纯增量的开关开启任一能力均不影响默认检索链路的稳定性llm分类/生成失败或未配置时均保守回退到原链路"
+    },
+    "cc0d16563064412a": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "9.5 检索增强轻量能力(v2.1,均默认关闭)",
+      "chunk_type": "title",
+      "fingerprint": "由routerragsearchenableroutersearch入口llm分",
+      "full_norm": "能力开关作用点说明查询路由routerragsearchenableroutersearch入口llm分类direct/ragdirect跳过召回直接返回空结果降本降噪hyde假设文档嵌入ragsearchenablehyde向量召回前llm生成假设答案文档替代query做embeddingbm25仍用原query多跳问题识别路由ragsearchenablemultihop召回融合后llm识别多跳问题命中后按query实体补充子图关联分块correctiverag简化版ragsearchenablecorrective召回融合后最高融合分低于阈值ragsearchcorrectivescorethreshold默认03时改写query重检一次严格boundedgraphtotext上下文生成ragsearchenablegraphcontextllm问答prompt将query命中的局部子图序列化为自然语言注入prompt实体归一化合并enableentitynormalization图谱写入前基于nametype后缀剥离引用改写合并同义实体规则版无llm"
+    },
+    "7612acd033bd6947": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "9.5 检索增强轻量能力(v2.1,均默认关闭)",
+      "chunk_type": "title",
+      "fingerprint": "ag内部接口协议java↔pythonmdroute/hyde/multihop",
+      "full_norm": "各能力的内部接口契约见rag内部接口协议java↔pythonmdroute/hyde/multihop/subgraph"
+    },
+    "054897baf15edff0": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "10.2 去重维度建议",
+      "chunk_type": "title",
+      "fingerprint": "unkid2itemidsectiontitlechunktexthash3fa",
+      "full_norm": "优先按以下维度去重1chunkid2itemidsectiontitlechunktexthash3faq场景可按faqid去重"
+    },
+    "6a675e8829084737": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "12.2 调用时机",
+      "chunk_type": "title",
+      "fingerprint": "召回完成2去重与粗归一化完成3知识新鲜度衰减计算完成分数已乘以freshness",
+      "full_norm": "建议在以下阶段调用1多路召回完成2去重与粗归一化完成3知识新鲜度衰减计算完成分数已乘以freshness因子4候选集合缩小到topn如2050后"
+    },
+    "e7f946c99d4ffde8": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "13.2.2 returnFields 字段裁剪",
+      "chunk_type": "title",
+      "fingerprint": "议允许调用方通过returnfields申请字段裁剪例如basicitemid/",
+      "full_norm": "为避免返回过重对象一期建议允许调用方通过returnfields申请字段裁剪例如basicitemid/title/summary/knowledgetype/scoresnippet增加snippet/sectiontitle/sourcepagetypedattributes增加类型化扩展字段debug增加recallsource/rerankscore/metadata平台返回时按白名单裁剪不能请求任意数据库字段"
+    },
+    "740cc9168ccbc2c3": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "13.3 引用信息建议",
+      "chunk_type": "title",
+      "fingerprint": "至少包括sectiontitlesourcepagechunkiditemidtitle",
+      "full_norm": "至少包括sectiontitlesourcepagechunkiditemidtitle"
+    },
+    "f5633d675c323ec1": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "3. 设计目标",
+      "chunk_type": "title",
+      "fingerprint": "支持多团队多知识库的访问隔离2支持公共知识团队知识项目知识私有知识的混合可见性3",
+      "full_norm": "本设计用于支撑以下目标1支持多团队多知识库的访问隔离2支持公共知识团队知识项目知识私有知识的混合可见性3支持知识库级知识对象级faq级细粒度授权4支持文件夹级文件级与部门/角色级组合授权4支持检索链路前置权限过滤5支持问答链路再次校验避免越权片段进入答案6支持mcp对外服务的权限映射与控制"
+    },
+    "0124aaea1342901c": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "4.1 默认最小授权",
+      "chunk_type": "title",
+      "fingerprint": "默认不因“能登录系统”就能访问所有知识而是以最小授权原则为基础",
+      "full_norm": "默认不因“能登录系统”就能访问所有知识而是以最小授权原则为基础"
+    },
+    "369823ececdc82e0": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "4.3 权限前置到检索层",
+      "chunk_type": "title",
+      "fingerprint": "权限必须尽量在召回前或召回时完成过滤而不是只在最终展示时过滤",
+      "full_norm": "权限必须尽量在召回前或召回时完成过滤而不是只在最终展示时过滤"
+    },
+    "7c906d149d5dda35": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "4.4 结果与答案双重校验",
+      "chunk_type": "title",
+      "fingerprint": "即使检索阶段做过过滤在生成答案前仍需要对上下文再次校验",
+      "full_norm": "即使检索阶段做过过滤在生成答案前仍需要对上下文再次校验"
+    },
+    "66d3257e1479cb22": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "5.1 权限主体(Subject)",
+      "chunk_type": "title",
+      "fingerprint": "subjecttype说明user用户team团队role角色group用户组预留",
+      "full_norm": "subjecttype说明user用户team团队role角色group用户组预留"
+    },
+    "cacc6ad1c79d8740": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "5.2 权限资源(Resource)",
+      "chunk_type": "title",
+      "fingerprint": "说明kb知识库含kbtype=folder的平台级文件夹与普通知识库共用主表kb",
+      "full_norm": "resourcetype说明kb知识库含kbtype=folder的平台级文件夹与普通知识库共用主表kbfolder平台级文件夹用于组织知识库的目录节点kbtype=folder与普通知识库共用kbknowledgebase表但无独立成员/配置folder知识库内文件夹/目录对象knowledgetype=folder位于单个知识库内部组织文档item知识对象faqfaqchunk分片原则上不单独维护acl一期以继承为主"
+    },
+    "6734cb2963a14746": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "5.3 权限动作(Permission)",
+      "chunk_type": "title",
+      "fingerprint": "pe说明read可读/可检索/可查看edit可编辑manage可管理成员权限同步",
+      "full_norm": "permissiontype说明read可读/可检索/可查看edit可编辑manage可管理成员权限同步配置sync可触发同步publishsourcedraft可确认结构化来源草稿发布并重试已确认发布的关系同步规划publishstructuredsource受控上游通过已登记专用接口发布结构化来源的来源授权规划不是普通用户权限"
+    },
+    "753b1cbb1e821338": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "9.2 effectType 建议",
+      "chunk_type": "title",
+      "fingerprint": "effecttype说明allow允许deny拒绝",
+      "full_norm": "effecttype说明allow允许deny拒绝"
+    },
+    "bd165f78f1cdee86": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "7. visibilityScope 模型设计",
+      "chunk_type": "title",
+      "fingerprint": "ope含义public全员可见所有登录用户可检索private仅知识库成员可见需",
+      "full_norm": "visibilityscope含义public全员可见所有登录用户可检索private仅知识库成员可见需通过kbmember表显式授权"
+    },
+    "13b1f92f27b60720": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "7. visibilityScope 模型设计",
+      "chunk_type": "title",
+      "fingerprint": "eam已废弃原因见§711project已废弃原因同上custom预留一期未落地",
+      "full_norm": "已废弃的值不再使用team已废弃原因见§711project已废弃原因同上custom预留一期未落地"
+    },
+    "896ee9e7863cab12": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "10. 权限判定优先级建议",
+      "chunk_type": "title",
+      "fingerprint": "建议采用“显式拒绝优先其次显式允许其次范围规则”的顺序",
+      "full_norm": "建议采用“显式拒绝优先其次显式允许其次范围规则”的顺序"
+    },
+    "f8937a2c9ca43ae9": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "10.1 推荐顺序",
+      "chunk_type": "title",
+      "fingerprint": "禁用2超级管理员放行3显式deny判断4显式allow判断5visibility",
+      "full_norm": "1资源状态校验是否删除/禁用2超级管理员放行3显式deny判断4显式allow判断5visibilityscope默认规则判断6知识库成员角色补充判断7最终拒绝"
+    },
+    "7fa5809192873cc6": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "10.2 说明",
+      "chunk_type": "title",
+      "fingerprint": "deny优先于allow资源级规则优先于知识库默认范围item/faq级规则优先于kb级默认规则",
+      "full_norm": "deny优先于allow资源级规则优先于知识库默认范围item/faq级规则优先于kb级默认规则"
+    },
+    "ecae07aff691cf00": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "6.2 第 2 层:知识对象级权限",
+      "chunk_type": "title",
+      "fingerprint": "档faq会议纪要或工单摘要主要依赖kbitemvisibilityscopekb",
+      "full_norm": "决定用户是否能访问某篇文档faq会议纪要或工单摘要主要依赖kbitemvisibilityscopekbitemteamidkbitemprojectidkbitemowneridkbitemalloweddeptidskbitemallowedroleidskbaclruleresourcetype=item"
+    },
+    "bd125a324cac2686": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "6.3 第 3 层:检索级权限",
+      "chunk_type": "title",
+      "fingerprint": "search召回时基于metadata直接过滤主要依赖kbitemchunkkb",
+      "full_norm": "在qdrant/opensearch召回时基于metadata直接过滤主要依赖kbitemchunkkbidkbitemchunkteamidkbitemchunkprojectidkbitemchunkvisibilityscope以及可扩展的acl展平字段"
+    },
+    "74a935d83fefad26": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "7.1.1 为什么不再用 team_id / project_id 做权限判定",
+      "chunk_type": "title",
+      "fingerprint": "id做权限隔离v12废弃改为kbmember成员表原因1团队概念太模糊公司hr系",
+      "full_norm": "v10设计中使用teamid做权限隔离v12废弃改为kbmember成员表原因1团队概念太模糊公司hr系统的部门结构与实际项目协作单位往往不一致teamid无法准确表达哪些人应该看到这个知识库2跨部门协作是刚需一个知识库的成员可能来自多个部门teamid是单一值无法表达多点协作3kbmember更灵活创建者直接拉人不用纠结团队怎么定义想加谁就加谁想踢就踢4与主流方案一致fastgptdify等同类产品均采用成员名单即团队模式实践证明这是最简单有效的方案5关联影响kbitem和kbitemchunk表上原有的teamid冗余字段保留但不作为权限判定依据仅保留数据供统计使用v13澄清20261212归属与权限是两层不冲突"
+    },
+    "6d24958afef71248": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "7.1.1 为什么不再用 team_id / project_id 做权限判定",
+      "chunk_type": "title",
+      "fingerprint": "gebaseteamid表示知识库属于哪个团队空间团队是用户自建的协作单元项目组",
+      "full_norm": "归属层kbknowledgebaseteamid表示知识库属于哪个团队空间团队是用户自建的协作单元项目组/兴趣组/客服组均可可创建可加入多个systeammember不绑定组织架构组织架构未来接入时团队也不必然等于部门团队不对外公开加入仅凭成员生成的邀请码systeaminvite无「全部团队」发现入口团队详情/成员/邀请码接口仅成员可访问非成员403创建kbtype=team的知识库时teamid必填且当前登录用户必须是该团队成员不传→400非成员→403权限层判定谁可访问仍以kbmemberkbaclrule为准不直接用teamid做过滤因此v12「废弃teamid」的准确含义是「废弃它作为权限判定依据」不是删除字段或禁止表达归属project下线原project类型与team数据结构同构一群人一批知识库已合并进团队靠命名区分「xx项目组」projectid与visibilityscope=project仅保留兼容不再写入或校验"
+    },
+    "307a5d73fdec5ba0": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "8.2 知识库成员角色",
+      "chunk_type": "title",
+      "fingerprint": "owner拥有者创建知识库的人自动获得全部权限admin管理员可管理成员配置内容",
+      "full_norm": "memberrole说明owner拥有者创建知识库的人自动获得全部权限admin管理员可管理成员配置内容member普通成员可查看和检索readonly只读成员仅可检索不可编辑"
+    },
+    "cd6c143140ebc73e": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "8.2 知识库成员角色",
+      "chunk_type": "title",
+      "fingerprint": "n/editor/reader实现中为与fastgpt等主流方案对齐改为owne",
+      "full_norm": "注设计文档原建议admin/editor/reader实现中为与fastgpt等主流方案对齐改为owner/admin/member/readonly"
+    },
+    "69828c489eacc5f2": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "12.1 为什么需要二次校验",
+      "chunk_type": "title",
+      "fingerprint": "存在1acl更新未及时同步到索引层2混合召回结果来源不一致3历史缓存结果未刷新4",
+      "full_norm": "即使检索时做了过滤仍可能存在1acl更新未及时同步到索引层2混合召回结果来源不一致3历史缓存结果未刷新4下游拼接了不应进入答案的分片"
+    },
+    "212f5208b4f176c6": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "12.2 二次校验时机",
+      "chunk_type": "title",
+      "fingerprint": "建议在以下阶段执行1检索结果融合后2rerank完成后3最终挑选topn上下文前",
+      "full_norm": "建议在以下阶段执行1检索结果融合后2rerank完成后3最终挑选topn上下文前"
+    },
+    "62c845b9df6a8aa2": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "13.3 不建议的做法",
+      "chunk_type": "title",
+      "fingerprint": "全库查询2mcp单独维护一套与http不一致的权限规则3在mcp层跳过item/",
+      "full_norm": "1仅凭系统token放开全库查询2mcp单独维护一套与http不一致的权限规则3在mcp层跳过item/chunk二次校验"
+    },
+    "f83a37d30ec998fb": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "11.1 过滤目标",
+      "chunk_type": "title",
+      "fingerprint": "在召回前尽量缩小可见语料范围避免1越权命中2无效rerank3无意义上下文拼接4审计风险",
+      "full_norm": "在召回前尽量缩小可见语料范围避免1越权命中2无效rerank3无意义上下文拼接4审计风险"
+    },
+    "d98f34def7f5c90d": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "8.1 平台角色建议",
+      "chunk_type": "title",
+      "fingerprint": "peradmin超级管理员platformadmin平台管理员audituser",
+      "full_norm": "rolecode说明superadmin超级管理员platformadmin平台管理员audituser审计用户integrationclient集成调用方预留"
+    },
+    "6bc2d6cf3e0f5cf4": {
+      "doc": "G",
+      "doc_key": "rag-knowledge-graph",
+      "section": "4.1 节点类型",
+      "chunk_type": "title",
+      "fingerprint": "entitynametypedescriptionkbidcreatedatup",
+      "full_norm": "节点标签属性唯一约束说明entitynametypedescriptionkbidcreatedatupdatedatnametypekbid知识实体节点chunkchunkidtextkbiditemidchunkid分块节点与kbitemchunk表对应documentitemidtitlekbidcreatedatupdatedatitemidkbid文档节点与kbitem表对应"
+    },
+    "2ca464cccae27497": {
+      "doc": "G",
+      "doc_key": "rag-knowledge-graph",
+      "section": "4.2 边类型",
+      "chunk_type": "title",
+      "fingerprint": "tionedinentity→chunkconfidencecreatedatu",
+      "full_norm": "边标签方向属性说明mentionedinentity→chunkconfidencecreatedatupdatedat实体在某个分块中被提及relatestoentity→entityrelationconfidenceevidencecreatedatupdatedat实体间的自定义关系含关系类型标签belongstochunk→document分块归属于文档"
+    },
+    "74a399035dacc7bc": {
+      "doc": "G",
+      "doc_key": "rag-knowledge-graph",
+      "section": "5.1 实体类型 (ENTITY_TYPES)",
+      "chunk_type": "title",
+      "fingerprint": "基于知识库文档领域定义的11种实体类型",
+      "full_norm": "基于知识库文档领域定义的11种实体类型"
+    },
+    "21c4ae328bec4e8d": {
+      "doc": "G",
+      "doc_key": "rag-knowledge-graph",
+      "section": "5.1 实体类型 (ENTITY_TYPES)",
+      "chunk_type": "title",
+      "fingerprint": "e微服务订单服务用户中心paymentserviceapiapi接口get/ap",
+      "full_norm": "类型说明示例service微服务订单服务用户中心paymentserviceapiapi接口get/api/orderscreateorderdatabase数据库/存储系统mysqlorderdbrediselasticsearchmiddleware中间件kafkarabbitmqnginxconfigitem配置项/参数springdatasourceurlmaxretrytimesproduct产品/系统rag平台ecp系统feature功能模块订单查询用户登录version版本号v21030pipeline数据管道/流数据清洗管道etl任务upstreamsystem上游系统企业微信sso系统downstreamsystem下游系统数据仓库bi报表"
+    },
+    "e44236910d343e66": {
+      "doc": "G",
+      "doc_key": "rag-knowledge-graph",
+      "section": "5.2 关系类型 (RELATION_TYPES)",
+      "chunk_type": "title",
+      "fingerprint": "impactdirectioncallsa调用b的接口service→servi",
+      "full_norm": "类型说明语义方向影响方向impactdirectioncallsa调用b的接口service→service/service→apireverseb故障影响adependsona依赖b才能正常运行service→database/middlewarereverseb故障影响acontainsa包含b作为其一部分product→feature/servicefollowa变更影响bupstreamofa是b的上游数据从a流向bupstreamsystem→servicefollowa故障影响bdownstreamofa是b的下游downstreamsystem→servicereverseb故障影响aassociatedwitha与b存在一般关联任意实体间bothbelongstoa属于bapi→service/feature→productfollow"
+    },
+    "d49d6f048b6f1617": {
+      "doc": "G",
+      "doc_key": "rag-knowledge-graph",
+      "section": "5.2 关系类型 (RELATION_TYPES)",
+      "chunk_type": "title",
+      "fingerprint": "ion影响传播方向相对物理边from→to定义取值follow沿箭头传播reve",
+      "full_norm": "impactdirection影响传播方向相对物理边from→to定义取值follow沿箭头传播reverse逆箭头传播both双向系统架构图的调用/依赖是reverse下游挂了不影响上游数据流是follow产品需求prd图pointsprd的关系统一为botha↔b双向影响缺省/未知relation按both处理只可能偏保守绝不错误收窄影响范围该字段仅用于analysisgoal=impactrange的影响范围遍历generalqa与关系增强检索仍按无向连通性展开不作为影响结论"
+    },
+    "250cebcf1f85052b": {
+      "doc": "G",
+      "doc_key": "rag-knowledge-graph",
+      "section": "6.1 触发时机",
+      "chunk_type": "title",
+      "fingerprint": "片→向量化→qdrant/opensearch双写完成后第8步异步执行图谱写入代",
+      "full_norm": "文档上传→解析→清洗→分片→向量化→qdrant/opensearch双写完成后第8步异步执行图谱写入代码位置ingestdispatcherrunpipelineingestdispatcherpy612"
+    },
+    "caf597ce278e81d0": {
+      "doc": "G",
+      "doc_key": "rag-knowledge-graph",
+      "section": "6.2 开关控制",
+      "chunk_type": "title",
+      "fingerprint": "图谱构建与查询受三层开关控制全部为true才生效and",
+      "full_norm": "图谱构建与查询受三层开关控制全部为true才生效and"
+    },
+    "eb2d949a8b396183": {
+      "doc": "G",
+      "doc_key": "rag-knowledge-graph",
+      "section": "6.2 开关控制",
+      "chunk_type": "title",
+      "fingerprint": "ablegraphragpython环境变量/configpypipelines",
+      "full_norm": "开关配置位置粒度说明enablegraphragpython环境变量/configpypipelinesettingsenablegraphrag部署级图谱功能总开关默认falseneo4jenabledpython环境变量/configpyneo4jsettingsenabled部署级neo4j连接总闸关闭时neo4jclient各方法直接noop不连库默认falseenablegraph知识库extattrs→kbconfigvo→javaconfigsnapshot→pythonknowledgebaseruntimeconfigenablegraphkb级每个知识库在「知识库设置→图谱分析」中自选默认false"
+    },
+    "9f38283d2773a4ff": {
+      "doc": "G",
+      "doc_key": "rag-knowledge-graph",
+      "section": "6.2 开关控制",
+      "chunk_type": "title",
+      "fingerprint": "kb级enablegraph部署级两个开关保留为「未部署neo4j的环境直接不可",
+      "full_norm": "20261212变更新增kb级enablegraph部署级两个开关保留为「未部署neo4j的环境直接不可用」的总闸kb级开关让用户在设置页按库启停三者取and关闭语义任一开关为false整条图谱链路短路上传时跳过实体抽取与写入连实体抽取的llm开销也不产生查询时跳过实体锚定召回多跳子图与graphtotext不发起任何neo4j请求已写入的图谱数据保留重新打开开关即恢复不做清理守门落点java查询侧searchdomainserviceisgraphenabledforkbskbids读取各kb的configsnapshotenablegraph在实体锚定召回多跳子图buildgraphcontexttext三处提前返回python上传侧ingestdispatchergraphenabledconfig=部署级graphragenabledand本次payload的enablegraph覆盖writegraph图删除版本回滚与失败重建入口graphragenabled仅保留部署级总闸语义python图谱查询接口由neo4jclient的部署级enabled兜底kb级守门由java调用侧负责只有java持有kbid→enablegraph映射"
+    },
+    "c4a65369656d6f1d": {
+      "doc": "G",
+      "doc_key": "rag-knowledge-graph",
+      "section": "7.2 实体锚定召回调用链",
+      "chunk_type": "title",
+      "fingerprint": "mainservicemultirecallinjava│├─extracten",
+      "full_norm": "javasearchdomainservicemultirecallinjava│├─extractentitynamesquery→list<stringentitynames│├─pythonservicegatewaygraphentitysearchkbidsentitynamesetopk│││└─post{pythonbaseurl}/internal/search/graph/entitysearch│body{kbidsentitynamestopk}│││▼pythonroutesgraphentitysearch│└─neo4jclientsearchentitychunkskbidsentitynamestopk│││└─cypher│matcheentitymentionedincchunk│whereekbidin$kbidsandenamein$entitynames│returncchunkidcchunktextcitemid│ckbidenameeentitynameeentitytype│limit$limit│└─mergeandrankvectorhitsbm25hitstitlehitsentityhits"
+    },
+    "95addc1e50186283": {
+      "doc": "G",
+      "doc_key": "rag-knowledge-graph",
+      "section": "7.3 融合权重",
+      "chunk_type": "title",
+      "fingerprint": "实体通路在四路融合总权重中的占比由配置控制",
+      "full_norm": "实体通路在四路融合总权重中的占比由配置控制"
+    },
+    "00735874765027c6": {
+      "doc": "G",
+      "doc_key": "rag-knowledge-graph",
+      "section": "7.3 融合权重",
+      "chunk_type": "title",
+      "fingerprint": "earchweightvector050语义向量召回权重ragsearchwei",
+      "full_norm": "配置项默认值说明ragsearchweightvector050语义向量召回权重ragsearchweightbm25035关键词bm25召回权重ragsearchweighttitle015标题召回权重ragsearchweightentity010实体锚定召回权重ragsearchentitytopk10实体锚定召回topk"
+    },
+    "4ada4f715d964b50": {
+      "doc": "G",
+      "doc_key": "rag-knowledge-graph",
+      "section": "7.3 融合权重",
+      "chunk_type": "title",
+      "fingerprint": "比例mergeandrank会先将各通道分数归一化到01再乘以权重多路命中有额外",
+      "full_norm": "注意上述权重是归一化前的比例mergeandrank会先将各通道分数归一化到01再乘以权重多路命中有额外bonusmultihitbonus默认005"
+    },
+    "a2de82a06ac1979c": {
+      "doc": "G",
+      "doc_key": "rag-knowledge-graph",
+      "section": "9.3 安全约束与白名单",
+      "chunk_type": "title",
+      "fingerprint": "weightentity取值范围01ragsearchentitytopk取值范",
+      "full_norm": "配置项ragsearchweightentity取值范围01ragsearchentitytopk取值范围1200java端searchdomainservice在运行时读取无需额外白名单校验"
+    },
+    "6ccc1f591954a5b6": {
+      "doc": "G",
+      "doc_key": "rag-knowledge-graph",
+      "section": "11.1 写入侧容错",
+      "chunk_type": "title",
+      "fingerprint": "用graphextractworkerisavailable为false跳过图谱",
+      "full_norm": "场景策略llmapi不可用graphextractworkerisavailable为false跳过图谱写入llmapi单批次调用失败跳过该批次继续其他批次json解析失败正则兜底提取仍失败则跳过该批次neo4j不可用writegraphcatch异常打error日志不抛异常实体提取为0跳过后续写入正常返回"
+    },
+    "18877063f82b33e0": {
+      "doc": "M",
+      "doc_key": "rag-multimodal",
+      "section": "4.1 Chunk 扩展字段",
+      "chunk_type": "title",
+      "fingerprint": "图片分块在标准chunk字段基础上新增以下字段",
+      "full_norm": "图片分块在标准chunk字段基础上新增以下字段"
+    },
+    "49ddcbb9871f5586": {
+      "doc": "M",
+      "doc_key": "rag-multimodal",
+      "section": "4.1 Chunk 扩展字段",
+      "chunk_type": "title",
+      "fingerprint": "ypestringimage标识图片分块text等为普通文本分块imageurl",
+      "full_norm": "字段类型说明chunktypestringimage标识图片分块text等为普通文本分块imageurlstring图片预签名url前端缩略图渲染用chunktextstringocr提取的文字内容片段≤500字符参与bm25关键词检索contentstring同上用于向量化输入"
+    },
+    "9202b21c1197a781": {
+      "doc": "M",
+      "doc_key": "rag-multimodal",
+      "section": "4.2 ChunkType 枚举 (Java)",
+      "chunk_type": "title",
+      "fingerprint": "umchunktype{texttext文本tabletable表格faqfaq",
+      "full_norm": "javapublicenumchunktype{texttext文本tabletable表格faqfaqfaqtitletitle标题imageimage图片}"
+    },
+    "1401407fc6da7d8b": {
+      "doc": "M",
+      "doc_key": "rag-multimodal",
+      "section": "6.1 触发条件",
+      "chunk_type": "title",
+      "fingerprint": "文档上传时java端根据文件扩展名推导parsemode",
+      "full_norm": "文档上传时java端根据文件扩展名推导parsemode"
+    },
+    "3826042524460303": {
+      "doc": "M",
+      "doc_key": "rag-multimodal",
+      "section": "6.1 触发条件",
+      "chunk_type": "title",
+      "fingerprint": "de说明pngmixed图片→ocr多模态向量化jpgjpegmixed图片bm",
+      "full_norm": "文件扩展名parsemode说明pngmixed图片→ocr多模态向量化jpgjpegmixed图片bmpmixed图片tifftifmixed图片pdfdocx其他text/pdf/docx等纯文本处理"
+    },
+    "9db14c380aca4cc2": {
+      "doc": "M",
+      "doc_key": "rag-multimodal",
+      "section": "6.1 触发条件",
+      "chunk_type": "title",
+      "fingerprint": "parsemode=mixed时python端在embedding阶段判断是否启用多模态路径",
+      "full_norm": "parsemode=mixed时python端在embedding阶段判断是否启用多模态路径"
+    },
+    "b9eb17f08c41b5a0": {
+      "doc": "M",
+      "doc_key": "rag-multimodal",
+      "section": "6.2 多模态 Embedding 激活条件",
+      "chunk_type": "title",
+      "fingerprint": "路径需同时满足以下3个条件1parsemode==mixed图片文件2fileb",
+      "full_norm": "多模态embedding路径需同时满足以下3个条件1parsemode==mixed图片文件2filebytesisnotnone成功下载文件字节3selfmultimodalembeddingclientisnotnone客户端已初始化4multimodalembeddingmodelisnotnone配置了多模态模型任一条件不满足时自动回退到纯文本embedding路径"
+    },
+    "7bcee4eca5bf6399": {
+      "doc": "M",
+      "doc_key": "rag-multimodal",
+      "section": "7.1 统一向量空间检索",
+      "chunk_type": "title",
+      "fingerprint": "的核心优势图片和文本在相同向量空间中文本query→向量→qdrant搜索→命中",
+      "full_norm": "多模态embedding的核心优势图片和文本在相同向量空间中文本query→向量→qdrant搜索→命中图片分块文本分块→统一参与rank无需特殊参数用户正常输入文本query即可检索到图片"
+    },
+    "db9fca2ec39f8a5f": {
+      "doc": "M",
+      "doc_key": "rag-multimodal",
+      "section": "12. 与 GraphRAG 的关系",
+      "chunk_type": "title",
+      "fingerprint": "多模态检索和graphrag是两条独立的能力增强通路互不干扰",
+      "full_norm": "多模态检索和graphrag是两条独立的能力增强通路互不干扰"
+    },
+    "3801a5610c606c79": {
+      "doc": "M",
+      "doc_key": "rag-multimodal",
+      "section": "12. 与 GraphRAG 的关系",
+      "chunk_type": "title",
+      "fingerprint": "rag目标图片向量化跨模态检索实体/关系建模实体锚定召回向量空间统一文本图片向量",
+      "full_norm": "维度多模态检索graphrag目标图片向量化跨模态检索实体/关系建模实体锚定召回向量空间统一文本图片向量空间无向量图数据库写入链路第5步embedding阶段注入imagechunk第8步异步写入neo4j检索链路向量通路自然参与无独立通道第4路实体锚定召回独立权重010开关multimodalembeddingmodel非空enablegraphragneo4jenabled"
+    },
+    "58c5cc1afffc13e1": {
+      "doc": "M",
+      "doc_key": "rag-multimodal",
+      "section": "12. 与 GraphRAG 的关系",
+      "chunk_type": "title",
+      "fingerprint": "过向量通路召回实体分块通过neo4j通路召回在mergeandrank中统一融合",
+      "full_norm": "两者可同时启用图片分块通过向量通路召回实体分块通过neo4j通路召回在mergeandrank中统一融合排序"
+    },
+    "dbfc9772fbc2d3b8": {
+      "doc": "M",
+      "doc_key": "rag-multimodal",
+      "section": "7.2 网关 image_url 映射",
+      "chunk_type": "title",
+      "fingerprint": "搜索结果的imageurl字段三条通路均已接入",
+      "full_norm": "搜索结果的imageurl字段三条通路均已接入"
+    },
+    "9785ed9f669ec59e": {
+      "doc": "M",
+      "doc_key": "rag-multimodal",
+      "section": "7.2 网关 image_url 映射",
+      "chunk_type": "title",
+      "fingerprint": "drant直查javaqdrantgatewayjava359payloadge",
+      "full_norm": "通路由代码位置映射方式qdrant直查javaqdrantgatewayjava359payloadgetstrimageurlopensearchjavaopensearchgatewayjava261srcgetordefaultimageurlpython搜索java调用pythonservicegatewayjava323asstringitemgetimageurl→统一写入searchhitvoimageurl前端统一消费"
+    },
+    "3f864bdcd4c889e0": {
+      "doc": "Q",
+      "doc_key": "rag-query-enhancement",
+      "section": "4.2 简繁映射(38 组高频字/词)",
+      "chunk_type": "title",
+      "fingerprint": "個个們们來来時时會会說说過过對对關关體体機机點点發发開开學学實实報报電电頭头為为",
+      "full_norm": "繁体简体繁体简体繁体简体個个們们來来時时會会說说過过對对關关體体機机點点發发開开學学實实報报電电頭头為为與与問題问题錯誤错误用戶用户系統系统網絡网络數據数据資料资料文件文件支持支持"
+    },
+    "eb81bc4ead4c631a": {
+      "doc": "Q",
+      "doc_key": "rag-query-enhancement",
+      "section": "4.3 代词补全规则",
+      "chunk_type": "title",
+      "fingerprint": "他/这个/那个是什么/怎么/啥的具体信息模糊指代→具体描述它/他的原因/问题/配",
+      "full_norm": "原始模式替换结果说明它/他/这个/那个是什么/怎么/啥的具体信息模糊指代→具体描述它/他的原因/问题/配置故障原因所有格代词→名词上面的那个上述上下文指代→统一表述帮我查/查查/查一下/搜一下空删除口语化动作词"
+    },
+    "c4d8b0d2e5835c29": {
+      "doc": "Q",
+      "doc_key": "rag-query-enhancement",
+      "section": "5.2 问句归一化",
+      "chunk_type": "title",
+      "fingerprint": "去掉的前缀24种",
+      "full_norm": "去掉的前缀24种"
+    },
+    "c5bdb97037bc6e06": {
+      "doc": "Q",
+      "doc_key": "rag-query-enhancement",
+      "section": "5.2 问句归一化",
+      "chunk_type": "title",
+      "fingerprint": "诉我请帮我查一下请帮我搜索请帮我请求前缀帮我查一下帮我查查帮我看一下帮我看帮我意",
+      "full_norm": "类型前缀礼貌前缀请问请告诉我请帮我查一下请帮我搜索请帮我请求前缀帮我查一下帮我查查帮我看一下帮我看帮我意愿前缀我想知道我想了解我想查我想问想知道想了解疑问前缀如何怎么怎样怎么样什么是什么叫什么叫做判断前缀有没有是否有是不是能不能可否查询前缀哪里哪个哪种多少多久去掉的后缀17种"
+    },
+    "4ad0073817999c0e": {
+      "doc": "Q",
+      "doc_key": "rag-query-enhancement",
+      "section": "5.2 问句归一化",
+      "chunk_type": "title",
+      "fingerprint": "呀标点操作询问怎么做怎么办如何处理如何解决如何操作如何配置定义询问是什么意思是什",
+      "full_norm": "类型后缀语气词吗呢吧啊哦呀标点操作询问怎么做怎么办如何处理如何解决如何操作如何配置定义询问是什么意思是什么怎么操作怎么处理怎么解决怎么配置模糊询问有啥有什么有什么用"
+    },
+    "c6b04996726db445": {
+      "doc": "Q",
+      "doc_key": "rag-query-enhancement",
+      "section": "5.3 拼写纠错词典(50+ 条)",
+      "chunk_type": "title",
+      "fingerprint": "饰→配置升极→升级陆游→路由路由气→路由器交换鸡→交换机防火强→防火墙运维告敬→",
+      "full_norm": "类别纠错示例网络/it配饰→配置升极→升级陆游→路由路由气→路由器交换鸡→交换机防火强→防火墙运维告敬→告警日字→日志部暑→部署容栽→容灾栽备→灾备快赵→快照镜相→镜像数据库分库分标→分库分表主丛→主从编程接品→接口依耐→依赖住入→注入返汇→返回安全签权→鉴权授劝→授权令排→令牌"
+    },
+    "8ec8461aba00b6a5": {
+      "doc": "Q",
+      "doc_key": "rag-query-enhancement",
+      "section": "5.4 领域词典(40+ 条)",
+      "chunk_type": "title",
+      "fingerprint": "按类型分类",
+      "full_norm": "按类型分类"
+    },
+    "68f56c778f46078f": {
+      "doc": "Q",
+      "doc_key": "rag-query-enhancement",
+      "section": "5.4 领域词典(40+ 条)",
+      "chunk_type": "title",
+      "fingerprint": "ac接入控制器accesscontroller网络设备apap无线接入点acce",
+      "full_norm": "类型缩写展开网络设备acac接入控制器accesscontroller网络设备apap无线接入点accesspoint网络设备wacwac无线控制器网络协议vlanvlan虚拟局域网网络协议dhcpdhcp动态主机配置协议网络协议dnsdns域名系统网络协议vpnvpn虚拟专用网络网络协议bgpbgp边界网关协议网络协议ospfospf开放最短路径优先安全wafwafweb应用防火墙安全ips/ids入侵防御/检测系统安全ssl/tls安全套接层/传输层安全安全8021x8021x端口认证运维k8skubernetesk8s容器编排运维ci/cdci/cd持续集成持续部署运维sla/mttr/mtbf/rto/rpo对应完整术语网络设备产品ap/ac/交换机型号对应网络设备产品线ai通用rag/llm/mcp/api/sdk对应完整术语"
+    },
+    "1dd01ea3347b9ef3": {
+      "doc": "Q",
+      "doc_key": "rag-query-enhancement",
+      "section": "5.5 同义词扩展(35 组)",
+      "chunk_type": "title",
+      "fingerprint": "心词2从同义词表取23个同义词3追加到查询末尾用空格分隔4去重已在原查询中的词不",
+      "full_norm": "扩展策略1在查询中匹配核心词2从同义词表取23个同义词3追加到查询末尾用空格分隔4去重已在原查询中的词不重复追加5最多扩展5个核心词组maxsynonyms可配置020核心同义词组示例"
+    },
+    "66ba76685b8c3dd4": {
+      "doc": "Q",
+      "doc_key": "rag-query-enhancement",
+      "section": "5.5 同义词扩展(35 组)",
+      "chunk_type": "title",
+      "fingerprint": "gradeupdate版本升级故障错误异常报错errorfaultfailure",
+      "full_norm": "核心词同义词升级更新upgradeupdate版本升级故障错误异常报错errorfaultfailuretroubleshoot配置设置configconfiguration参数配置安装部署installdeploysetup重启重新启动rebootrestart复位防火墙firewall安全策略aclvpn虚拟专用网隧道加密传输容灾灾备高可用hadisasterrecovery负载均衡loadbalancerlb流量分发容器containerdockerk8skubernetes高可用ha冗余主备集群"
+    },
+    "e743efbba5ec44ff": {
+      "doc": "Q",
+      "doc_key": "rag-query-enhancement",
+      "section": "3. 管道架构总览",
+      "chunk_type": "title",
+      "fingerprint": "│▼┌─────────────────────────────────────",
+      "full_norm": "用户原始查询string│▼┌──────────────────────────────────────────────────┐│javasearchdomainservicesearch││resolveembeddingquery││└──pythonservicegatewayrewritequeryquery│└──────────────┬───────────────────────────────────┘│httppost/internal/search/rewrite▼┌──────────────────────────────────────────────────┐│pythonroutesrewritequery││││┌────────────────────────────────────────────┐│││阶段1rewriteworkerrewritequery││││││││①空白标准化→多空格合并││││②简繁统一→高频繁体字→简体││││③数字归一化→中文数字→阿拉伯数字││││④代词补全→它/这个→具体说法││││⑤标点移除→保留中英文数字和空格││││⑥停用词移除→轻量停用词表过滤│││└──────────────┬─────────────────────────────┘│││rewrittenquery││▼││┌────────────────────────────────────────────┐│││阶段2queryenhancerenha"
+    },
+    "da9a3d916c05468f": {
+      "doc": "Q",
+      "doc_key": "rag-query-enhancement",
+      "section": "3. 管道架构总览",
+      "chunk_type": "title",
+      "fingerprint": "renhancerewritten││││││││①问句归一化→去掉请问/如何/",
+      "full_norm": "queryenhancerenhancerewritten││││││││①问句归一化→去掉请问/如何/吗││││②拼写纠错→修正领域术语拼写错误││││③领域词典展开→缩写→完整术语││││④同义词扩展→关键词→同义词追加│││└──────────────┬─────────────────────────────┘│││enhancedquery│└─────────────────┬────────────────────────────────┘│▼java用enhancedquery做embedding用rewrittenquery做bm25/es关键词检索"
+    },
+    "7eadf33becba5abc": {
+      "doc": "Q",
+      "doc_key": "rag-query-enhancement",
+      "section": "9. 动态扩展 API",
+      "chunk_type": "title",
+      "fingerprint": "r支持运行时动态扩展词典pythonenhancer=getqueryenhan",
+      "full_norm": "queryenhancer支持运行时动态扩展词典pythonenhancer=getqueryenhancer"
+    },
+    "31c16092aa96bb16": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "11.2 建议策略",
+      "chunk_type": "title",
+      "fingerprint": "略1各通道分数单独归一化到012按召回通道赋权融合3若同一结果被多路命中可给予适",
+      "full_norm": "一期建议采用简单可解释策略1各通道分数单独归一化到012按召回通道赋权融合3若同一结果被多路命中可给予适当加权奖励示例finalrecallscore=045vectornorm030bm25norm015titlenorm010entitynormmultihitbonus"
+    },
+    "07ddfeb3e49ed9c1": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "11.4.1 背景",
+      "chunk_type": "title",
+      "fingerprint": "的故障案例可能仍然正确但其参考价值应低于最近更新的同类知识新鲜度衰减在分数归一化",
+      "full_norm": "知识具有时效性一条半年前的故障案例可能仍然正确但其参考价值应低于最近更新的同类知识新鲜度衰减在分数归一化后rerank前对每条候选结果施加时间衰减因子使过时知识在排序中自然下沉"
+    },
+    "b5090db0aa141629": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "11.6.2 请求参数",
+      "chunk_type": "title",
+      "fingerprint": "textwindowinteger0上下文窗口大小范围0200表示不扩展仅返回命",
+      "full_norm": "参数类型默认值说明contextwindowinteger0上下文窗口大小范围0200表示不扩展仅返回命中分块resultviewstringsnippet必须为snippet时生效structured视图下行为待定"
+    },
+    "ea602163d5fab8fb": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "11.6.4 注意事项",
+      "chunk_type": "title",
+      "fingerprint": "询拉取过多chunkchunk范围查询必须加limit保护防止异常数据导致的大批",
+      "full_norm": "取值范围020避免单次查询拉取过多chunkchunk范围查询必须加limit保护防止异常数据导致的大批量拉取该功能不属于llm上下文窗口管理范畴后者在§100中定义仅负责扩展检索结果的snippet内容"
+    },
+    "fedff60e0c8ac1c4": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "12.3 二次校验结果处理",
+      "chunk_type": "title",
+      "fingerprint": "接剔除2若剩余结果为空返回“无可用权限范围内结果”3记录审计日志与traceid",
+      "full_norm": "1不可见chunk直接剔除2若剩余结果为空返回“无可用权限范围内结果”3记录审计日志与traceid"
+    },
+    "746d109445340952": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "13.2 建议实现方式",
+      "chunk_type": "title",
+      "fingerprint": "权2平台识别调用方系统身份3将调用请求映射到一个内部访问上下文指定用户代理指定团",
+      "full_norm": "1外部系统先通过服务级鉴权2平台识别调用方系统身份3将调用请求映射到一个内部访问上下文指定用户代理指定团队上下文指定可访问知识库白名单4检索与问答仍走统一权限判定链路"
+    },
+    "b8e599545f5b0063": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "6.4 第 4 层:答案级权限",
+      "chunk_type": "title",
+      "fingerprint": "在把候选片段拼接进llm上下文之前再次校验每个chunk对当前用户是否可见",
+      "full_norm": "在把候选片段拼接进llm上下文之前再次校验每个chunk对当前用户是否可见"
+    },
+    "803ab83d89647693": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "8. 权限上下文构造",
+      "chunk_type": "title",
+      "fingerprint": "上下文1当前用户id2当前团队id3当前角色集合4可访问知识库列表5可见范围规则",
+      "full_norm": "检索开始前建议先构造权限上下文1当前用户id2当前团队id3当前角色集合4可访问知识库列表5可见范围规则6资源级acl补充条件这一步的目的是让后续每一路召回都共享一致的过滤条件"
+    },
+    "2a00ff233db715eb": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "6.1 第 1 层:知识库级权限",
+      "chunk_type": "title",
+      "fingerprint": "识库以及能否在该知识库内发起检索主要依赖kbknowledgebasekbkno",
+      "full_norm": "决定用户是否能看到某个知识库以及能否在该知识库内发起检索主要依赖kbknowledgebasekbknowledgebasemembervisibilityscopekbaclruleresourcetype=kb"
+    },
+    "0554975d3b3b5988": {
+      "doc": "Q",
+      "doc_key": "rag-query-enhancement",
+      "section": "6.1 调用链路",
+      "chunk_type": "title",
+      "fingerprint": "servicesearch│├──rewritequeryquery→pytho",
+      "full_norm": "searchdomainservicesearch│├──rewritequeryquery→pythonservicegateway│││└──post/internal/search/rewrite│body{queryenablequestionnormalizeenablecorrection│enabledomaindictenablesynonymexpansionmaxsynonyms}│response{rewrittenqueryenhancedquery}│├──embeddingquery=enhancedquery用于向量检索├──effectivequery=rewrittenquery用于es/bm25关键词检索│└──失败回退python调用异常时使用原始query"
+    },
+    "4cd3aeb8e7dd8138": {
+      "doc": "Q",
+      "doc_key": "rag-query-enhancement",
+      "section": "6.2 接口定义",
+      "chunk_type": "title",
+      "fingerprint": "请求rewriterequest",
+      "full_norm": "请求rewriterequest"
+    },
+    "6383b9a042f27452": {
+      "doc": "Q",
+      "doc_key": "rag-query-enhancement",
+      "section": "6.2 接口定义",
+      "chunk_type": "title",
+      "fingerprint": "rystring必填原始用户查询enablequestionnormalizeb",
+      "full_norm": "字段类型默认值说明querystring必填原始用户查询enablequestionnormalizebooltrue启用问句归一化enablecorrectionbooltrue启用拼写纠错enabledomaindictbooltrue启用领域词典展开enablesynonymexpansionbooltrue启用同义词扩展maxsynonymsint5020最大同义词扩展组数响应rewriteresponse"
+    },
+    "393f2a8512abd9c2": {
+      "doc": "Q",
+      "doc_key": "rag-query-enhancement",
+      "section": "6.2 接口定义",
+      "chunk_type": "title",
+      "fingerprint": "tenquerystring改写后的查询用于es/bm25关键词检索enhanc",
+      "full_norm": "字段类型说明rewrittenquerystring改写后的查询用于es/bm25关键词检索enhancedquerystring增强后的查询用于向量embedding"
+    },
+    "48e92c3b6d0871a4": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "9.4.1 目标",
+      "chunk_type": "title",
+      "fingerprint": "查询如”订单服务的数据库是什么””kafka和哪些服务有依赖”2需要理解实体间关",
+      "full_norm": "适合1包含明确实体名称的查询如”订单服务的数据库是什么””kafka和哪些服务有依赖”2需要理解实体间关系的复杂问题3跨文档的聚合性/总结性问题"
+    },
+    "4a9d4ed70e27bad9": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "9.4.2 检索载体",
+      "chunk_type": "title",
+      "fingerprint": "型节点entity{nametypedescriptionkbid}chunk{",
+      "full_norm": "neo4j图数据库数据模型节点entity{nametypedescriptionkbid}chunk{chunkidtextkbiditemid}document{itemidtitlekbid}关系entitymentionedinchunkentityrelatesto{relationconfidence}entitychunkbelongstodocument"
+    },
+    "0ba7bafb1b277f59": {
+      "doc": "G",
+      "doc_key": "rag-knowledge-graph",
+      "section": "8.1 实体锚定检索",
+      "chunk_type": "title",
+      "fingerprint": "部接口post/internal/search/graph/entitysear",
+      "full_norm": "java→python内部接口post/internal/search/graph/entitysearch"
+    },
+    "114ec85c7b716dd6": {
+      "doc": "G",
+      "doc_key": "rag-knowledge-graph",
+      "section": "8.1 实体锚定检索",
+      "chunk_type": "title",
+      "fingerprint": "sliststring是知识库id列表entitynamesliststring",
+      "full_norm": "参数类型必填说明kbidsliststring是知识库id列表entitynamesliststring是实体名称列表topkint否最大返回数默认50范围1200"
+    },
+    "136f8fdd94c1cfed": {
+      "doc": "G",
+      "doc_key": "rag-knowledge-graph",
+      "section": "8.1 实体锚定检索",
+      "chunk_type": "title",
+      "fingerprint": "15results{chunkidtask13chunktextitemid12",
+      "full_norm": "响应json{total15results{chunkidtask13chunktextitemid123kbid1entitynameorderserviceentitytypeservice}}"
+    },
+    "7963ad04af5142c7": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "9.2.1 目标",
+      "chunk_type": "title",
+      "fingerprint": "适合1错误码2版本号3型号4配置项5精确术语6jirakey/工单编号",
+      "full_norm": "适合1错误码2版本号3型号4配置项5精确术语6jirakey/工单编号"
+    },
+    "46d1b2663bea97ba": {
+      "doc": "G",
+      "doc_key": "rag-knowledge-graph",
+      "section": "9.1 Python 端配置",
+      "chunk_type": "title",
+      "fingerprint": "字段默认值说明neo4jurlneo4jsettingsurlbolt//127",
+      "full_norm": "环境变量configpy字段默认值说明neo4jurlneo4jsettingsurlbolt//1270017687neo4jbolt连接地址neo4jusernameneo4jsettingsusernameneo4j用户名neo4jpasswordneo4jsettingspasswordneo123456密码neo4jdatabaseneo4jsettingsdatabaseneo4j数据库名neo4jenabledneo4jsettingsenabledfalse是否启用neo4jenablegraphragpipelinesettingsenablegraphragfalsegraphrag功能总开关"
+    },
+    "9988cd93019a9583": {
+      "doc": "G",
+      "doc_key": "rag-knowledge-graph",
+      "section": "9.1 Python 端配置",
+      "chunk_type": "title",
+      "fingerprint": "此之外还有kb级开关enablegraph不在env中配置而是在前端「知识库设置",
+      "full_norm": "上表均为部署级环境变量除此之外还有kb级开关enablegraph不在env中配置而是在前端「知识库设置→图谱分析」卡片里按库启停存于kbknowledgebaseextattrs经configsnapshot传入python三者为and关系详见§62"
+    },
+    "b79e486056ab8562": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "9.4.6 配置开关",
+      "chunk_type": "title",
+      "fingerprint": "enabled=true和enablegraphrag=true才会启用完整的写",
+      "full_norm": "注意需同时设置neo4jenabled=true和enablegraphrag=true才会启用完整的写入召回链路20261212补充kb级开关enablegraph除上述两个部署级环境变量外每个知识库还需在「知识库设置→图谱分析」中打开enablegraph默认false存于kbknowledgebaseextattrs经configsnapshot传入python三者取and关闭kb开关时上传跳过实体抽取与写入查询跳过实体锚定/多跳子图/graphcontext不发起neo4j请求已写入的图谱数据保留重新打开即恢复"
+    },
+    "338a2a56f334f277": {
+      "doc": "G",
+      "doc_key": "rag-knowledge-graph",
+      "section": "18.2 仍不作为已完成能力宣传的项目",
+      "chunk_type": "title",
+      "fingerprint": "代词省略表达或跨句上下文进行自动消歧按关系语义实现任意业务领域的上游/下游因果方",
+      "full_norm": "面向自然语言中的多个实体代词省略表达或跨句上下文进行自动消歧按关系语义实现任意业务领域的上游/下游因果方向推断将自动抽取参考线索提升为权威声明事实或确认影响跨知识库图分析跨来源实体自动合并跨来源路径拼接或混合摘要允许调用方自定义cypher图遍历模型/提示词或普通检索范围基于versionstatus的完整时效比较和面向各角色的可配置交付模板"
+    },
+    "7f654ebe0e5e1f29": {
+      "doc": "G",
+      "doc_key": "rag-knowledge-graph",
+      "section": "18.1 当前已实现",
+      "chunk_type": "title",
+      "fingerprint": "口和/kb/{kbid}/graphquery工作台支持分析目标查看角度图谱来源",
+      "full_norm": "知识库详情“图谱分析”入口和/kb/{kbid}/graphquery工作台支持分析目标查看角度图谱来源摘要/正文开关和有界限制javapost/rag/graphquery强类型请求单kb授权敏感范围拦截审计declared/inferred两条内部网关及all来源分区编排pythondeclared候选解析固定跳数路径查询声明式正文锚定证据以及inferred的kb范围精确/唯一标题候选解析有界局部图和参考材料查询多候选或低可信候选均不作为遍历锚点候选未解析词截断和来源专属警告可见declared的影响复核分层直接多跳字段上下文来源隔离的摘要状态以及inferred的保守参考说明hybrid对当前授权单kb的独立正文补充以及relatedhistory只复用declared路径锚定正文无锚点不回退的行为公共http内部协议字段字典与前端请求/响应契约同步"
+    },
+    "67f633e9ae4a8c70": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "17.3 已知限制(二期改进)",
+      "chunk_type": "title",
+      "fingerprint": "码框架已预留一期不支持跨团队权限仅team内部权限一期无权限结果缓存实时判定一期",
+      "full_norm": "一期不支持角色级acl代码框架已预留一期不支持跨团队权限仅team内部权限一期无权限结果缓存实时判定一期无权限操作审计日志"
+    },
+    "f645ab98a3719f32": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "16.1 必做项(已全部完成 ✅)",
+      "chunk_type": "title",
+      "fingerprint": "1✅用户团队角色基础模型代码simpleloginuserpermissionh",
+      "full_norm": "一期必做项已全部实现包括1✅用户团队角色基础模型代码simpleloginuserpermissionhelper2✅知识库成员模型代码kbmemberentitymemberroleenum3✅visibilityscope默认判定规则代码visibilityscopeenumpermissioncheckservicecanaccessbyvisibilityscope4✅kbaclrule对kb/item/faq的细粒度授权代码kbaclruleentitykbaclrulemapperkbaclrulerepository数据库kbaclrule表见001createkbaclruletablesql5✅检索前过滤代码searchpermissionfilterservicebuildsearchfilter6✅问答前二次校验代码chunkpermissionvalidatorfilterchunkspython快速集成参考permissionquickstartmd//permissionquickstartmd"
+    },
+    "22d4925c67abd90e": {
+      "doc": "P",
+      "doc_key": "rag-permission-model",
+      "section": "16.2 可二期增强",
+      "chunk_type": "title",
+      "fingerprint": "权限管理2项目组织树映射完整的项目权限映射3动态权限缓存redis缓存权限判定结",
+      "full_norm": "1用户组权限基于用户组的权限管理2项目组织树映射完整的项目权限映射3动态权限缓存redis缓存权限判定结果4acl展平到索引层的高级策略qdrant/opensearch层面的acl优化5更细粒度chunk级授权单个分片级别的权限控制"
+    },
+    "2efb30aa799a7977": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "18.5 召回准确性修复补记(2026-12-13)",
+      "chunk_type": "title",
+      "fingerprint": "召回准确率的问题1融合去重键searchdomainservicebuildde",
+      "full_norm": "本轮修复了三处会实质拉低召回准确率的问题1融合去重键searchdomainservicebuilddedupkey原用itemidtitle同一文档同一章节切成多个chunk时这些chunks标题相同被误判为同一条并合并直接吞掉召回结果改为优先用chunkidchunk<chunkid唯一标识分块无chunkid的图谱候选回退到itemidtitlechunkno为此opensearchgateway/qdrantgateway的检索结果回填了chunkid原本payload里有但映射时丢弃了2rerank分数回填键pythonservicegatewaybuildcandidatepayload原本不带chunkidmergererankscores按itemid匹配分数同文档多块会互相覆盖现候选往返携带chunkid分数回填改为chunkid优先itemid兜底"
+    },
+    "48e1c496024dbcc4": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "18.5 召回准确性修复补记(2026-12-13)",
+      "chunk_type": "title",
+      "fingerprint": "opensearch默认standardanalyzer把中文按单字切分订单超时",
+      "full_norm": "3中文bm25分词es/opensearch默认standardanalyzer把中文按单字切分订单超时→订/单/超/时bm25噪声极大且占hybrid权重035es9x无ik/smartcn插件改为入库侧jieba预分词pythonstoragepy写入contenttokens/titletokensjieba精确模式空格拼接javaopensearchgateway查询时用jiebajiebaanalysis102切query后查token字段原字段保留作兜底兼容未重建索引三路查询关键词/标题/标签均已覆盖说明pythonjieba与javajiebaanalysis词典版本可能略有差异核心词命中率一致即满足词级召回目标如需完全一致可统一为同一份自定义词典存量已入库文档需重新入库reembed才能写入token字段"
+    },
+    "1612c902f80f00fa": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "3. 设计目标",
+      "chunk_type": "title",
+      "fingerprint": "建立统一的检索编排链路2支持向量召回bm25召回标题/标签召回graphrag实",
+      "full_norm": "本设计用于支撑以下目标1建立统一的检索编排链路2支持向量召回bm25召回标题/标签召回graphrag实体锚定召回四路融合3支持权限过滤候选去重分数归一化与重排4当前阶段可单独输出检索结果5后续平滑扩展到答案生成与引用返回6支持http与mcp两类访问入口复用同一检索内核"
+    },
+    "66a67143a6e02318": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "11.4.6 一期落地建议",
+      "chunk_type": "title",
+      "fingerprint": "新鲜度衰减作为一期检索链路的p0必做能力它直接影响检索排序质量且实现成本低纯计算不依赖外部服务",
+      "full_norm": "新鲜度衰减作为一期检索链路的p0必做能力它直接影响检索排序质量且实现成本低纯计算不依赖外部服务"
+    },
+    "bfb028e6922ddbd0": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "17.2 可二期增强",
+      "chunk_type": "title",
+      "fingerprint": "1查询意图识别2更复杂融合公式3个性化排序4多轮问答上下文记忆5自动评测与在线调参",
+      "full_norm": "1查询意图识别2更复杂融合公式3个性化排序4多轮问答上下文记忆5自动评测与在线调参"
+    },
+    "e8fb3cf5b04dab3b": {
+      "doc": "R",
+      "doc_key": "rag-retrieval-qa-chain",
+      "section": "17.1 必做",
+      "chunk_type": "title",
+      "fingerprint": "上下文构造3向量召回4bm25召回5标题/标签召回6候选去重与简单归一化7rer",
+      "full_norm": "1检索请求统一模型2权限上下文构造3向量召回4bm25召回5标题/标签召回6候选去重与简单归一化7rerank接入8统一结果结构输出9查询日志记录10知识新鲜度衰减exp/gauss/logistic/linear/none五种模型乘积因子调整分数支持minfreshness过滤"
+    },
+    "916c40cba3c60084": {
+      "doc": "T",
+      "doc_key": "eval-risk-double11-table",
+      "section": "Sheet: Sheet1",
+      "chunk_type": "title",
+      "fingerprint": "动配置优化慢sql优化上线2020101000000005杨艳平20201025",
+      "full_norm": "任务截止时间工期负责人启动配置优化慢sql优化上线2020101000000005杨艳平20201025号之前完成5个risking系统全部发布2020101000000005黄锦召大促要出的数据开发简单页面20201012到202010132杨艳平mqip带端口问题确认mq是否有问题需要添加日志确认是那种类型的mq有问题202010130000001黄锦召本地缓存加大测试上线202010120000001黄锦召压测申请机器708c16gjimdb32分片/王霄飞riskjdos扩容202010140000001黄锦召mrisk扩容2020101400000005杨艳平系统演练消息队列暂停消费20201015000000杨艳平/黄锦召压测mq和jsf4杨艳平/黄锦召/谢田赟risk1后台线程配置开关202010160000001杨艳平/黄锦召数据库表整理2020101600000005黄锦召相关jmqjsf负责人确认2020102600000005杨艳平/黄锦召20201105号之前完成跟jimdb确认出问题怎么办2020102600000005杨艳平/黄锦召京东视界大屏接入202010270000001杨艳平/黄锦召数据库jimdbkey202010280000001杨艳平/黄锦召risk告警202010290000001杨艳平/黄锦召应急预案方案及联系人确认202010300000001杨艳平/黄锦召上下游系统梳理202010300000001杨艳平/黄锦召"
+    },
+    "26440d9d32874d1b": {
+      "doc": "T",
+      "doc_key": "eval-risk-double11-table",
+      "section": "Sheet: Sheet1",
+      "chunk_type": "title",
+      "fingerprint": "risk202011020000002杨艳平/黄锦召ump数量核心监控key放入",
+      "full_norm": "action流程秒级m端risk202011020000002杨艳平/黄锦召ump数量核心监控key放入我的面板202011040000001杨艳平/黄锦召数据库和jimdb监控加入mdc监控分组2020110400000005杨艳平/黄锦召导出菜单权限202011050000001杨艳平/黄锦召"
+    },
+    "2f8a99702173b249": {
+      "doc": "C",
+      "doc_key": "eval-code-sample",
+      "section": "1. 重试策略模块 RetryPolicy",
+      "chunk_type": "title",
+      "fingerprint": "计算下一次重试时间采用指数退避算法pythonclassretrypolicyd",
+      "full_norm": "重试策略负责在任务失败后计算下一次重试时间采用指数退避算法pythonclassretrypolicydefinitselfmaxretries=3basedelay=10maxdelay=600selfmaxretries=maxretriesselfbasedelay=basedelayselfmaxdelay=maxdelaydefshouldretryselftasktaskrecordbooliftaskretrycount=selfmaxretriesreturnfalsereturntruedefcomputebackoffselfretrycountintfloatdelay=selfbasedelay2retrycountreturnmindelayselfmaxdelaydefschedulenextretryselftasknow=nonetaskrecordcurrent=nowordatetimenowdelay=selfcomputebackofftaskretrycounttasknextretrytime=currenttimedeltaseconds=delayisoformattaskretrycount=1returntask关键约束computebackoff用2retrycount实现指数退避结果被maxdelay上限截断schedulenextretry每调用一次会把retrycount加一"
+    },
+    "f96a4cebc19ea7a3": {
+      "doc": "C",
+      "doc_key": "eval-code-sample",
+      "section": "2. 订单超时检查 OrderTimeoutChecker",
+      "chunk_type": "title",
+      "fingerprint": "订单超过30分钟自动关闭java@componentpublicclassord",
+      "full_norm": "订单超时检查器扫描未支付订单超过30分钟自动关闭java@componentpublicclassordertimeoutchecker{privatestaticfinalinttimeoutminutes=30@scheduledfixeddelay=60000publicvoidchecktimeoutorders{list<orderorders=orderrepositoryfindunpaidbeforelocaldatetimenowminusminutestimeoutminutesfororderorderorders{ordercloseclosereasontimeouteventpublisherpublishneworderclosedeventordergetid}}}timeoutminutes常量定义为30checktimeoutorders方法通过@scheduledfixeddelay=60000每分钟执行一次"
+    },
+    "f106153c11781784": {
+      "doc": "C",
+      "doc_key": "eval-code-sample",
+      "section": "3. 库存扣减 InventoryService",
+      "chunk_type": "title",
+      "fingerprint": "卖版本号不匹配时重试java@servicepublicclassinvento",
+      "full_norm": "库存扣减采用乐观锁防止超卖版本号不匹配时重试java@servicepublicclassinventoryservice{@transactionalpublicbooleandeductstocklongskuidintquantityintversion{intupdated=inventorymapperdeductwithversionskuidquantityversionifupdated==0{thrownewoptimisticlockexception库存版本冲突skuid}returntrue}}deductstock方法用deductwithversion做乐观锁更新返回0表示版本冲突抛出optimisticlockexception"
+    },
+    "e52b80c761fd7cea": {
+      "doc": "C",
+      "doc_key": "eval-code-sample",
+      "section": "4. 配置常量汇总",
+      "chunk_type": "title",
+      "fingerprint": "utminutes30ordertimeoutcheckerbasedelay1",
+      "full_norm": "常量值所属模块timeoutminutes30ordertimeoutcheckerbasedelay10retrypolicymaxdelay600retrypolicymaxretries3retrypolicy"
+    }
+  }
+}

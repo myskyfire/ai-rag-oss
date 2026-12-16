@@ -1,0 +1,41 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+[*.{java,xml}]
+indent_size = 4
+
+[*.py]
+indent_size = 4
+max_line_length = 120
+
+# 前端使用 2 空格缩进
+[*.{js,vue,json,css,scss,html}]
+indent_size = 2
+max_line_length = 120
+
+[*.md]
+# Markdown 行尾双空格表示换行，不做裁剪
+trim_trailing_whitespace = false
+
+[*.{yml,yaml}]
+indent_size = 2
+
+[*.sql]
+indent_size = 2
+
+# Windows 脚本保留 CRLF
+[*.{ps1,bat,cmd}]
+end_of_line = crlf
+
+[*.sh]
+end_of_line = lf
+
+[Makefile]
+indent_style = tab

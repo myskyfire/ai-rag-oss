@@ -1,0 +1,110 @@
+# RAG 平台 Prometheus 告警规则（与 SLO_RUNBOOK.md 配套）
+# 部署：kubectl apply -n <rag-namespace> -f prometheus-rules-rag.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: rag-alerts
+  labels:
+    release: prometheus
+spec:
+  groups:
+    # ── SLO：可用性（99.9% 月度目标 → 43m 月预算）──
+    - name: rag.slo.availability
+      rules:
+        - alert: RagJavaDown
+          expr: up{job="rag-java"} == 0
+          for: 2m
+          labels:
+            severity: critical
+            slo: availability
+          annotations:
+            summary: "RAG Java 控制平面不可达"
+            runbook: "SLO_RUNBOOK.md#ragjavadown"
+
+        - alert: RagPythonDown
+          expr: probe_success{job="blackbox-rag-python"} == 0
+          for: 3m
+          labels:
+            severity: critical
+            slo: availability
+          annotations:
+            summary: "RAG Python 处理平面 /health 探活失败"
+            runbook: "SLO_RUNBOOK.md#ragpythondown"
+
+        - alert: RagJavaErrorBudgetBurn
+          expr: |
+            sum(rate(http_server_requests_seconds_count{job="rag-java",status=~"5.."}[1h]))
+              / sum(rate(http_server_requests_seconds_count{job="rag-java"}[1h])) > 0.02
+          for: 15m
+          labels:
+            severity: warning
+            slo: availability
+          annotations:
+            summary: "5xx 错误率 > 2%（1h 窗口），错误预算快速燃烧"
+            runbook: "SLO_RUNBOOK.md#ragjavaerrorbudgetburn"
+
+    # ── SLO：延迟（检索 P95 < 2s，问答 P95 < 15s）──
+    - name: rag.slo.latency
+      rules:
+        - alert: RagSearchLatencyHigh
+          expr: |
+            histogram_quantile(0.95,
+              sum(rate(http_server_requests_seconds_bucket{job="rag-java",uri="/rag/search"}[5m])) by (le)
+            ) > 2
+          for: 10m
+          labels:
+            severity: warning
+            slo: latency
+          annotations:
+            summary: "检索 P95 延迟超过 2s SLO"
+            runbook: "SLO_RUNBOOK.md#ragsearchlatencyhigh"
+
+        - alert: RagAskLatencyHigh
+          expr: |
+            histogram_quantile(0.95,
+              sum(rate(http_server_requests_seconds_bucket{job="rag-java",uri="/rag/ask"}[5m])) by (le)
+            ) > 15
+          for: 10m
+          labels:
+            severity: warning
+            slo: latency
+          annotations:
+            summary: "问答 P95 延迟超过 15s SLO（LLM 生成占比大，先确认模型服务）"
+            runbook: "SLO_RUNBOOK.md#ragasklatencyhigh"
+
+    # ── JVM / 资源 ──
+    - name: rag.jvm
+      rules:
+        - alert: RagJvmMemoryHigh
+          expr: |
+            jvm_memory_used_bytes{job="rag-java",area="heap"}
+              / jvm_memory_max_bytes{job="rag-java",area="heap"} > 0.9
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "JVM 堆内存使用率 > 90%"
+            runbook: "SLO_RUNBOOK.md#ragjvmmemoryhigh"
+
+        - alert: RagJvmThreadsBlocked
+          expr: jvm_threads_states_threads{job="rag-java",state="blocked"} > 10
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "JVM blocked 线程 > 10（可能锁竞争/连接池耗尽）"
+
+    # ── 依赖：DB / Redis / Qdrant / OpenSearch（经 Java 健康探针）──
+    - name: rag.dependencies
+      rules:
+        - alert: RagDependencyUnhealthy
+          expr: |
+            max by (component) (aggregation_error_unhealthy_component) == 1
+            or
+            probe_success{job="blackbox-rag-python"} == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "RAG 依赖组件健康检查失败"
+            runbook: "SLO_RUNBOOK.md#ragdependencyunhealthy"

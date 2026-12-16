@@ -1,0 +1,328 @@
+from fastapi.testclient import TestClient
+
+import pytest
+
+from app.core.config import load_settings
+from app.infra.java_gateway import JavaGateway
+from app.main import app
+
+client = TestClient(app)
+
+# 业务路由统一注册在 /{service_code} 前缀下（与平台网关转发路径一致）
+SERVICE_PREFIX = f"/{load_settings().service_code}"
+
+
+@pytest.fixture(autouse=True)
+def stub_java_callback(monkeypatch):
+    async def report_task_result(*_args, **_kwargs):
+        return {"callbackDelivered": True}
+
+    monkeypatch.setattr(JavaGateway, "report_task_result", report_task_result)
+
+
+def test_health() -> None:
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.text == "OK"
+
+
+def test_startupz_returns_ok() -> None:
+    response = client.get("/startupz")
+    assert response.status_code == 200
+    assert response.text == "OK"
+
+
+def test_readyz_reports_disabled_components_without_leaking_configuration(monkeypatch) -> None:
+    class Component:
+        enabled = False
+
+    class Settings:
+        mysql = Component()
+        redis = Component()
+
+    monkeypatch.setattr("app.api.health.load_settings", lambda: Settings())
+    response = client.get("/readyz")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "ready",
+        "components": {"mysql": "disabled", "redis": "disabled"},
+    }
+    assert "localhost" not in response.text
+    assert "redis://" not in response.text
+
+
+def test_readyz_marks_enabled_mysql_failure_unready(monkeypatch) -> None:
+    class MySQL:
+        enabled = True
+        host = "db.internal"
+        port = 3306
+        username = "user"
+        password = "secret"
+        database = "rag"
+        connect_timeout_seconds = 1
+
+    class Redis:
+        enabled = False
+
+    class Settings:
+        mysql = MySQL()
+        redis = Redis()
+
+    async def fail_connect(**_kwargs):
+        raise OSError("unavailable")
+
+    monkeypatch.setattr("app.api.health.load_settings", lambda: Settings())
+    monkeypatch.setattr("aiomysql.connect", fail_connect)
+    response = client.get("/readyz")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "unready",
+        "components": {"mysql": "unready", "redis": "disabled"},
+    }
+    assert "db.internal" not in response.text
+
+
+def test_internal_rewrite() -> None:
+    response = client.post(f"{SERVICE_PREFIX}/internal/search/rewrite", json={"query": "  hello  "})
+    assert response.status_code == 200
+    assert response.json()["rewritten_query"] == "hello"
+
+
+def test_graph_delete_by_item_returns_controlled_503_on_cleanup_error(monkeypatch) -> None:
+    from app.api.internal import routes
+
+    async def fail_cleanup(**_kwargs):
+        raise RuntimeError("neo4j unavailable")
+
+    monkeypatch.setattr(routes, "_delete_graph_nodes", fail_cleanup)
+
+    response = client.post(
+        f"{SERVICE_PREFIX}/internal/graph/delete-by-item",
+        json={"item_id": "item-1", "trace_id": "trace-1"},
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "graph cleanup temporarily unavailable"}
+
+
+def test_graph_delete_by_chunk_ids_returns_controlled_503_on_cleanup_error(monkeypatch) -> None:
+    from app.api.internal import routes
+
+    async def fail_cleanup(**_kwargs):
+        raise RuntimeError("qdrant unavailable")
+
+    monkeypatch.setattr(routes, "_delete_graph_nodes", fail_cleanup)
+
+    response = client.post(
+        f"{SERVICE_PREFIX}/internal/graph/delete-by-chunk-ids",
+        json={"chunk_ids": ["chunk-1"], "trace_id": "trace-1"},
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "graph cleanup temporarily unavailable"}
+
+
+def test_graph_delete_by_item_keeps_success_response(monkeypatch) -> None:
+    from app.api.internal import routes
+
+    async def successful_cleanup(**_kwargs):
+        return 3, 2
+
+    monkeypatch.setattr(routes, "_delete_graph_nodes", successful_cleanup)
+
+    response = client.post(
+        f"{SERVICE_PREFIX}/internal/graph/delete-by-item",
+        json={"item_id": "item-1", "trace_id": "trace-1"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "item_id": "item-1",
+        "deleted_chunks": 3,
+        "orphan_entities_deleted": 2,
+    }
+
+
+def test_internal_rerank_falls_back_when_model_unavailable() -> None:
+    response = client.post(
+        f"{SERVICE_PREFIX}/internal/search/rerank",
+        json={
+            "query": "hello",
+            "effective_config_version": "placeholder-rerank-model",
+            "candidates": [
+                {"id": "a", "score": 0.2},
+                {"id": "b", "score": 0.9},
+            ],
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["total"] == 2
+    assert payload["candidates"][0]["id"] == "b"
+    assert payload["candidates"][0]["rerank_degraded"] is True
+
+
+def test_health_route_keeps_root_path_independent() -> None:
+    response = client.get("/health")
+    assert response.status_code == 200
+
+
+def test_internal_task_trigger_poll_mode() -> None:
+    from app.worker.consumer.task_consumer import TaskConsumer
+
+    consumer = TaskConsumer()
+    import anyio
+
+    anyio.run(
+        consumer._mysql_client.push_pending_task,
+        {
+            "task_code": "task-poll-1",
+            "task_type": "parse",
+            "task_status": "pending",
+            "payload": {"rawText": "polled once", "parseMode": "text"},
+        },
+    )
+
+    response = client.post(
+        f"{SERVICE_PREFIX}/internal/tasks/trigger",
+        json={
+            "limit": 1,
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["mode"] == "poll"
+    assert payload["triggered_count"] == 1
+    assert payload["results"][0]["taskCode"] == "task-poll-1"
+
+
+def test_internal_task_trigger_poll_mode_empty_queue_returns_nothing() -> None:
+    response = client.post(
+        f"{SERVICE_PREFIX}/internal/tasks/trigger",
+        json={
+            "limit": 1,
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["mode"] == "poll"
+    assert payload["triggered_count"] == 0
+    assert payload["results"] == []
+
+
+def test_internal_task_trigger_single_mode() -> None:
+    from app.worker.consumer.task_consumer import TaskConsumer
+
+    consumer = TaskConsumer()
+    import anyio
+
+    anyio.run(
+        consumer._mysql_client.push_pending_task,
+        {
+            "task_code": "task-trigger-1",
+            "task_type": "parse",
+            "task_status": "pending",
+            "payload": {"rawText": "triggered once", "parseMode": "text"},
+        },
+    )
+
+    response = client.post(
+        f"{SERVICE_PREFIX}/internal/tasks/trigger",
+        json={
+            "task_code": "task-trigger-1",
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["mode"] == "single"
+    assert payload["triggered_count"] == 1
+    assert payload["results"][0]["taskCode"] == "task-trigger-1"
+
+
+def test_internal_task_trigger_direct_mode() -> None:
+    response = client.post(
+        f"{SERVICE_PREFIX}/internal/tasks/trigger",
+        json={
+            "direct_task": {
+                "task_code": "task-direct-1",
+                "task_type": "parse",
+                "task_status": "pending",
+                "item_id": "5001",
+                "file_id": "8001",
+                "payload": {
+                    "rawText": "direct trigger payload",
+                    "parseMode": "text",
+                },
+            }
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["mode"] == "direct"
+    assert payload["triggered_count"] == 1
+    assert payload["results"][0]["taskCode"] == "task-direct-1"
+
+
+def _make_fake_llm(answer: str):
+    """构造一个返回固定答案的 LLMClient 替身，供路由/多跳解析单测使用。"""
+
+    class FakeLLMClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def generate(self, prompt: str) -> dict:
+            return {"answer": answer}
+
+        async def close(self) -> None:
+            pass
+
+    return FakeLLMClient
+
+
+@pytest.mark.parametrize(
+    "answer,expected",
+    [
+        ("direct", "direct"),
+        ("rag — not direct", "rag"),  # 反例：含 direct 子串但首词是 rag
+        ("**rag**", "rag"),
+        ("DIRECT.", "direct"),
+        ("not direct", "rag"),  # 未知答案安全回退 rag
+    ],
+)
+def test_internal_route_strict_parse(monkeypatch, answer: str, expected: str) -> None:
+    monkeypatch.setenv("LLM_MODEL", "test-llm")
+    monkeypatch.setenv("LLM_API_URL", "http://test-llm")
+    monkeypatch.setattr("app.infra.model_clients.LLMClient", _make_fake_llm(answer))
+
+    response = client.post(f"{SERVICE_PREFIX}/internal/search/route", json={"query": "hi"})
+
+    assert response.status_code == 200
+    assert response.json()["route"] == expected
+
+
+@pytest.mark.parametrize(
+    "answer,expected",
+    [
+        ("yes", True),
+        ("no, not yes", False),  # 反例：含 yes 子串但首词是 no
+        ("**yes**", True),
+        ("NO", False),
+        ("maybe", False),  # 未知答案安全回退 False
+    ],
+)
+def test_internal_multihop_strict_parse(monkeypatch, answer: str, expected: bool) -> None:
+    monkeypatch.setenv("LLM_MODEL", "test-llm")
+    monkeypatch.setenv("LLM_API_URL", "http://test-llm")
+    monkeypatch.setattr("app.infra.model_clients.LLMClient", _make_fake_llm(answer))
+
+    response = client.post(f"{SERVICE_PREFIX}/internal/search/multihop", json={"query": "hi"})
+
+    assert response.status_code == 200
+    assert response.json()["is_multihop"] is expected

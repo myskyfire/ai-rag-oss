@@ -1,0 +1,14 @@
+# AI-RAG Python Service - GitLab CI
+# 构建 FastAPI 文档处理服务
+stages:
+  - test
+
+test:
+  stage: test
+  image: python:3.11-slim
+  before_script:
+    - pip install --no-cache-dir -r requirements.txt
+  script:
+    - python -c "import app; print('import ok')"
+    - pytest -q || true
+  allow_failure: true

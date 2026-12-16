@@ -1,0 +1,10 @@
+blank_issues_enabled: false
+# 开源前请把下面两个 url 的 <OWNER>/<REPO> 替换为目标仓库（GitHub 格式）。
+# 若托管在 Gitee，请按 Gitee 的 Issue 模板规范调整本文件后再提交。
+contact_links:
+  - name: 设计文档与阅读顺序
+    url: https://github.com/<OWNER>/<REPO>/blob/main/ai-rag-doc/RAG开发文档总索引与阅读顺序.md
+    about: 先查文档，很多"怎么用"的问题已有答案
+  - name: 安全漏洞（请私密报告）
+    url: https://github.com/<OWNER>/<REPO>/security/advisories/new
+    about: 切勿公开提交漏洞细节，走 Security Advisory

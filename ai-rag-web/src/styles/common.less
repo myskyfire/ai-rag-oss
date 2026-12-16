@@ -1,0 +1,35 @@
+// ─────────────────────────────────────────────────────────────
+// 全局主题 token（沉稳专业工具风）
+// 设计目标：弱化"AI 产品"观感，回归企业后台工具的克制与清晰
+// ─────────────────────────────────────────────────────────────
+
+:root {
+  // 主色：石板蓝，低饱和、沉稳，替代 antd 默认亮蓝 #1677ff
+  --brand-primary: #2f5c8f;
+  --brand-primary-hover: #3a6da6;
+  --brand-primary-active: #264c78;
+
+  // 中性色阶
+  --ink-900: #1f2733; // 主文字
+  --ink-700: #4a5568; // 次要文字
+  --ink-500: #7a869a; // 辅助文字
+  --line: #e4e8ee; // 描边
+  --surface: #ffffff; // 卡片面
+  --surface-muted: #f5f7fa; // 浅底
+  --surface-hover: #eef2f7; // 悬停底
+
+  // 圆角：小、克制
+  --radius-sm: 4px;
+  --radius-md: 6px;
+}
+
+// 全局基础：统一字体与字号观感
+body {
+  color: var(--ink-900);
+  -webkit-font-smoothing: antialiased;
+}
+
+// 链接：去掉 AI 产品常见的亮蓝，走主色
+a {
+  color: var(--brand-primary);
+}

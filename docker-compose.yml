@@ -1,0 +1,571 @@
+# AI-RAG 企业知识库平台 - Docker Compose（开源一键部署）
+#
+# 快速开始：
+#   cp .env.example .env
+#   docker compose up -d                       # 核心链路：MySQL + Redis + MinIO + Qdrant + OpenSearch + 三服务
+#   docker compose --profile full up -d        # 全量：再加 Neo4j + Langfuse + SearXNG（进阶能力）
+#   docker compose --profile graph up -d       # 只加 Neo4j（GraphRAG）
+#   docker compose --profile observability up -d  # 只加 Langfuse（LLM 链路可观测）
+#   docker compose --profile websearch up -d   # 只加 SearXNG（联网搜索）
+#
+# 分层说明（profiles）：
+#   - 无 profile（默认）：跑通知识库核心（导入/检索/问答）。Qdrant 做向量、OpenSearch 做 BM25/标题/标签。
+#   - graph          : neo4j（知识图谱，默认关闭，需在 KB 配置开启 GraphRAG）
+#   - observability  : langfuse 全家桶（web/worker/postgres/clickhouse/redis）
+#   - websearch      : searxng（联网搜索，地址在「系统管理→联网搜索」页面配置）
+#   - full           : 上述全部
+#
+# 注意：Langfuse / SearXNG / Neo4j 均为可选进阶组件，不参与核心检索链路；不开也能正常使用知识库。
+#
+# ══════════════════════════════════════════════════════════════════════════════
+# 配置唯一入口：项目根目录 .env（cp .env.example .env 后修改）
+#   java-service / python-service 通过 env_file 全量注入 .env，因此：
+#   1. 新增任何 RAG_* 开关或 Python 环境变量，只改 .env 即可生效，无需改本文件；
+#   2. environment 段显式列出的均为「容器内固定值」（服务名/内部端口），优先级高于
+#      env_file，用于覆盖 .env 中面向宿主机的地址（如 MYSQL_HOST=127.0.0.1）。
+#   3. 需要改容器内网地址时，改这里的 environment，不要改 .env。
+#   运行期动态配置（KB 开关 / 模型 / 权限 / FAQ 词表等）在 Web 界面配置，不进 .env。
+# ══════════════════════════════════════════════════════════════════════════════
+#
+# 对象存储后端切换（默认 MinIO，可替换为 RustFS / SeaweedFS）：
+#   docker compose up -d                                              # MinIO（默认）
+#   docker compose -f docker-compose.yml -f docker-compose.s3-rustfs.yml up -d      # RustFS
+#   docker compose -f docker-compose.yml -f docker-compose.s3-seaweedfs.yml up -d   # SeaweedFS
+# 应用层始终通过 S3 协议访问 s3 endpoint（服务名保持 minio 以兼容既有配置），
+# 换后端只改服务端镜像，不改应用代码。连接参数统一走 S3_* 环境变量（兼容旧 MINIO_*）。
+services:
+  # ═══════════════════════════ 核心中间件（默认启动） ═══════════════════════════
+
+  mysql:
+    image: mysql:8.0
+    container_name: airag-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-changeme}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-rag_knowledge_base}
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-authentication-plugin=mysql_native_password
+    ports:
+      - "${MYSQL_PORT:-3306}:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+      # 首次启动自动执行全部 V1.x 建表/迁移脚本（按文件名顺序）
+      - ./ai-rag-service-java/ai-rag-web/src/main/resources/sql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -uroot -p${MYSQL_ROOT_PASSWORD:-changeme}"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 20s
+    networks:
+      - airag
+
+  redis:
+    image: redis:7-alpine
+    container_name: airag-redis
+    restart: unless-stopped
+    command: >
+      redis-server
+      ${REDIS_PASSWORD:+--requirepass ${REDIS_PASSWORD}}
+      --appendonly yes
+      --maxmemory-policy allkeys-lru
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ${REDIS_PASSWORD:+-a $REDIS_PASSWORD} ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - airag
+
+  # S3 兼容对象存储。默认 MinIO；通过 override 文件可换成 RustFS / SeaweedFS。
+  # 服务名保留 minio 作为稳定的内部 endpoint（http://minio:9000），换后端对应用透明。
+  minio:
+    image: minio/minio:latest
+    container_name: airag-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-minioadmin}
+    ports:
+      - "${S3_PORT:-9000}:9000"
+      - "${S3_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      # 逻辑卷名：所选 S3 后端共用此卷（切换后端时请勿混用旧数据）
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - airag
+
+  # 建 bucket：MinIO/RustFS 走 mc；SeaweedFS override 会替换成 weed shell。
+  minio-init:
+    image: minio/mc:latest
+    container_name: airag-minio-init
+    restart: "no"
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://minio:9000 ${S3_ACCESS_KEY:-minioadmin} ${S3_SECRET_KEY:-minioadmin};
+      mc mb --ignore-existing local/${S3_BUCKET:-ai-rag};
+      mc mb --ignore-existing local/${LANGFUSE_S3_EVENT_UPLOAD_BUCKET:-langfuse-events};
+      exit 0;
+      "
+    networks:
+      - airag
+
+  # 向量库（BM25 走下面的 opensearch，两者双写；详见 docs 二合一评估）
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: airag-qdrant
+    restart: unless-stopped
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant-data:/qdrant/storage
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:6333/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks:
+      - airag
+
+  # 全文/关键词检索（BM25 + 标题召回 + 标签召回）
+  # Java 侧用 opensearch-rest-high-level-client，Python 侧用 elasticsearch 8.x client 连 OpenSearch 兼容端点。
+  opensearch:
+    image: opensearchproject/opensearch:2.11.0
+    container_name: airag-opensearch
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+      bootstrap.memory_lock: "true"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    ports:
+      - "${OPENSEARCH_PORT:-9200}:9200"
+    volumes:
+      - opensearch-data:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
+    networks:
+      - airag
+
+  # ═══════════════════════════ 应用服务（默认启动） ═══════════════════════════
+
+  python-service:
+    build:
+      context: ./ai-rag-service-python
+      dockerfile: Dockerfile
+    container_name: airag-python
+    restart: unless-stopped
+    # 全量注入 .env：新增任何 Python 环境变量只需改 .env，不用改本文件。
+    # environment 段显式声明的值优先级更高，用于把宿主机地址改写为容器服务名。
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ENV: dev
+      SERVICE_CODE: ai-rag-service-python
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-rag_knowledge_base}
+      MYSQL_USERNAME: ${MYSQL_USERNAME:-root}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-changeme}
+      # Python config.py 实际读的变量名（与 Java 侧不同）：统一从 .env 映射，
+      # 避免用户改了 MYSQL_DATABASE 后 Java 连新库、Python 仍连默认库。
+      MYSQL_DB: ${MYSQL_DATABASE:-rag_knowledge_base}
+      MYSQL_USER: ${MYSQL_USERNAME:-root}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      # Python config.py 读 REDIS_URL（非 HOST/PORT 拆分）；有密码时自动带上凭据
+      REDIS_URL: redis://${REDIS_PASSWORD:+:${REDIS_PASSWORD}@}redis:6379/0
+      # Python 侧实际读 OBJECT_STORAGE_*；原 compose 只传 MINIO_* 导致容器里连不上，已修
+      OBJECT_STORAGE_TYPE: ${S3_PROVIDER:-minio}
+      OBJECT_STORAGE_ENDPOINT: ${S3_ENDPOINT_INTERNAL:-http://minio:9000}
+      OBJECT_STORAGE_BUCKET: ${S3_BUCKET:-ai-rag}
+      OBJECT_STORAGE_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
+      OBJECT_STORAGE_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin}
+      MINIO_ENDPOINT: ${S3_ENDPOINT_INTERNAL:-http://minio:9000}
+      MINIO_BUCKET: ${S3_BUCKET:-ai-rag}
+      MINIO_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin}
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+      # Python 侧读 SEARCH_HOST/SEARCH_PORT（不是 OPENSEARCH_HOST），此前 compose 漏传导致 BM25 连不上
+      SEARCH_ENGINE_TYPE: opensearch
+      SEARCH_HOST: opensearch
+      SEARCH_PORT: 9200
+      SEARCH_USERNAME: ${OPENSEARCH_USERNAME:-}
+      SEARCH_PASSWORD: ${OPENSEARCH_PASSWORD:-}
+      EMBEDDING_API_URL: ${EMBEDDING_API_URL}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-v4}
+      LLM_API_URL: ${LLM_API_URL}
+      LLM_API_KEY: ${LLM_API_KEY}
+      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+      JAVA_INTERNAL_BASE_URL: http://java-service:8080/ai-rag-service-java
+      # Neo4j（可选；未启用 profile 时保持 enabled=false 即可）
+      NEO4J_ENABLED: ${NEO4J_ENABLED:-false}
+      NEO4J_URL: bolt://neo4j:7687
+      NEO4J_USERNAME: ${NEO4J_USERNAME:-neo4j}
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-changeme}
+      # Langfuse 可观测（可选；仅在 observability/full profile 下有接收端）
+      RAG_OBSERVABILITY_ENABLED: ${RAG_OBSERVABILITY_ENABLED:-false}
+      RAG_OBSERVABILITY_OTLP_ENDPOINT: ${RAG_OBSERVABILITY_OTLP_ENDPOINT:-http://langfuse-web:3000/api/public/otel/v1/traces}
+      RAG_OBSERVABILITY_AUTH_HEADER: ${RAG_OBSERVABILITY_AUTH_HEADER:-}
+      RAG_OBSERVABILITY_PROJECT_ID: ${RAG_OBSERVABILITY_PROJECT_ID:-}
+      RAG_OBSERVABILITY_SERVICE_NAME: ai-rag-python
+      RAG_OBSERVABILITY_CAPTURE_CONTENT: ${RAG_OBSERVABILITY_CAPTURE_CONTENT:-false}
+    ports:
+      - "${PYTHON_SERVICE_PORT:-8000}:8000"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    networks:
+      - airag
+
+  java-service:
+    build:
+      context: ./ai-rag-service-java
+      dockerfile: Dockerfile
+    container_name: airag-java
+    restart: unless-stopped
+    # 全量注入 .env：Spring Boot 环境变量优先级高于 application.properties，
+    # 因此 .env 中任何 RAG_* 变量都能覆盖配置默认值，无需逐个写进 environment。
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      SPRING_PROFILES_ACTIVE: dev
+      TZ: Asia/Shanghai
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-rag_knowledge_base}
+      MYSQL_USERNAME: ${MYSQL_USERNAME:-root}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-changeme}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-changeme}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      # Java 侧 rag.storage.* 读 S3_*（兼容旧 MINIO_*）
+      S3_PROVIDER: ${S3_PROVIDER:-minio}
+      S3_ENDPOINT: ${S3_ENDPOINT_INTERNAL:-http://minio:9000}
+      S3_BUCKET: ${S3_BUCKET:-ai-rag}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin}
+      MINIO_ENDPOINT: ${S3_ENDPOINT_INTERNAL:-http://minio:9000}
+      MINIO_BUCKET: ${S3_BUCKET:-ai-rag}
+      MINIO_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin}
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+      OPENSEARCH_HOST: opensearch
+      OPENSEARCH_PORT: 9200
+      OPENSEARCH_USERNAME: ${OPENSEARCH_USERNAME:-}
+      OPENSEARCH_PASSWORD: ${OPENSEARCH_PASSWORD:-}
+      # 显式带 service_code 前缀，避免 dev/pro profile 默认值不一致
+      PYTHON_SERVICE_URL: http://python-service:8000/ai-rag-service-python
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_USERNAME: ${NEO4J_USERNAME:-neo4j}
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-changeme}
+      EMBEDDING_API_URL: ${EMBEDDING_API_URL}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-v4}
+      LLM_API_URL: ${LLM_API_URL}
+      LLM_API_KEY: ${LLM_API_KEY}
+      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+      RAG_ADMIN_USERNAME: ${RAG_ADMIN_USERNAME:-admin}
+      RAG_ADMIN_PASSWORD: ${RAG_ADMIN_PASSWORD:-admin123456}
+      RAG_CHATBOT_WEBSEARCH_TIMEOUT_MS: ${RAG_CHATBOT_WEB_SEARCH_TIMEOUT_MS:-${RAG_CHATBOT_WEBSEARCH_TIMEOUT_MS:-15000}}
+      # Langfuse 可观测（可选）
+      RAG_OBSERVABILITY_ENABLED: ${RAG_OBSERVABILITY_ENABLED:-false}
+      RAG_OBSERVABILITY_OTLP_ENDPOINT: ${RAG_OBSERVABILITY_OTLP_ENDPOINT:-http://langfuse-web:3000/api/public/otel/v1/traces}
+      RAG_OBSERVABILITY_AUTH_HEADER: ${RAG_OBSERVABILITY_AUTH_HEADER:-}
+      RAG_OBSERVABILITY_PROJECT_ID: ${RAG_OBSERVABILITY_PROJECT_ID:-}
+      RAG_OBSERVABILITY_SERVICE_NAME: ai-rag-java
+      RAG_OBSERVABILITY_CAPTURE_CONTENT: ${RAG_OBSERVABILITY_CAPTURE_CONTENT:-false}
+      RAG_OBSERVABILITY_SCORES_ENABLED: ${RAG_OBSERVABILITY_SCORES_ENABLED:-false}
+      RAG_OBSERVABILITY_SCORES_URL: ${RAG_OBSERVABILITY_SCORES_URL:-http://langfuse-web:3000/api/public/scores}
+      RAG_OBSERVABILITY_BASIC_AUTH: ${RAG_OBSERVABILITY_BASIC_AUTH:-}
+    ports:
+      - "${JAVA_SERVICE_PORT:-8080}:8080"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      python-service:
+        condition: service_started
+    networks:
+      - airag
+
+  web:
+    build:
+      context: ./ai-rag-web
+      dockerfile: Dockerfile
+    container_name: airag-web
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-8081}:80"
+    depends_on:
+      - java-service
+    networks:
+      - airag
+
+  # ═══════════════════════════ 可选：Neo4j 知识图谱（profile: graph / full） ═══════════════════════════
+
+  neo4j:
+    image: neo4j:5-community
+    container_name: airag-neo4j
+    restart: unless-stopped
+    environment:
+      NEO4J_AUTH: ${NEO4J_USERNAME:-neo4j}/${NEO4J_PASSWORD:-changeme}
+      NEO4J_server_memory_heap_initial__size: 512m
+      NEO4J_server_memory_heap_max__size: 1G
+      TZ: Asia/Shanghai
+    ports:
+      - "7474:7474"
+      - "7687:7687"
+    volumes:
+      - neo4j-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "cypher-shell -u ${NEO4J_USERNAME:-neo4j} -p ${NEO4J_PASSWORD:-changeme} 'RETURN 1' >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 15
+      start_period: 30s
+    profiles:
+      - graph
+      - full
+    networks:
+      - airag
+
+  # ═══════════════════════════ 可选：Langfuse 可观测（profile: observability / full） ═══════════════════════════
+  # Langfuse v3：web + worker + postgres + clickhouse + redis 五个组件。
+  # 自托管文档：https://langfuse.com/self-hosting  |  headless 初始化：https://langfuse.com/self-hosting/headless-initialization
+  # 首次启动前请在 .env 里设置 LANGFUSE_SALT / LANGFUSE_ENCRYPTION_KEY / LANGFUSE_NEXTAUTH_SECRET
+  # （可用 `openssl rand -hex 32` 生成），并按需设置 LANGFUSE_INIT_* 自动建 org/project/API key。
+
+  langfuse-postgres:
+    image: postgres:16-alpine
+    container_name: airag-lf-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${LANGFUSE_POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${LANGFUSE_POSTGRES_PASSWORD:-langfusepg}
+      POSTGRES_DB: ${LANGFUSE_POSTGRES_DB:-langfuse}
+      TZ: UTC
+    volumes:
+      - lf-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${LANGFUSE_POSTGRES_USER:-postgres} -d ${LANGFUSE_POSTGRES_DB:-langfuse}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    profiles:
+      - observability
+      - full
+    networks:
+      - airag
+
+  langfuse-clickhouse:
+    image: clickhouse/clickhouse-server:24.3
+    container_name: airag-lf-clickhouse
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: ${LANGFUSE_CLICKHOUSE_USER:-default}
+      CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:-langfusech}
+      TZ: UTC
+    volumes:
+      - lf-clickhouse-data:/var/lib/clickhouse
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --user ${LANGFUSE_CLICKHOUSE_USER:-default} --password ${LANGFUSE_CLICKHOUSE_PASSWORD:-langfusech} -q 'SELECT 1' >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    profiles:
+      - observability
+      - full
+    networks:
+      - airag
+
+  langfuse-redis:
+    image: redis:7-alpine
+    container_name: airag-lf-redis
+    restart: unless-stopped
+    # Langfuse 队列要求 noeviction，避免任务被淘汰（与主 redis 的 lru 策略不同，故独立实例）
+    command: redis-server --appendonly yes --maxmemory-policy noeviction
+    volumes:
+      - lf-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    profiles:
+      - observability
+      - full
+    networks:
+      - airag
+
+  langfuse-web:
+    image: langfuse/langfuse:3
+    container_name: airag-lf-web
+    restart: unless-stopped
+    depends_on:
+      langfuse-postgres:
+        condition: service_healthy
+      langfuse-clickhouse:
+        condition: service_healthy
+      langfuse-redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    environment: &langfuse-common-env
+      DATABASE_URL: postgresql://${LANGFUSE_POSTGRES_USER:-postgres}:${LANGFUSE_POSTGRES_PASSWORD:-langfusepg}@langfuse-postgres:5432/${LANGFUSE_POSTGRES_DB:-langfuse}
+      CLICKHOUSE_URL: http://langfuse-clickhouse:8123
+      CLICKHOUSE_USER: ${LANGFUSE_CLICKHOUSE_USER:-default}
+      CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:-langfusech}
+      REDIS_HOST: langfuse-redis
+      REDIS_PORT: 6379
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-changeme_langfuse_nextauth_secret}
+      SALT: ${LANGFUSE_SALT:-changeme_langfuse_salt}
+      ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY:-changeme_langfuse_encryption_key_32bytes}
+      NEXTAUTH_URL: http://localhost:${LANGFUSE_PORT:-3000}
+      AUTH_DISABLE_SIGNUP: ${LANGFUSE_AUTH_DISABLE_SIGNUP:-false}
+      TELEMETRY_ENABLED: ${LANGFUSE_TELEMETRY_ENABLED:-false}
+      TZ: UTC
+      # headless 初始化（可选）：自动创建 org/project/API key，供 OTLP 鉴权使用。值不要加双引号。
+      LANGFUSE_INIT_ORG_ID: ${LANGFUSE_INIT_ORG_ID:-airag-org}
+      LANGFUSE_INIT_ORG_NAME: ${LANGFUSE_INIT_ORG_NAME:-AI-RAG}
+      LANGFUSE_INIT_PROJECT_ID: ${LANGFUSE_INIT_PROJECT_ID:-airag-project}
+      LANGFUSE_INIT_PROJECT_NAME: ${LANGFUSE_INIT_PROJECT_NAME:-AI-RAG}
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_INIT_PROJECT_PUBLIC_KEY:-pk-lf-airag}
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_INIT_PROJECT_SECRET_KEY:-sk-lf-airag}
+      LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_INIT_USER_EMAIL:-admin@airag.local}
+      LANGFUSE_INIT_USER_NAME: ${LANGFUSE_INIT_USER_NAME:-admin}
+      LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_INIT_USER_PASSWORD:-admin123456}
+      # S3/Blob Storage：Langfuse v3 强制要求，复用平台所选的 S3 后端
+      LANGFUSE_S3_EVENT_UPLOAD_BUCKET: ${LANGFUSE_S3_EVENT_UPLOAD_BUCKET:-langfuse-events}
+      LANGFUSE_S3_EVENT_UPLOAD_REGION: ${LANGFUSE_S3_EVENT_UPLOAD_REGION:-auto}
+      LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: ${S3_ENDPOINT_INTERNAL:-http://minio:9000}
+      LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-minioadmin}
+      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-minioadmin}
+      # MinIO/RustFS/SeaweedFS 均为 path-style；切到 AWS S3 时改为 "false"
+      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-true}
+    ports:
+      - "${LANGFUSE_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:3000/api/public/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+    profiles:
+      - observability
+      - full
+    networks:
+      - airag
+
+  langfuse-worker:
+    image: langfuse/langfuse-worker:3
+    container_name: airag-lf-worker
+    restart: unless-stopped
+    depends_on:
+      langfuse-postgres:
+        condition: service_healthy
+      langfuse-clickhouse:
+        condition: service_healthy
+      langfuse-redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    environment:
+      <<: *langfuse-common-env
+    profiles:
+      - observability
+      - full
+    networks:
+      - airag
+
+  # ═══════════════════════════ 可选：SearXNG 联网搜索（profile: websearch / full） ═══════════════════════════
+
+  searxng:
+    image: searxng/searxng:latest
+    container_name: airag-searxng
+    restart: unless-stopped
+    environment:
+      SEARXNG_BASE_URL: http://localhost:${SEARXNG_PORT:-8082}/
+      TZ: Asia/Shanghai
+    ports:
+      - "${SEARXNG_PORT:-8082}:8080"
+    volumes:
+      - ./deploy/searxng/settings.yml:/etc/searxng/settings.yml:ro
+      - searxng-data:/var/cache/searxng
+    profiles:
+      - websearch
+      - full
+    networks:
+      - airag
+
+volumes:
+  mysql-data:
+  redis-data:
+  minio-data:
+  qdrant-data:
+  opensearch-data:
+  neo4j-data:
+  lf-postgres-data:
+  lf-clickhouse-data:
+  lf-redis-data:
+  searxng-data:
+
+networks:
+  airag:
+    driver: bridge

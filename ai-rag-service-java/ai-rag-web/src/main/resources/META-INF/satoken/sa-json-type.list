@@ -1,0 +1,8 @@
+# sa-token JSON 多态反序列化类型白名单（Spring Boot 4 / Jackson 3 必需）
+# 以下对象被写入 Sa-Token Session，Jackson 3 默认 BasicPolymorphicTypeValidator
+# 拒绝反序列化自定义类型，导致登录/鉴权接口 500。通过 sa-token 官方 SPI 注册到白名单。
+# 格式：每行一个全限定类名，# 开头为注释。
+# 1) 本地登录用户（AuthController 写入 "user"）
+com.airag.framework.auth.model.SimpleLoginUser
+# 2) 统一身份模型（UnifiedIdentityProvider 写入 "UNIFIED_IDENTITY"）
+com.airag.domain.identity.model.UnifiedIdentity

@@ -1,0 +1,29 @@
+# RustFS 后端 override（S3 兼容，MinIO 归档后的活跃替代）
+#
+# 用法（与主文件一起使用）：
+#   docker compose -f docker-compose.yml -f docker-compose.s3-rustfs.yml up -d
+#
+# 设计要点：
+#   - 服务名仍为 minio，内部 endpoint 保持 http://minio:9000，应用无需改代码/配置
+#   - RustFS 官方确认可用 mc 客户端，故 minio-init 建 bucket 逻辑沿用主文件
+#   - 数据卷沿用 minio-data，但磁盘格式与 MinIO 不兼容：切换后端不要复用旧数据卷
+services:
+  minio:
+    image: rustfs/rustfs:latest
+    container_name: airag-rustfs
+    # RustFS 用 env 配置，command 只需给出数据目录
+    command: ["/data"]
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin}
+    healthcheck:
+      # RustFS 官方 health 端点，镜像内置 curl
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:9000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s

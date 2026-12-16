@@ -1,0 +1,29 @@
+# Docker 构建上下文排除规则
+# context: ./ai-rag-web （见 docker-compose.yml）
+# 目的：防止 node_modules（数百 MB）与本机调试产物进镜像层。
+# 注意：.env.development 是构建硬依赖 —— getEnv.js 硬编码读取它注入前端配置，
+#       绝不能排除；这里只排除构建期不用的 .env.pro / .env.test。
+
+# ① 依赖与构建产物（Dockerfile 内 npm install + npm run build 会重新生成）
+node_modules/
+dist/
+html/
+
+# ② 本机验证/调试产物（每次构建留下的一次性目录）
+dist-*/
+html-*/
+dist-memory-check
+
+# ③ 构建期不用的环境文件（.env.development 必须保留，见文件头说明）
+.env.pro
+.env.test
+
+# ④ 日志与 VCS / CI
+*.log
+.git/
+.gitignore
+.gitlab-ci.yml
+AGENTS.md
+
+# 本文件自身无需进镜像
+.dockerignore

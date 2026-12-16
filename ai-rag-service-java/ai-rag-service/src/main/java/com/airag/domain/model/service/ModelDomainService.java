@@ -1,0 +1,294 @@
+package com.airag.domain.model.service;
+
+import com.airag.common.constant.ErrorCodes;
+import com.airag.common.exception.BizException;
+import com.airag.domain.model.dto.ModelConnectionTestResult;
+import com.airag.domain.model.service.tester.ModelConnectionTester;
+import com.airag.infrastructure.entity.ModelEntity;
+import com.airag.infrastructure.repository.ModelRepository;
+import com.airag.framework.config.ApiKeyResolver;
+import java.util.List;
+import java.util.stream.Collectors;
+
+import com.airag.domain.model.dto.CreateModelCommand;
+import com.airag.domain.model.dto.UpdateModelCommand;
+import com.airag.domain.model.vo.ModelVO;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+
+/**
+ * 模型领域服务。
+ *
+ * <p>提供模型的完整 CRUD 操作和查询能力，供 SystemUseCase / ModelController / 运行时推理链路调用。</p>
+ */
+@Service
+public class ModelDomainService {
+
+    private static final Logger log = LoggerFactory.getLogger(ModelDomainService.class);
+
+    private final ModelRepository modelRepository;
+    private final List<ModelConnectionTester> testers;
+    private final ApiKeyResolver apiKeyResolver;
+
+    public ModelDomainService(ModelRepository modelRepository,
+                              List<ModelConnectionTester> testers,
+                              ApiKeyResolver apiKeyResolver) {
+        this.modelRepository = modelRepository;
+        this.testers = testers;
+        this.apiKeyResolver = apiKeyResolver;
+    }
+
+    /**
+     * 查询所有启用模型（供前端下拉框和 SystemUseCase）。
+     */
+    public List<ModelVO> listEnabled() {
+        return modelRepository.findAllEnabled().stream()
+            .map(this::toVO)
+            .collect(Collectors.toList());
+    }
+
+    /**
+     * 按类型查询启用模型。
+     */
+    public List<ModelVO> listByType(String modelType) {
+        return modelRepository.findByType(modelType).stream()
+            .map(this::toVO)
+            .collect(Collectors.toList());
+    }
+
+    /**
+     * 创建模型。
+     *
+     * @param command 创建命令
+     * @return 新建的模型 VO
+     */
+    public ModelVO create(CreateModelCommand command) {
+        if (command.getModelCode() == null || command.getModelCode().isBlank()) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, "modelCode 不能为空");
+        }
+        if (command.getModelName() == null || command.getModelName().isBlank()) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, "modelName 不能为空");
+        }
+        if (command.getModelType() == null || command.getModelType().isBlank()) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, "modelType 不能为空");
+        }
+        // modelCode 唯一性校验：仅在同一归属作用域内查重（不同团队可同名）
+        var scope = modelRepository.currentScope();
+        ModelRepository.ModelScope targetScope = resolveTargetScope(command, scope);
+        ModelEntity existing = modelRepository.findByCodeInScope(command.getModelCode(), targetScope);
+        if (existing != null) {
+            throw new BizException(ErrorCodes.MODEL_CODE_DUPLICATE,
+                "模型 code 在当前范围内已存在: " + command.getModelCode());
+        }
+        ModelEntity entity = new ModelEntity();
+        // 归属：命令显式指定 teamId/userId 时按指定，否则取当前作用域
+        entity.setTeamId(targetScope.teamId() == null ? 0L : targetScope.teamId());
+        entity.setUserId(targetScope.userId() == null ? 0L : targetScope.userId());
+        entity.setModelCode(command.getModelCode());
+        entity.setModelName(command.getModelName());
+        entity.setModelType(command.getModelType());
+        entity.setProvider(command.getProvider());
+        entity.setApiUrl(command.getApiUrl());
+        // 明文 key 加密后落库；仅为引用名/历史明文时 encrypt 原样返回，保持兼容
+        entity.setApiKeyRef(apiKeyResolver.encrypt(command.getApiKeyRef()));
+        entity.setDefaultDimension(command.getDefaultDimension());
+        entity.setMaxTokens(command.getMaxTokens());
+        entity.setDescription(command.getDescription());
+        entity.setExtConfig(command.getExtConfig());
+        entity.setSortOrder(command.getSortOrder() != null ? command.getSortOrder() : 0);
+        entity.setIsEnabled(1);
+        entity.setIsDefault(0);
+        ModelEntity saved = modelRepository.insert(entity);
+        return toVO(saved);
+    }
+
+    /**
+     * 更新模型（只更新非 null 字段）。
+     *
+     * @param id      模型 ID
+     * @param command 更新命令
+     * @return 更新后的模型 VO
+     */
+    public ModelVO update(Long id, UpdateModelCommand command) {
+        ModelEntity entity = findOwnedById(id);
+        if (entity == null) {
+            throw new BizException(ErrorCodes.MODEL_NOT_FOUND, "模型不存在: " + id);
+        }
+        if (command.getModelName() != null) {
+            entity.setModelName(command.getModelName());
+        }
+        if (command.getModelType() != null) {
+            entity.setModelType(command.getModelType());
+        }
+        if (command.getProvider() != null) {
+            entity.setProvider(command.getProvider());
+        }
+        if (command.getApiUrl() != null) {
+            entity.setApiUrl(command.getApiUrl());
+        }
+        // 只支持"更换"：留空/null 表示不修改；填入新明文则加密覆盖
+        if (command.getApiKeyRef() != null && !command.getApiKeyRef().isBlank()) {
+            entity.setApiKeyRef(apiKeyResolver.encrypt(command.getApiKeyRef()));
+        }
+        if (command.getDefaultDimension() != null) {
+            entity.setDefaultDimension(command.getDefaultDimension());
+        }
+        if (command.getMaxTokens() != null) {
+            entity.setMaxTokens(command.getMaxTokens());
+        }
+        if (command.getIsEnabled() != null) {
+            entity.setIsEnabled(command.getIsEnabled());
+        }
+        if (command.getDescription() != null) {
+            entity.setDescription(command.getDescription());
+        }
+        if (command.getExtConfig() != null) {
+            entity.setExtConfig(command.getExtConfig());
+        }
+        if (command.getSortOrder() != null) {
+            entity.setSortOrder(command.getSortOrder());
+        }
+        modelRepository.updateById(entity);
+        return toVO(entity);
+    }
+
+    /**
+     * 逻辑删除（禁用）模型。
+     *
+     * @param id 模型 ID
+     */
+    public void delete(Long id) {
+        ModelEntity entity = findOwnedById(id);
+        if (entity == null) {
+            throw new BizException(ErrorCodes.MODEL_NOT_FOUND, "模型不存在: " + id);
+        }
+        modelRepository.disable(id);
+    }
+
+    /**
+     * 设为默认模型（同类型互斥）。
+     *
+     * @param id 模型 ID
+     */
+    public void setDefault(Long id) {
+        // 先校验归属，避免跨团队把别人的模型设为默认
+        findOwnedById(id);
+        modelRepository.setDefault(id);
+    }
+
+    /**
+     * 取消默认标记。
+     *
+     * @param id 模型 ID
+     */
+    public void cancelDefault(Long id) {
+        findOwnedById(id);
+        modelRepository.cancelDefault(id);
+    }
+
+    /**
+     * 按类型查询默认模型。
+     *
+     * @param modelType 模型类型
+     * @return 默认模型 VO，无则 null
+     */
+    public ModelVO getDefaultByType(String modelType) {
+        ModelEntity entity = modelRepository.findDefaultByType(modelType);
+        return entity != null ? toVO(entity) : null;
+    }
+
+    /**
+     * 按 ID 查询模型。
+     *
+     * @param id 模型 ID
+     * @return 模型 VO
+     */
+    public ModelVO getById(Long id) {
+        ModelEntity entity = findOwnedById(id);
+        if (entity == null) {
+            throw new BizException(ErrorCodes.MODEL_NOT_FOUND, "模型不存在: " + id);
+        }
+        return toVO(entity);
+    }
+
+    /**
+     * 测试模型连通性。
+     *
+     * <p>根据模型类型分派到对应的 {@link ModelConnectionTester} 实现，
+     * 自动解析 API Key，执行连通性测试并返回结果。</p>
+     *
+     * @param id 模型 ID
+     * @return 测试结果
+     */
+    public ModelConnectionTestResult testConnection(Long id) {
+        ModelEntity entity = findOwnedById(id);
+        if (entity == null) {
+            throw new BizException(ErrorCodes.MODEL_NOT_FOUND, "模型不存在: " + id);
+        }
+
+        String apiKey = apiKeyResolver.resolve(entity.getApiKeyRef());
+        log.info("Test connection: modelId={} modelCode={} modelType={} apiUrl={} apiKeyConfigured={}",
+                id, entity.getModelCode(), entity.getModelType(), entity.getApiUrl(),
+                apiKeyResolver.isConfigured(entity.getApiKeyRef()));
+        // 注意：不再打印 apiKeyRef（现为密文），也不打印解密后的明文 key
+
+        for (ModelConnectionTester tester : testers) {
+            if (tester.supportedType().equals(entity.getModelType())) {
+                return tester.test(entity, apiKey);
+            }
+        }
+
+        return ModelConnectionTestResult.fail("不支持的模型类型: " + entity.getModelType());
+    }
+
+    /**
+     * 按当前作用域查询模型，越权时按"不存在"处理（不暴露其他团队模型是否存在）。
+     */
+    private ModelEntity findOwnedById(Long id) {
+        return modelRepository.findByIdInScope(id, modelRepository.currentScope());
+    }
+
+    /**
+     * 解析新建模型的归属作用域。
+     *
+     * <p>命令显式带 teamId/userId 时按指定（如系统代配），否则跟随当前登录用户：
+     * 普通用户建成团队级（team_id=当前团队, user_id=0），admin/无上下文建成全局（0,0）。</p>
+     */
+    private ModelRepository.ModelScope resolveTargetScope(CreateModelCommand command,
+                                                          ModelRepository.ModelScope current) {
+        if (command.getTeamId() != null || command.getUserId() != null) {
+            return new ModelRepository.ModelScope(
+                    current.admin(),
+                    command.getTeamId() != null ? command.getTeamId() : current.teamId(),
+                    command.getUserId() != null ? command.getUserId() : 0L);
+        }
+        // 默认跟随当前团队建成团队级；admin/无上下文落在全局
+        return new ModelRepository.ModelScope(current.admin(), current.teamId(), 0L);
+    }
+
+    private ModelVO toVO(ModelEntity entity) {
+        ModelVO vo = new ModelVO();
+        vo.setId(entity.getId());
+        vo.setTeamId(entity.getTeamId() == null ? 0L : entity.getTeamId());
+        vo.setUserId(entity.getUserId() == null ? 0L : entity.getUserId());
+        vo.setModelCode(entity.getModelCode());
+        vo.setModelName(entity.getModelName());
+        vo.setModelType(entity.getModelType());
+        vo.setProvider(entity.getProvider());
+        vo.setApiUrl(entity.getApiUrl());
+        // apiKeyRef 保留密文，仅用于内部运行时解析（JSON 序列化时对前端隐藏）
+        vo.setApiKeyRef(entity.getApiKeyRef());
+        // 前端只看到脱敏串与是否已配置，永远拿不到明文/密文
+        vo.setApiKeyConfigured(apiKeyResolver.isConfigured(entity.getApiKeyRef()));
+        vo.setApiKeyMasked(apiKeyResolver.mask(entity.getApiKeyRef()));
+        vo.setDefaultDimension(entity.getDefaultDimension());
+        vo.setMaxTokens(entity.getMaxTokens());
+        vo.setIsDefault(entity.getIsDefault());
+        vo.setIsEnabled(entity.getIsEnabled());
+        vo.setDescription(entity.getDescription());
+        vo.setExtConfig(entity.getExtConfig());
+        vo.setSortOrder(entity.getSortOrder());
+        return vo;
+    }
+}
