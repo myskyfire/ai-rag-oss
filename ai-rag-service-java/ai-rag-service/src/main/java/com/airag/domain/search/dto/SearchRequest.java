@@ -231,9 +231,11 @@ public class SearchRequest {
     private RelationshipExpansion relationshipExpansion;
 
     /**
-     * 阶段 1 查询分档：AUTO（默认）/ L0 / L1 / L2。
+     * 查询分档：AUTO（默认）/ L0 / L1 / L2 / EXPERT（L3 专家模式）。
      *
-     * <p>显式档位用于 A/B 评测与问题定位；不传时由查询文本规则自动路由。</p>
+     * <p>显式档位用于 A/B 评测与问题定位；不传时由查询文本规则自动路由。
+     * EXPERT 只认显式 opt-in，不进 AUTO 路由，且受 rag.search.expert.enabled 开关控制（默认关），
+     * 关闭时退化为 L2/L0 基线。</p>
      */
     private String queryMode;
 

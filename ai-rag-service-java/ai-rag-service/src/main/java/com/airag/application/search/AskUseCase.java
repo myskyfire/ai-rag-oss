@@ -80,6 +80,10 @@ public class AskUseCase {
     @org.springframework.beans.factory.annotation.Value("${rag.prompt.lifecycle-enabled:false}")
     private boolean promptLifecycleEnabled;
 
+    /** G4 缓存可观测：默认关闭，开启后在 LLM span 与 log_query 记录 call_purpose/缓存状态/前缀指纹。 */
+    @org.springframework.beans.factory.annotation.Value("${rag.observability.cache-telemetry-enabled:false}")
+    private boolean cacheTelemetryEnabled;
+
     private final SearchDomainService searchDomainService;
     private final QueryLogRepository queryLogRepository;
     private final AnswerProvenanceRepository answerProvenanceRepository;
@@ -232,6 +236,7 @@ public class AskUseCase {
         String answer = "";
         Usage usage = null;
         String resolvedModelCode = null;
+        String promptPrefixFp = null; // G4 缓存可观测：提示词前缀指纹（仅开启时可算）
         // v2.2: LLM 失败不再静默吞掉——记录原因随响应返回，前端必须提示用户。
         String llmError = null;
         GenAiSpan llmSpan = observability.start("gen_ai.chat", "CLIENT", null);
@@ -243,6 +248,12 @@ public class AskUseCase {
                 .attr("gen_ai.operation.name", "chat")
                 .attr("gen_ai.request.model", resolvedModelCode == null ? "unknown" : resolvedModelCode)
                 .attr("rag.span.type", "ask");
+            // G4 缓存可观测：call_purpose + 前缀指纹。缓存状态取决于模型协议是否上报
+            // cache token；Spring AI Usage 标准字段不含缓存命中，故记为 unreported（不臆测）。
+            if (cacheTelemetryEnabled) {
+                llmSpan.attr("rag.cache.call_purpose", "answer")
+                    .attr("rag.cache.status", "unreported");
+            }
             if (observability.captureContent() && command.getQuery() != null) {
                 llmSpan.attr("gen_ai.prompt", truncate(command.getQuery(), 2000));
             }
@@ -272,6 +283,10 @@ public class AskUseCase {
                 LOGGER.info("【LLM问答】调用LLM生成 | query={} | contextChunks={} | graphTextLen={}",
                     command.getQuery() != null ? command.getQuery().substring(0, Math.min(command.getQuery().length(), 60)) : "",
                     contextHits.size(), graphText.length());
+                if (cacheTelemetryEnabled) {
+                    promptPrefixFp = promptPrefixFingerprint(prompt);
+                    llmSpan.attr("rag.cache.prompt_prefix_fp", promptPrefixFp);
+                }
                 ChatClient chatClient = ChatClient.builder(chatModel).build();
                 // P2-15: 图片提问——有图片且开启多模态时，构造带 media 的 user message
                 final Media imageMedia = resolveImageMedia(command);
@@ -353,7 +368,7 @@ public class AskUseCase {
             response.setCitationCoverage(0d);
             response.setProvenanceAvailable(false);
         }
-        Long queryLogId = saveAskLog(command, hits, answer, usage, resolvedModelCode, startMs);
+        Long queryLogId = saveAskLog(command, hits, answer, usage, resolvedModelCode, startMs, promptPrefixFp);
         response.setQueryLogId(queryLogId);
         // v2.3: 模型名与 usage 解耦——部分 OpenAI 兼容网关不返回 usage，
         // 但问答已成功，仍应让用户看到实际使用的模型。
@@ -1278,6 +1293,16 @@ public class AskUseCase {
         }
     }
 
+    /** G4：提示词前缀短指纹（前 512 字符 SHA-256 前 16 位），仅用于解释缓存键变化，不落正文。 */
+    static String promptPrefixFingerprint(String prompt) {
+        if (prompt == null) {
+            return "";
+        }
+        String prefix = prompt.length() > 512 ? prompt.substring(0, 512) : prompt;
+        String digest = sha256(prefix);
+        return digest.length() >= 16 ? digest.substring(0, 16) : digest;
+    }
+
     /**
      * 计算内容的轻量指纹，用于去重比较。
      *
@@ -1297,8 +1322,14 @@ public class AskUseCase {
         return "S:" + normalized;
     }
 
+    /** 原签名委托：非 LLM 路径（FAQ/拒答/仅检索）无缓存遥测。 */
     private Long saveAskLog(AskCommand command, List<SearchHitVO> hits, String answer,
                             Usage usage, String modelCode, long startMs) {
+        return saveAskLog(command, hits, answer, usage, modelCode, startMs, null);
+    }
+
+    private Long saveAskLog(AskCommand command, List<SearchHitVO> hits, String answer,
+                            Usage usage, String modelCode, long startMs, String promptPrefixFp) {
         try {
             int latencyMs = (int) (System.currentTimeMillis() - startMs);
             QueryLogEntity log = new QueryLogEntity();
@@ -1331,6 +1362,12 @@ public class AskUseCase {
             }
             log.setAnswerText(answer);
             log.setLatencyMs(latencyMs);
+            // G4 缓存可观测：仅开启且走到 LLM 时落库；缓存状态以模型是否上报为准（此处 unreported）
+            if (cacheTelemetryEnabled && usage != null) {
+                log.setCallPurpose("answer");
+                log.setCacheStatus("unreported");
+                log.setPromptPrefixFp(promptPrefixFp);
+            }
             // LLM 成本治理：token usage 与成本估算落库（usage 为空时仅记基础字段）
             if (usage != null && usage.getTotalTokens() != null) {
                 long promptTokens = usage.getPromptTokens() != null ? usage.getPromptTokens() : 0;
@@ -1376,7 +1413,9 @@ public class AskUseCase {
      */
     private void applyAuthorizationFilter(SearchRequest request) {
         SearchPermissionFilter filter = permissionFilterService.buildSearchFilter();
-        if (filter.isAdmin()) {
+        // 与 SearchUseCase 同口径：管理员仅在无应用范围声明时提前放行；跨系统代入声明 kb:
+        // scope 时即便 admin 也走白名单收窄（N2），避免提前 return 绕过应用范围约束。
+        if (filter.isAdmin() && !permissionFilterService.hasApplicationScope()) {
             return;
         }
         List<Long> requestedIds = request.getKnowledgeBaseIds();

@@ -1,6 +1,7 @@
 package com.airag.infrastructure.gateway;
 
 import com.airag.domain.search.dto.SearchRequest;
+import com.airag.domain.search.port.LexicalStore;
 import com.airag.domain.search.vo.SearchHitVO;
 import com.airag.infrastructure.gateway.config.OpenSearchProperties;
 import jakarta.annotation.PostConstruct;
@@ -33,13 +34,14 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /**
- * OpenSearch 关键词检索 + FAQ 检索网关。
+ * OpenSearch 关键词检索 + FAQ 检索网关，是领域层 {@link LexicalStore} 端口的默认实现。
  * 若 rag.opensearch.enabled=false 或连接失败，自动降级返回空列表。
  *
- * <p>设计依据：{@code RAG索引与检索底座配置设计文档.md}、{@code RAG检索与问答链路详细设计文档.md}</p>
+ * <p>设计依据：{@code RAG索引与检索底座配置设计文档.md}、{@code RAG检索与问答链路详细设计文档.md}、</p>
+ * <p>{@code 核心能力保证金与取舍方案（对标WeKnora已有能力）.md} §A1（词法检索端口抽象）</p>
  */
 @Component
-public class OpenSearchGateway {
+public class OpenSearchGateway implements LexicalStore {
 
     private static final Logger log = LoggerFactory.getLogger(OpenSearchGateway.class);
 
@@ -161,6 +163,7 @@ public class OpenSearchGateway {
     /**
      * 使用已改写的查询词进行检索（供检索编排层调用）。
      */
+    @Override
     public List<SearchHitVO> searchByQuery(SearchRequest request, String rewriteQuery) {
         int limit = request.getLimit() != null ? request.getLimit() : props.getDefaultLimit();
         String query = rewriteQuery == null ? "" : rewriteQuery.trim();
@@ -177,6 +180,7 @@ public class OpenSearchGateway {
     /**
      * 按原始查询词 + 知识库/知识对象范围检索。
      */
+    @Override
     public List<SearchHitVO> searchByQuery(String query, List<Long> kbIds, List<String> itemIds, int limit,
                                             Map<String, Object> filters) {
         return doSearch(query != null ? query.trim() : "", kbIds, itemIds, limit, filters);
@@ -340,6 +344,7 @@ public class OpenSearchGateway {
         return searchByTitle(query, kbIds, null, limit, filters);
     }
 
+    @Override
     public List<SearchHitVO> searchByTitle(String query, List<Long> kbIds, List<String> itemIds, int limit,
                                             Map<String, Object> filters) {
         if (client == null || query == null || query.isBlank()) {
@@ -455,6 +460,7 @@ public class OpenSearchGateway {
         return searchByTags(query, kbIds, null, limit, filters);
     }
 
+    @Override
     public List<SearchHitVO> searchByTags(String query, List<Long> kbIds, List<String> itemIds, int limit,
                                            Map<String, Object> filters) {
         if (client == null || query == null || query.isBlank()) {

@@ -37,6 +37,8 @@ public class ApiPushController {
     private static final Logger LOGGER = LoggerFactory.getLogger(ApiPushController.class);
 
     private static final String API_KEY_HEADER = "X-API-Key";
+    /** 推送接口要求的 API Key scope。 */
+    private static final String REQUIRED_SCOPE = "api:push";
 
     /** 单 Key 限流：每窗口最多 60 次推送。 */
     private static final int RATE_LIMIT_MAX_REQUESTS = 60;
@@ -78,9 +80,16 @@ public class ApiPushController {
         }
         ApiKeyEntity entity = apiKeyRepository.findByKey(apiKey.trim());
         if (entity == null) {
-            LOGGER.warn("【API推送】API Key 校验失败 | prefix={}",
+            LOGGER.warn("【API推送】API Key 校验失败（无效/已撤销/已过期） | prefix={}",
                 apiKey.length() > 8 ? apiKey.substring(0, 8) + "..." : "***");
-            throw new BizException(ErrorCodes.UNAUTHORIZED, "Invalid or revoked API key");
+            throw new BizException(ErrorCodes.UNAUTHORIZED, "Invalid, revoked or expired API key");
+        }
+        // N7：scope 收窄——推送接口要求 api:push；历史 key（scopes 空）兼容放行
+        if (!ApiKeyRepository.hasScope(entity, REQUIRED_SCOPE)) {
+            LOGGER.warn("【API推送】API Key 缺少 scope | keyId={} | required={} | actual={}",
+                entity.getId(), REQUIRED_SCOPE, entity.getScopes());
+            throw new BizException(ErrorCodes.FORBIDDEN,
+                "API key lacks required scope: " + REQUIRED_SCOPE);
         }
         apiKeyRepository.updateLastUsed(apiKey.trim());
         return entity;

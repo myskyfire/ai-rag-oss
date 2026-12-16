@@ -73,7 +73,7 @@ public class SearchOverrides {
     /** 排序策略 */
     private List<SearchRequest.SortByItem> sortBy;
 
-    /** 查询分档：AUTO / L0 / L1 / L2（阶段 1，供 ASK 调用方显式选路） */
+    /** 查询分档：AUTO / L0 / L1 / L2 / EXPERT（L3 专家模式，默认关，供 ASK 调用方显式选路） */
     private String queryMode;
 
     // ---- getters & setters ----

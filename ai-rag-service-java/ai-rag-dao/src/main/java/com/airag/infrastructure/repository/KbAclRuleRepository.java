@@ -53,4 +53,9 @@ public interface KbAclRuleRepository {
      * <p>避免对每个命中逐条查库造成 N+1。空集合返回空列表，不进入数据库。</p>
      */
     List<KbAclRuleEntity> selectByResourceIds(String resourceType, Collection<Long> resourceIds);
+
+    /**
+     * 查询全部 ACL 规则（B10 定期复核导出用）。
+     */
+    List<KbAclRuleEntity> selectAll();
 }

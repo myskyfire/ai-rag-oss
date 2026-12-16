@@ -25,7 +25,7 @@ public class MetadataFieldRegistry {
         fields.add(field("knowledgeTypes", "array<string>", List.of("in"), "知识库类型"));
         fields.add(field("kbIds", "array<string>", List.of("in", "eq"), "知识库 ID"));
         fields.add(field("teamIds", "array<string>", List.of("in"), "团队 ID"));
-        fields.add(field("tags", "array<string>", List.of("in", "contains"), "标签"));
+        fields.add(field("tags", "array<string>", List.of("in", "contains", "all"), "标签（in=或/all=与/contains=单值）"));
         fields.add(field("status", "string", List.of("eq"), "状态"));
         fields.add(field("visibility", "string", List.of("eq"), "可见性"));
         fields.add(field("parentId", "string", List.of("eq"), "父文件夹 ID"));
@@ -44,6 +44,7 @@ public class MetadataFieldRegistry {
         fields.add(sort("createdAt", "创建时间"));
         fields.add(sort("verified", "验证标记"));
         fields.add(sort("referenceCount", "引用计数"));
+        fields.add(sort("authority", "权威度（ext_attrs.authority，[0,1]）"));
         return fields;
     }
 
@@ -77,6 +78,7 @@ public class MetadataFieldRegistry {
     }
 
     private List<String> extAttrStandardKeys() {
-        return List.of("systemCode", "docClass", "traceId", "version", "versionStatus", "function", "page");
+        return List.of("systemCode", "docClass", "traceId", "version", "versionStatus", "function", "page",
+                "owner", "authority");
     }
 }

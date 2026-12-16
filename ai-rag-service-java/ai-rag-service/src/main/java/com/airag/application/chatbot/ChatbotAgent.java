@@ -346,10 +346,17 @@ public class ChatbotAgent {
                     ? userMessage.substring(0, 2000) : userMessage);
             }
 
+            // G2 异步 trace 续接：把根 span 的 traceId/spanId 经 toolContext 显式下传，
+            // 使跨线程执行的 @Tool 方法能重建父子链（ThreadLocal 栈不跨线程）。
+            Map<String, Object> toolContext = new LinkedHashMap<>();
+            toolContext.put("userId", userId == null ? "" : userId);
+            toolContext.put("observability.traceId", agentSpan.getTraceId());
+            toolContext.put("observability.parentSpanId", agentSpan.getSpanId());
+
             chatClient.prompt()
                 .system(systemPrompt)
                 .user(userPrompt.toString())
-                .toolContext(Map.of("userId", userId == null ? "" : userId))
+                .toolContext(toolContext)
                 .stream()
                 .chatResponse()
                 .doOnNext(chunk -> handleChunk(chunk, emitter, fullResponse))
@@ -467,6 +474,25 @@ public class ChatbotAgent {
     // ── @Tool 方法 ──
 
     /**
+     * G2：为工具方法建立挂靠到 Agent 根 span 的子 span。
+     *
+     * <p>从 toolContext 读取根 span 的 traceId/parentSpanId（由 prompt 构建处下传），
+     * 用显式 parent 建 span 修复跨线程父子链断点；读不到时降级为普通 start（root span），
+     * 行为与旧版一致，不影响未开启可观测或独立调用工具的场景。</p>
+     */
+    private GenAiSpan startToolSpan(String name, String kind, ToolContext toolContext) {
+        String traceId = null;
+        String parentSpanId = null;
+        if (toolContext != null) {
+            Object t = toolContext.getContext().get("observability.traceId");
+            Object p = toolContext.getContext().get("observability.parentSpanId");
+            if (t != null) traceId = String.valueOf(t);
+            if (p != null) parentSpanId = String.valueOf(p);
+        }
+        return observability.startWithParent(name, kind, traceId, parentSpanId);
+    }
+
+    /**
      * 在 RAG 知识库中搜索文档内容。
      *
      * <p>复用现有 {@link SearchDomainService#search(SearchRequest)} 检索链路
@@ -484,7 +510,8 @@ public class ChatbotAgent {
     public List<SearchHitVO> searchKnowledgeBase(
         @ToolParam(description = "用户的自然语言查询文本（将自动改写）") String query,
         @ToolParam(description = "知识库 ID 列表，可以为 null 或空数组表示搜索全部可访问的知识库", required = false) List<Long> kbIds,
-        @ToolParam(description = "返回结果数量，默认 8，最大 20", required = false) Integer topK) {
+        @ToolParam(description = "返回结果数量，默认 8，最大 20", required = false) Integer topK,
+        ToolContext toolContext) {
 
         // 检查工具调用轮次上限
         if (checkToolCallLimitExceeded()) {
@@ -505,7 +532,7 @@ public class ChatbotAgent {
         // 敏感知识隔离
         applySensitivityFilter(request);
 
-        GenAiSpan span = observability.start("rag.tool.search_knowledge_base", "INTERNAL", null)
+        GenAiSpan span = startToolSpan("rag.tool.search_knowledge_base", "INTERNAL", toolContext)
             .attr("gen_ai.operation.name", "tool")
             .attr("rag.tool.name", "search_knowledge_base");
         try {
@@ -542,7 +569,8 @@ public class ChatbotAgent {
         topic 为帮助主题的关键词，如"HTTP API接入"、"MCP协议"、"embedding配置"。
         """)
     public String getHelpDocument(
-        @ToolParam(description = "帮助主题关键词，如'API接入'、'模型配置'、'故障排查'") String topic) {
+        @ToolParam(description = "帮助主题关键词，如'API接入'、'模型配置'、'故障排查'") String topic,
+        ToolContext toolContext) {
 
         if (checkToolCallLimitExceeded()) {
             return maxToolCallRoundsExceededMessage();
@@ -560,7 +588,7 @@ public class ChatbotAgent {
         // 敏感知识隔离
         applySensitivityFilter(request);
 
-        GenAiSpan span = observability.start("rag.tool.get_help_document", "INTERNAL", null)
+        GenAiSpan span = startToolSpan("rag.tool.get_help_document", "INTERNAL", toolContext)
             .attr("gen_ai.operation.name", "tool")
             .attr("rag.tool.name", "get_help_document");
         try {
@@ -604,7 +632,8 @@ public class ChatbotAgent {
     public String narrowSearchScope(
         @ToolParam(description = "知识库 ID 列表", required = false) List<Long> kbIds,
         @ToolParam(description = "用户关注的主题/产品/团队名称", required = false) String topic,
-        @ToolParam(description = "搜索类型：kb_qa（知识库问答）或 help（系统帮助）", required = false) String searchType) {
+        @ToolParam(description = "搜索类型：kb_qa（知识库问答）或 help（系统帮助）", required = false) String searchType,
+        ToolContext toolContext) {
 
         if (checkToolCallLimitExceeded()) {
             return maxToolCallRoundsExceededMessage();
@@ -616,7 +645,7 @@ public class ChatbotAgent {
             sessionScopeHolder.set(scope);
         }
 
-        GenAiSpan span = observability.start("rag.tool.narrow_search_scope", "INTERNAL", null)
+        GenAiSpan span = startToolSpan("rag.tool.narrow_search_scope", "INTERNAL", toolContext)
             .attr("gen_ai.operation.name", "tool")
             .attr("rag.tool.name", "narrow_search_scope");
         if (kbIds != null && !kbIds.isEmpty()) {
@@ -657,7 +686,7 @@ public class ChatbotAgent {
         }
         Object uid = toolContext != null ? toolContext.getContext().get("userId") : null;
         String userId = uid == null ? (currentUserId.get() == null ? "" : currentUserId.get()) : String.valueOf(uid);
-        GenAiSpan span = observability.start("rag.tool.search_web", "CLIENT", null)
+        GenAiSpan span = startToolSpan("rag.tool.search_web", "CLIENT", toolContext)
             .attr("gen_ai.operation.name", "tool")
             .attr("rag.tool.name", "search_web");
         try {

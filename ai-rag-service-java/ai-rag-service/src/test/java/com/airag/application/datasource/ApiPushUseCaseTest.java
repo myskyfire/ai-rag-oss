@@ -9,6 +9,7 @@ import com.airag.infrastructure.entity.DataSourceEntity;
 import com.airag.infrastructure.entity.TaskEntity;
 import com.airag.infrastructure.repository.DataSourceRepository;
 import com.airag.infrastructure.repository.SourceSyncRunRepository;
+import com.airag.infrastructure.repository.SourceSyncSeqRepository;
 import com.airag.infrastructure.repository.TaskRepository;
 import java.util.List;
 import java.util.Map;
@@ -41,9 +42,12 @@ class ApiPushUseCaseTest {
     private TaskRepository taskRepository;
     @Mock
     private SourceSyncRunRepository sourceSyncRunRepository;
+    @Mock
+    private SourceSyncSeqRepository sourceSyncSeqRepository;
 
     private ApiPushUseCase service() {
-        return new ApiPushUseCase(dataSourceRepository, taskRepository, sourceSyncRunRepository);
+        return new ApiPushUseCase(dataSourceRepository, taskRepository, sourceSyncRunRepository,
+                sourceSyncSeqRepository);
     }
 
     private DataSourceEntity apiPushSource() {
@@ -256,5 +260,57 @@ class ApiPushUseCaseTest {
             () -> service().push(7L, command(documentItem("CASE-009"))));
         assertEquals(ErrorCodes.UNPROCESSABLE, ex.getCode());
         assertTrue(ex.getMessage().contains("disabled"));
+    }
+
+    // ===== Q2：批幂等键 + 单调同步序号 =====
+
+    @Test
+    void 相同幂等键重复推送直接返回不建任务() {
+        when(dataSourceRepository.findById(7L)).thenReturn(apiPushSource());
+        com.airag.infrastructure.entity.SourceSyncRunEntity existing =
+                new com.airag.infrastructure.entity.SourceSyncRunEntity();
+        existing.setId(9001L);
+        existing.setStatus("accepted");
+        when(sourceSyncRunRepository.findByIdempotencyKey(7L, "batch-001")).thenReturn(existing);
+
+        ApiPushCommand cmd = command(documentItem("CASE-100"));
+        cmd.setIdempotencyKey("batch-001");
+
+        service().push(7L, cmd);
+
+        verify(taskRepository, org.mockito.Mockito.never()).createSyncTask(anyLong(), anyString(), anyLong(), any());
+        verify(sourceSyncRunRepository, org.mockito.Mockito.never()).insert(any());
+    }
+
+    @Test
+    void 单调序号推进成功时正常受理() {
+        when(dataSourceRepository.findById(7L)).thenReturn(apiPushSource());
+        when(sourceSyncSeqRepository.advance(7L, "CASE-200", 5L)).thenReturn(true);
+        doAnswer(inv -> {
+            inv.getArgument(0, com.airag.infrastructure.entity.SourceSyncRunEntity.class).setId(2002L);
+            return null;
+        }).when(sourceSyncRunRepository).insert(any());
+        when(taskRepository.createSyncTask(eq(7L), eq("api_push"), eq(3L), any())).thenAnswer(inv -> task());
+
+        ApiPushItemCommand item = documentItem("CASE-200");
+        item.setSyncSeq(5L);
+        service().push(7L, command(item));
+
+        verify(sourceSyncSeqRepository).advance(7L, "CASE-200", 5L);
+        verify(taskRepository).createSyncTask(eq(7L), eq("api_push"), eq(3L), any());
+    }
+
+    @Test
+    void 旧序号被拒收且不建任务() {
+        when(dataSourceRepository.findById(7L)).thenReturn(apiPushSource());
+        when(sourceSyncSeqRepository.advance(7L, "CASE-300", 3L)).thenReturn(false);
+
+        ApiPushItemCommand item = documentItem("CASE-300");
+        item.setSyncSeq(3L);
+        BizException ex = assertThrows(BizException.class, () -> service().push(7L, command(item)));
+
+        assertEquals(ErrorCodes.CONFLICT, ex.getCode());
+        verify(taskRepository, org.mockito.Mockito.never())
+                .createSyncTask(anyLong(), anyString(), anyLong(), any());
     }
 }

@@ -167,6 +167,13 @@ public class SsoSyncFilter implements Filter {
             return false;
         }
 
+        // N5 遗漏修补：简单三段 Token 无需验签且仅许 admin(0)，构成万能钥匙。
+        // 与 CrossSystemAuthInterceptor 一致，默认关闭，显式开启才兼容存量。
+        if (!crossSystemProperties.isLegacySimpleTokenEnabled()) {
+            log.warn("简单Token已禁用（SsoSyncFilter），拒绝 admin 注入: systemId={}", systemId);
+            return false;
+        }
+
         // 仅允许映射到 0 号 admin 用户（与 CrossSystemAuthInterceptor 保持一致）
         if (!"0".equals(internalUserIdStr)) {
             log.warn("跨系统调用仅允许映射到 admin(0) 用户，拒绝 internalUserId={}", internalUserIdStr);

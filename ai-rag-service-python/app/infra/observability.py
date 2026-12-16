@@ -73,6 +73,7 @@ class GenAiSpan:
     status_code: str = "UNSET"
     status_message: str = ""
     end_ns: int = 0
+    sampled: bool = True  # G5 采样决策：False 时完成链路但不导出
 
     def attr(self, key: str, value: Any) -> "GenAiSpan":
         if self.enabled and key is not None and value is not None:
@@ -103,6 +104,11 @@ class Observability:
         self.project_id = os.getenv("RAG_OBSERVABILITY_PROJECT_ID", "").strip()
         self.service_name = os.getenv("RAG_OBSERVABILITY_SERVICE_NAME", "ai-rag-python").strip()
         self.capture_content = os.getenv("RAG_OBSERVABILITY_CAPTURE_CONTENT", "false").lower() in {"1", "true", "yes"}
+        # G5 采样率 0..1：Python 侧无本地父子 Span 栈，按同一口径比例采样（默认 1.0 全采）
+        try:
+            self.sample_rate = float(os.getenv("RAG_OBSERVABILITY_SAMPLE_RATE", "1.0"))
+        except ValueError:
+            self.sample_rate = 1.0
         # 测试/诊断用计数器
         self.exported = 0
         self.failed = 0
@@ -112,7 +118,17 @@ class Observability:
         if not self.enabled:
             return GenAiSpan(name=name, enabled=False)
         tid = otel_trace_id(trace_id or get_trace_id())
-        return GenAiSpan(name=name, kind=kind, trace_id=tid, span_id=_span_id())
+        # G5：未命中采样的 span 仍正常走完业务，只是导出时跳过
+        sampled = self._decide_sampled()
+        return GenAiSpan(name=name, kind=kind, trace_id=tid, span_id=_span_id(), sampled=sampled)
+
+    def _decide_sampled(self) -> bool:
+        if self.sample_rate >= 1.0:
+            return True
+        if self.sample_rate <= 0.0:
+            return False
+        import random
+        return random.random() < self.sample_rate
 
     def finish(self, span: GenAiSpan) -> None:
         """结束并导出；失败只记日志，绝不影响主流程。"""
@@ -121,7 +137,7 @@ class Observability:
         try:
             if span.end_ns == 0:
                 span.finish_ok()
-            if self.endpoint:
+            if self.endpoint and span.sampled:
                 self._export(span)
         except Exception as exc:  # noqa: BLE001 - best effort
             logger.debug("observability finish failed | span=%s | reason=%s", span.name, exc)

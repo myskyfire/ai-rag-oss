@@ -39,6 +39,17 @@ public class SourceSyncRunRepository {
                 .eq(SourceSyncRunEntity::getTaskCode, taskCode).last("limit 1"));
     }
 
+    /** Q2：按批幂等键查首次受理的 run。 */
+    public SourceSyncRunEntity findByIdempotencyKey(Long dataSourceId, String idempotencyKey) {
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            return null;
+        }
+        return mapper.selectOne(new LambdaQueryWrapper<SourceSyncRunEntity>()
+                .eq(SourceSyncRunEntity::getDataSourceId, dataSourceId)
+                .eq(SourceSyncRunEntity::getIdempotencyKey, idempotencyKey)
+                .last("limit 1"));
+    }
+
     public SourceSyncRunEntity findByIdAndDataSourceId(Long runId, Long dataSourceId) {
         return mapper.selectOne(new LambdaQueryWrapper<SourceSyncRunEntity>()
                 .eq(SourceSyncRunEntity::getId, runId)

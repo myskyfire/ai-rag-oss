@@ -1,4 +1,4 @@
--- V1.27.0__add_kb_acl_version.sql
+-- V1.27.0.1__add_kb_acl_version.sql
 -- 检索结果缓存（能力 1）：缓存失效版本表。
 --
 -- 说明：本脚本与同版本的 V1.27.0__add_cache_version.sql 目标表一致，

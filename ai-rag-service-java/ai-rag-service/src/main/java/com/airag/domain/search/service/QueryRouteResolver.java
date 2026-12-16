@@ -18,8 +18,12 @@ import java.util.regex.Pattern;
  *   <li>{@code L2}：多跳查询，拆成 2-3 个子问题并行召回后做 RRF 融合。</li>
  * </ul>
  *
- * <p>调用方可通过 {@code queryMode=L0|L1|L2|AUTO} 显式覆盖路由，供 A/B 评测和问题定位使用。
+ * <p>调用方可通过 {@code queryMode=L0|L1|L2|EXPERT|AUTO} 显式覆盖路由，供 A/B 评测和问题定位使用。
  * 显式档位只影响检索编排，不改变权限过滤与结果裁剪口径。</p>
+ *
+ * <p>{@code EXPERT}（L3 专家模式）只认显式 opt-in，<b>不进 AUTO 自动路由</b>——
+ * 证据追链会触发额外的定向召回，成本更高，必须由调用方按需开启（默认关闭开关在
+ * SearchDomainService 侧）。非法值仍按 AUTO 处理。</p>
  */
 public final class QueryRouteResolver {
 
@@ -27,7 +31,7 @@ public final class QueryRouteResolver {
     }
 
     public enum Tier {
-        L0, L1, L2
+        L0, L1, L2, L3
     }
 
     public record Decision(Tier tier,
@@ -65,11 +69,14 @@ public final class QueryRouteResolver {
         Tier explicit = parseTier(requestedMode);
         if (explicit != null) {
             boolean negation = explicit != Tier.L0 && NEGATION_MARKER.matcher(query).find();
+            // L2/L3 都可带子问题：L2 用于多跳基线，L3 用于追链种子（不作为基线编排）
+            boolean useSubQueries = explicit == Tier.L2 || explicit == Tier.L3;
+            String reasonTier = explicit == Tier.L3 ? "EXPERT" : explicit.name();
             return new Decision(explicit, negation,
                     negation ? negativeTerms(query) : List.of(),
                     negation ? contrastAnchors(query) : Set.of(),
-                    explicit == Tier.L2 ? decompose(query) : List.of(),
-                    "explicit:" + explicit.name());
+                    useSubQueries ? decompose(query) : List.of(),
+                    "explicit:" + reasonTier);
         }
 
         boolean negation = NEGATION_MARKER.matcher(query).find();
@@ -91,8 +98,13 @@ public final class QueryRouteResolver {
         if (requestedMode == null || requestedMode.isBlank()) {
             return null;
         }
+        String mode = requestedMode.trim().toUpperCase();
+        // L3 专家模式对外取值是 EXPERT（与 queryMode 一致），映射到内部档位 Tier.L3
+        if ("EXPERT".equals(mode)) {
+            return Tier.L3;
+        }
         try {
-            return Tier.valueOf(requestedMode.trim().toUpperCase());
+            return Tier.valueOf(mode);
         } catch (IllegalArgumentException ignored) {
             return null;
         }

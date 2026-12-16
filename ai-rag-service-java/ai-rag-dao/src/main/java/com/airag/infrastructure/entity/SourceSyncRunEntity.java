@@ -19,6 +19,8 @@ public class SourceSyncRunEntity {
     private Long kbId;
     private String taskCode;
     private String traceId;
+    /** Q2：外部推送批幂等键（与 dataSourceId 联合唯一）。 */
+    private String idempotencyKey;
     private String sourceType;
     private String syncScope;
     @TableField("force_flag")
@@ -55,6 +57,8 @@ public class SourceSyncRunEntity {
     public void setTaskCode(String taskCode) { this.taskCode = taskCode; }
     public String getTraceId() { return traceId; }
     public void setTraceId(String traceId) { this.traceId = traceId; }
+    public String getIdempotencyKey() { return idempotencyKey; }
+    public void setIdempotencyKey(String idempotencyKey) { this.idempotencyKey = idempotencyKey; }
     public String getSourceType() { return sourceType; }
     public void setSourceType(String sourceType) { this.sourceType = sourceType; }
     public String getSyncScope() { return syncScope; }

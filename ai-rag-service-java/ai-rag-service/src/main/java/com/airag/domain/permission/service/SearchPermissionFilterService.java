@@ -1,7 +1,10 @@
 package com.airag.domain.permission.service;
 
+import com.airag.domain.identity.model.UnifiedIdentity;
+import com.airag.domain.identity.service.UnifiedIdentityProvider;
 import com.airag.framework.auth.service.PermissionHelper;
 import com.airag.infrastructure.repository.KnowledgeBaseRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -60,8 +63,18 @@ public class SearchPermissionFilterService {
 
     private final KnowledgeBaseRepository knowledgeBaseRepository;
 
+    /** 跨系统身份提供器：用于应用侧 KB 范围收窄（N2）。可选，未注入时不收窄。 */
+    private final UnifiedIdentityProvider unifiedIdentityProvider;
+
     public SearchPermissionFilterService(KnowledgeBaseRepository knowledgeBaseRepository) {
+        this(knowledgeBaseRepository, null);
+    }
+
+    @Autowired
+    public SearchPermissionFilterService(KnowledgeBaseRepository knowledgeBaseRepository,
+                                         UnifiedIdentityProvider unifiedIdentityProvider) {
         this.knowledgeBaseRepository = knowledgeBaseRepository;
+        this.unifiedIdentityProvider = unifiedIdentityProvider;
     }
 
     /**
@@ -121,31 +134,89 @@ public class SearchPermissionFilterService {
      * @return 当前用户有权检索的 kbIds（去重、保序）；管理员返回原值（null 仍为 null，代表不限制）
      */
     public List<Long> resolveAuthorizedKbIds(SearchPermissionFilter filter, List<Long> requestedKbIds) {
+        List<Long> userAuthorized;
         if (filter.isAdmin()) {
-            return requestedKbIds; // 管理员不受限，null 代表检索全部
-        }
-        Set<Long> allowed = new LinkedHashSet<>();
-        allowed.addAll(filter.getOwnedKbIds());
-        allowed.addAll(filter.getPublicKbIds());
-        allowed.addAll(filter.getMemberKbIds());
-        allowed.removeAll(filter.getSensitivityExcludedKbIds());
+            // 管理员不受用户级限制，null 代表检索全部；应用侧收窄在下方统一叠加
+            userAuthorized = requestedKbIds;
+        } else {
+            Set<Long> allowed = new LinkedHashSet<>();
+            allowed.addAll(filter.getOwnedKbIds());
+            allowed.addAll(filter.getPublicKbIds());
+            allowed.addAll(filter.getMemberKbIds());
+            allowed.removeAll(filter.getSensitivityExcludedKbIds());
 
-        if (allowed.isEmpty()) {
-            // 用户无任何可见库 → 哨兵，绝不能返回空列表（下游会退化成全库检索）
-            LOGGER.debug("【知识库授权】用户 {} 无可见知识库，返回无命中哨兵", filter.getUserId());
-            return List.of(NO_ACCESS_SENTINEL);
+            if (allowed.isEmpty()) {
+                // 用户无任何可见库 → 哨兵，绝不能返回空列表（下游会退化成全库检索）
+                LOGGER.debug("【知识库授权】用户 {} 无可见知识库，返回无命中哨兵", filter.getUserId());
+                return List.of(NO_ACCESS_SENTINEL);
+            }
+            if (requestedKbIds == null || requestedKbIds.isEmpty()) {
+                // 未指定范围 → 用可见白名单填充，杜绝空 kbIds 退化成全库检索
+                userAuthorized = new ArrayList<>(allowed);
+            } else {
+                // 指定范围 → 与白名单求交集，剔除越权 kbId（保序、去重）
+                userAuthorized = requestedKbIds.stream()
+                        .filter(allowed::contains)
+                        .distinct()
+                        .collect(Collectors.toList());
+            }
         }
-        if (requestedKbIds == null || requestedKbIds.isEmpty()) {
-            // 未指定范围 → 用可见白名单填充，杜绝空 kbIds 退化成全库检索
-            return new ArrayList<>(allowed);
+
+        // 应用侧范围收窄（N2）：跨系统代人调用携带 kb: scope 时，即便映射为 admin，
+        // 也必须把检索范围收敛到应用声明的 KB；交集为空一律用哨兵，杜绝退化全库。
+        return narrowByApplicationScope(userAuthorized);
+    }
+
+    /**
+     * 当前身份是否声明了应用侧 KB 范围（N2）。
+     *
+     * <p>供检索/问答入口判断：仅当为真时，管理员才不能提前放行、必须走收窄；
+     * 普通内部管理员保持原有的提前 return 语义（行为零变化）。</p>
+     */
+    public boolean hasApplicationScope() {
+        if (unifiedIdentityProvider == null) {
+            return false;
         }
-        // 指定范围 → 与白名单求交集，剔除越权 kbId（保序、去重）
-        List<Long> result = requestedKbIds.stream()
-                .filter(allowed::contains)
+        UnifiedIdentity identity = unifiedIdentityProvider.getCurrentIdentity();
+        return identity != null && identity.hasDeclaredKbScope();
+    }
+
+    /**
+     * 按当前身份声明的应用范围收窄检索白名单（N2）。
+     *
+     * <p>仅当 {@link UnifiedIdentity#hasDeclaredKbScope()} 为真（跨系统 JWT 显式声明了
+     * {@code kb:<id>} scope）时生效；否则原样返回，完全保持存量行为。</p>
+     *
+     * @param userAuthorized 用户级权限收敛后的 kbIds；null 代表管理员未指定范围（全库）
+     * @return 收窄后的 kbIds，绝不为 null/空（用 {@link #NO_ACCESS_SENTINEL} 兜底）
+     */
+    private List<Long> narrowByApplicationScope(List<Long> userAuthorized) {
+        if (unifiedIdentityProvider == null) {
+            return userAuthorized;
+        }
+        UnifiedIdentity identity = unifiedIdentityProvider.getCurrentIdentity();
+        if (identity == null || !identity.hasDeclaredKbScope()) {
+            return userAuthorized;
+        }
+
+        Set<Long> appAllowed = new LinkedHashSet<>(identity.getAllowedKbIds());
+        // 管理员未指定范围 = 全库候选，需从应用声明的白名单生成实际候选
+        List<Long> candidates = (userAuthorized == null || userAuthorized.isEmpty())
+                ? new ArrayList<>(appAllowed)
+                : userAuthorized;
+
+        List<Long> result = candidates.stream()
+                .filter(appAllowed::contains)
                 .distinct()
                 .collect(Collectors.toList());
-        // 交集为空同样不能返回空列表（否则下游全库检索）
-        return result.isEmpty() ? List.of(NO_ACCESS_SENTINEL) : result;
+
+        if (result.isEmpty()) {
+            LOGGER.warn("【知识库授权】应用范围收窄后无命中，返回无命中哨兵 | system={} | appAllowed={}",
+                    identity.getExternalSystemId(), appAllowed);
+            return List.of(NO_ACCESS_SENTINEL);
+        }
+        LOGGER.debug("【知识库授权】应用范围收窄：候选={} → 结果={}", candidates, result);
+        return result;
     }
 
     /**

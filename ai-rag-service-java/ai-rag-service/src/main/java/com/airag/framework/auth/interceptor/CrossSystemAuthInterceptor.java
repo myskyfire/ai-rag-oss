@@ -137,15 +137,58 @@ public class CrossSystemAuthInterceptor implements HandlerInterceptor {
         }
 
         UnifiedIdentity identity = buildIdentity(systemId, externalUserId, internalUserId, "service-jwt");
-        // Token 携带的 scopes/permissions（阶段2）
+        // Token 携带的 scopes：从"仅审计留痕"升级为真正参与权限收窄（N2）
         Object scopes = result.claims().get("scopes");
-        if (scopes != null) {
-            LOGGER.info("JWT scopes（当前用于审计留痕）：{}", scopes);
-        }
-        LOGGER.info("解析跨系统JWT成功：systemId={}, externalUserId={}, internalUserId={}, teamId={}, role={}",
+        applyScopes(identity, scopes, systemId);
+        LOGGER.info("解析跨系统JWT成功：systemId={}, externalUserId={}, internalUserId={}, teamId={}, role={}, "
+                        + "scopeEnforcement={}, allowedKbIds={}",
                 systemId, externalUserId, internalUserId,
-                identity.getInternalTeamId(), identity.getInternalUserRole());
+                identity.getInternalTeamId(), identity.getInternalUserRole(),
+                identity.isScopeEnforcementEnabled(), identity.getAllowedKbIds());
         return identity;
+    }
+
+    /**
+     * 将 JWT 的 scopes 声明应用到身份，用于应用侧范围收窄（N2）。
+     *
+     * <p>scope 语法：{@code kb:<数字ID>} 声明"本应用被允许访问该 KB"。只要 scopes 中出现
+     * 任意 {@code kb:} 声明，即对该身份启用收窄；检索白名单须与 allowedKbIds 求交，
+     * 没有 {@code kb:} 声明则保持向后兼容（不收窄、沿用用户自身权限）。</p>
+     *
+     * <p>解析对多种 claim 形态鲁棒：JSON 数组被最小化解析器降级为字符串（如
+     * {@code ["kb:1","kb:2"]}）、逗号分隔字符串、或原生 List，统一用正则抽取
+     * {@code kb:(\d+)}。</p>
+     */
+    private static void applyScopes(UnifiedIdentity identity, Object scopes, String systemId) {
+        if (scopes == null) {
+            return;
+        }
+        String raw = scopes instanceof java.util.Collection<?> coll
+                ? coll.toString()
+                : String.valueOf(scopes);
+        java.util.regex.Matcher matcher =
+                java.util.regex.Pattern.compile("kb:(\\d+)").matcher(raw);
+        java.util.LinkedHashSet<Long> allowedKbIds = new java.util.LinkedHashSet<>();
+        while (matcher.find()) {
+            try {
+                allowedKbIds.add(Long.parseLong(matcher.group(1)));
+            } catch (NumberFormatException ignored) {
+                // 超出 long 范围的非法 kb id 声明忽略，不放大权限
+            }
+        }
+        if (!allowedKbIds.isEmpty()) {
+            identity.setScopeEnforcementEnabled(true);
+            identity.setAllowedKbIds(new java.util.ArrayList<>(allowedKbIds));
+            LOGGER.info("跨系统身份启用应用范围收窄：systemId={} | allowedKbIds={}", systemId, allowedKbIds);
+        } else {
+            // 保留原始 scopes 供审计留痕/能力判定，但不启用 KB 收窄
+            LOGGER.info("JWT scopes（审计留痕，未含 kb: 声明不收窄）：systemId={} | scopes={}", systemId, raw);
+        }
+        if (scopes instanceof java.util.List<?> list) {
+            identity.setScopes(list.stream().map(String::valueOf).toList());
+        } else {
+            identity.setScopes(java.util.List.of(raw));
+        }
     }
 
     /** 无副作用地从 JWT payload 提取 systemId，用于查找验签密钥。 */

@@ -1,4 +1,4 @@
--- V1.0.0__init_kb_task.sql
+-- V1.0.0.1__init_kb_task.sql
 -- kb_task 表完整 DDL，与 Python MySQLClient.CREATE_TASK_TABLE_SQL 对齐。
 -- 适用环境: MySQL 8.0+, 字符集 utf8mb4
 

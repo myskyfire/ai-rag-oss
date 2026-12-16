@@ -56,4 +56,33 @@ class QueryRouteResolverTest {
         assertFalse(decision.negation());
         assertEquals(List.of(), decision.subQueries());
     }
+
+    @Test
+    void expertModeIsExplicitOptInAndNeverAutoRouted() {
+        // 显式 EXPERT → L3
+        Decision expert = QueryRouteResolver.resolve("A 和 B 分别是什么", "EXPERT");
+        assertEquals(Tier.L3, expert.tier());
+        assertTrue(expert.reason().contains("EXPERT"));
+
+        // 同样的查询走 AUTO 不会自动进入 L3
+        Decision auto = QueryRouteResolver.resolve("A 和 B 分别是什么", "AUTO");
+        assertTrue(auto.tier() != Tier.L3, "专家模式不进 AUTO 自动路由");
+
+        // 大小写不敏感
+        assertEquals(Tier.L3, QueryRouteResolver.resolve("单意图查询", "expert").tier());
+    }
+
+    @Test
+    void expertModeCarriesSubQueriesAsChainSeeds() {
+        Decision expert = QueryRouteResolver.resolve("向量召回和 BM25 召回分别用什么载体", "EXPERT");
+        assertEquals(Tier.L3, expert.tier());
+        assertEquals(2, expert.subQueries().size(), "L3 保留子问题作为追链种子");
+    }
+
+    @Test
+    void illegalModeFallsBackToAutoNotL3() {
+        Decision decision = QueryRouteResolver.resolve("简单查询", "NO_SUCH_MODE");
+        assertTrue(decision.tier() != Tier.L3, "非法值按 AUTO 处理，不应落到 L3");
+        assertEquals(Tier.L0, decision.tier());
+    }
 }

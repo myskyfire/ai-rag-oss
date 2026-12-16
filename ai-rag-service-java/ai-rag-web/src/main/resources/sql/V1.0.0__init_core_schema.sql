@@ -10,8 +10,8 @@
 --   表顺序按依赖关系排列：组织 -> 知识库 -> 知识对象 -> 分片 -> 附属。
 --
 --   以下表不在此文件中，已由对应迁移创建：
---     kb_task                       -> V1.0.0__init_kb_task.sql
---     log_query                     -> V1.0.0__init_log_query.sql
+--     kb_task                       -> V1.0.0.1__init_kb_task.sql
+--     log_query                     -> V1.0.0.2__init_log_query.sql
 --     kb_relationship_source        -> V1.11.0__add_relationship_source_sync_history.sql
 --     kb_relationship_sync_history  -> V1.11.0__add_relationship_source_sync_history.sql
 -- =====================================================

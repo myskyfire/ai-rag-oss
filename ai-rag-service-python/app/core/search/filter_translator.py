@@ -28,9 +28,10 @@ FILTER_WHITELIST = {
 # 过滤操作符白名单
 FILTER_OPERATOR_WHITELIST = {
     "eq",                 # 等值匹配
-    "in",                 # 列表匹配
+    "in",                 # 列表匹配（OR 语义）
     "range",              # 范围匹配（仅时间范围字段）
     "contains",           # 包含匹配（仅 tags 数组字段）
+    "all",                # 全部匹配（AND 语义，tags/teamIds 数组字段）
 }
 
 # 排序字段白名单
@@ -152,13 +153,32 @@ class FilterTranslator:
                     "match": {"any": value}
                 }
 
+        elif field == "teamIds":
+            # 映射到 kb_item_chunk.team_id（F1：白名单已声明，补齐实现）
+            if operator in ("in", "all") and isinstance(value, list):
+                return {"key": "team_id", "match": {"any": value}}
+            elif operator == "eq":
+                return {"key": "team_id", "match": {"value": value}}
+
+        elif field == "parentId":
+            # 映射到 kb_item_chunk.parent_id（F1：文件夹范围过滤）
+            if operator == "eq":
+                return {"key": "parent_id", "match": {"value": value}}
+
         elif field == "tags":
             # 映射到 kb_item_chunk.tags（数组字段）
-            if operator == "in" and isinstance(value, list):
-                return {
-                    "key": "tags",
-                    "match": {"any": value}
-                }
+            if isinstance(value, dict):
+                # 布尔组合（F11）：{all:[...], any:[...], not:[...]}（须先于 eq 判断）
+                return FilterTranslator._build_qdrant_tags_bool(value)
+            elif operator == "in" and isinstance(value, list):
+                # OR 语义：命中任意标签
+                return {"key": "tags", "match": {"any": value}}
+            elif operator in ("contains", "eq"):
+                # 单标签包含
+                return {"key": "tags", "match": {"value": value}}
+            elif operator == "all" and isinstance(value, list):
+                # AND 语义（F11）：每个标签都必须命中 → 多个 must 条件
+                return {"must": [{"key": "tags", "match": {"value": t}} for t in value]}
 
         elif field == "status":
             # 映射到 kb_item_chunk.status
@@ -176,11 +196,39 @@ class FilterTranslator:
                     "match": {"value": value}
                 }
 
+        elif field in ("createdAtRange", "updatedAtRange"):
+            # F1：补齐时间范围过滤（Qdrant payload range）
+            if operator == "range" and isinstance(value, dict):
+                rng: dict = {}
+                if "from" in value and value["from"] is not None:
+                    rng["gte"] = value["from"]
+                if "to" in value and value["to"] is not None:
+                    rng["lte"] = value["to"]
+                if rng:
+                    key = "created_at" if field == "createdAtRange" else "updated_at"
+                    return {"key": key, "range": rng}
+
         elif field == "extAttrs":
             return FilterTranslator._build_qdrant_ext_attrs_condition(value)
 
         logger.debug("【Qdrant过滤】暂不支持的字段组合 | field=%s | operator=%s", field, operator)
         return None
+
+    @staticmethod
+    def _build_qdrant_tags_bool(value: dict) -> dict | None:
+        """F11：标签布尔组合 {all:[...], any:[...], not:[...]} → Qdrant must/should/must_not。"""
+        must = [{"key": "tags", "match": {"value": t}} for t in (value.get("all") or [])]
+        any_tags = value.get("any") or []
+        not_tags = value.get("not") or []
+        clause: dict = {}
+        if must:
+            clause["must"] = must
+        if any_tags:
+            clause["should"] = [{"key": "tags", "match": {"value": t}} for t in any_tags]
+            clause["min_should"] = 1
+        if not_tags:
+            clause["must_not"] = [{"key": "tags", "match": {"value": t}} for t in not_tags]
+        return clause if clause else None
 
     @staticmethod
     def _build_qdrant_ext_attrs_condition(value: Any) -> dict | None:
@@ -245,10 +293,29 @@ class FilterTranslator:
             elif operator == "eq":
                 return {"term": {"kb_id": {"value": value}}}
 
+        elif field == "teamIds":
+            # F1：补齐 team_id 过滤
+            if operator in ("in", "all") and isinstance(value, list):
+                return {"terms": {"team_id": value}}
+            elif operator == "eq":
+                return {"term": {"team_id": {"value": value}}}
+
+        elif field == "parentId":
+            # F1：文件夹范围过滤
+            if operator == "eq":
+                return {"term": {"parent_id": {"value": value}}}
+
         elif field == "tags":
             # 映射到 tags 字段（keyword 数组）
-            if operator == "in" and isinstance(value, list):
+            if isinstance(value, dict):
+                return FilterTranslator._build_opensearch_tags_bool(value)
+            elif operator == "in" and isinstance(value, list):
                 return {"terms": {"tags": value}}
+            elif operator in ("contains", "eq"):
+                return {"term": {"tags": {"value": value}}}
+            elif operator == "all" and isinstance(value, list):
+                # AND 语义（F11）：每个标签 term 都必须命中
+                return {"bool": {"must": [{"term": {"tags": {"value": t}}} for t in value]}}
 
         elif field == "status":
             # 映射到 status 字段
@@ -260,19 +327,34 @@ class FilterTranslator:
             if operator == "eq":
                 return {"term": {"visibility": {"value": value}}}
 
-        elif field == "createdAtRange":
-            # 时间范围过滤
+        elif field in ("createdAtRange", "updatedAtRange"):
+            # 时间范围过滤（F1：补齐 updatedAtRange）
             if operator == "range" and isinstance(value, dict):
                 range_filter = {}
-                if "from" in value:
+                if "from" in value and value["from"] is not None:
                     range_filter["gte"] = value["from"]
-                if "to" in value:
+                if "to" in value and value["to"] is not None:
                     range_filter["lte"] = value["to"]
                 if range_filter:
-                    return {"range": {"created_at": range_filter}}
+                    key = "created_at" if field == "createdAtRange" else "updated_at"
+                    return {"range": {key: range_filter}}
 
         elif field == "extAttrs":
             return FilterTranslator._build_opensearch_ext_attrs_condition(value)
 
         logger.debug("【OpenSearch过滤】暂不支持的字段组合 | field=%s | operator=%s", field, operator)
         return None
+
+    @staticmethod
+    def _build_opensearch_tags_bool(value: dict) -> dict | None:
+        """F11：标签布尔组合 → OpenSearch bool 子句。"""
+        must = [{"term": {"tags": {"value": t}}} for t in (value.get("all") or [])]
+        any_tags = value.get("any") or []
+        not_tags = value.get("not") or []
+        clause: dict = {"must": must} if must else {}
+        if any_tags:
+            clause["should"] = [{"term": {"tags": {"value": t}}} for t in any_tags]
+            clause["minimum_should_match"] = 1
+        if not_tags:
+            clause["must_not"] = [{"term": {"tags": {"value": t}}} for t in not_tags]
+        return {"bool": clause} if clause else None

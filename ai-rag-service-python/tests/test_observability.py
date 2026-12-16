@@ -97,3 +97,48 @@ def test_failed_export_does_not_raise(monkeypatch: pytest.MonkeyPatch) -> None:
     span = obs.start("gen_ai.embeddings", "CLIENT")
     obs.finish(span)
     assert obs.failed == 1
+
+
+def test_sampling_rate_zero_drops_export(monkeypatch: pytest.MonkeyPatch) -> None:
+    """G5：采样率 0 时 span 仍创建完成，但不导出，业务链路不受影响。"""
+    monkeypatch.setenv("RAG_OBSERVABILITY_ENABLED", "true")
+    monkeypatch.setenv("RAG_OBSERVABILITY_SAMPLE_RATE", "0")
+    monkeypatch.setenv("RAG_OBSERVABILITY_OTLP_ENDPOINT", "http://unused/otel")
+    observed = []
+
+    def fake_urlopen(req: Request, timeout: int):
+        observed.append(req)
+        raise OSError("should not be called")
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    obs = Observability()
+    span = obs.start("gen_ai.chat", "CLIENT", "t-sample-0")
+    assert span.enabled is True
+    assert span.sampled is False
+    obs.finish(span)
+    assert obs.exported == 0
+    assert observed == []
+
+
+def test_sampling_rate_one_exports(monkeypatch: pytest.MonkeyPatch) -> None:
+    """G5：采样率 1（默认）时 span 正常导出，行为与采样前一致。"""
+    monkeypatch.setenv("RAG_OBSERVABILITY_ENABLED", "true")
+    monkeypatch.setenv("RAG_OBSERVABILITY_SAMPLE_RATE", "1.0")
+    monkeypatch.setenv("RAG_OBSERVABILITY_OTLP_ENDPOINT", "http://collector.local/otel")
+
+    class FakeResp:
+        def read(self):
+            return b""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: FakeResp())
+    obs = Observability()
+    span = obs.start("gen_ai.chat", "CLIENT", "t-sample-1")
+    assert span.sampled is True
+    obs.finish(span)
+    assert obs.exported == 1

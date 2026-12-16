@@ -6,6 +6,7 @@ import com.airag.common.response.PageVO;
 import com.airag.infrastructure.entity.AuditLogEntity;
 import com.airag.infrastructure.mapper.AuditLogMapper;
 import java.time.LocalDateTime;
+import java.util.List;
 import org.springframework.stereotype.Repository;
 
 /**
@@ -63,5 +64,28 @@ public class AuditLogRepository {
         Page<AuditLogEntity> p = new Page<>(pageNo, pageSize);
         Page<AuditLogEntity> result = auditLogMapper.selectPage(p, qw);
         return PageVO.of(pageNo, pageSize, result.getTotal(), result.getRecords());
+    }
+
+    /**
+     * G10 统一视图：按 traceId 查审计记录（限量，只读低敏字段）。
+     */
+    public List<AuditLogEntity> findByTraceId(String traceId, int limit) {
+        LambdaQueryWrapper<AuditLogEntity> qw = new LambdaQueryWrapper<>();
+        qw.eq(AuditLogEntity::getTraceId, traceId)
+          .orderByDesc(AuditLogEntity::getCreatedAt)
+          .last("LIMIT " + Math.max(1, limit));
+        return auditLogMapper.selectList(qw);
+    }
+
+    /**
+     * G7 审计保留期：删除 created_at 早于 cutoff 的记录（分批 LIMIT 防长事务）。
+     *
+     * @return 本批删除条数；0 表示该时间窗已清空或无过期记录
+     */
+    public int deleteBefore(LocalDateTime cutoff, int batchSize) {
+        LambdaQueryWrapper<AuditLogEntity> qw = new LambdaQueryWrapper<>();
+        qw.lt(AuditLogEntity::getCreatedAt, cutoff);
+        qw.last("LIMIT " + Math.max(1, batchSize));
+        return auditLogMapper.delete(qw);
     }
 }

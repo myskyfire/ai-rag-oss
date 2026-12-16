@@ -58,6 +58,15 @@ public class ApiPushItemCommand {
     @Size(max = 64, message = "externalVersion must not exceed 64 characters")
     private String externalVersion;
 
+    /**
+     * Q2：单调同步序号（可选，按 sourceRef 递增）。
+     *
+     * <p>一旦某 sourceRef 使用过序号，后续推送的序号必须严格大于已接受的最大序号；
+     * 小于等于的视为乱序旧数据拒收，避免旧版本覆盖新版本。未携带则不做序号校验，
+     * 保持向后兼容。</p>
+     */
+    private Long syncSeq;
+
     /** 结构化扩展属性（白名单校验：最多 16 个键）。 */
     private Map<String, Object> extAttrs;
 
@@ -99,6 +108,8 @@ public class ApiPushItemCommand {
 
     public String getExternalVersion() { return externalVersion; }
     public void setExternalVersion(String externalVersion) { this.externalVersion = externalVersion; }
+    public Long getSyncSeq() { return syncSeq; }
+    public void setSyncSeq(Long syncSeq) { this.syncSeq = syncSeq; }
 
     public Map<String, Object> getExtAttrs() { return extAttrs; }
     public void setExtAttrs(Map<String, Object> extAttrs) { this.extAttrs = extAttrs; }

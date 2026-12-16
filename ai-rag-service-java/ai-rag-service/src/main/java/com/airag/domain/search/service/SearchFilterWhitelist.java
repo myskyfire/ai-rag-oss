@@ -41,6 +41,7 @@ public class SearchFilterWhitelist {
         add("in");                  // 列表匹配
         add("range");               // 范围匹配（仅时间范围字段）
         add("contains");            // 包含匹配（仅 tags 数组字段）
+        add("all");                 // 全部匹配（AND 语义，tags/teamIds 数组字段）
     }});
 
     /** 允许的排序字段白名单*/
@@ -51,6 +52,7 @@ public class SearchFilterWhitelist {
         add("createdAt");           // 创建时间
         add("verified");            // 验证标记
         add("referenceCount");      // 引用计数
+        add("authority");           // E3：权威度（ext_attrs.authority，[0,1]）
     }});
 
     /**

@@ -119,8 +119,10 @@ public class SearchUseCase {
         normalizeItemScope(request);
 
         // 缓存键必须在 knowledgeBaseIds / itemIds 归一化之后计算，否则同一逻辑请求会算出不同键。
+        // L3 专家模式不写/不读缓存（证据追链含定向召回，非确定性结果不应固化；设计文档 §6）。
         String cacheKey = resolveCacheKey(request);
-        boolean cacheUsed = cacheKey != null;
+        boolean expertMode = "EXPERT".equalsIgnoreCase(request.getQueryMode());
+        boolean cacheUsed = cacheKey != null && !expertMode;
 
         if (cacheUsed) {
             SearchResponse cached = cacheGateway.get(cacheKey, SearchResponse.class);
@@ -361,8 +363,10 @@ public class SearchUseCase {
      */
     private void applyAuthorizationFilter(SearchRequest request) {
         SearchPermissionFilterService.SearchPermissionFilter filter = permissionFilterService.buildSearchFilter();
-        if (filter.isAdmin()) {
-            return; // 管理员可检索全部
+        // 管理员提前 return 仅在"无应用范围声明"时成立：跨系统代入声明了 kb: scope 时，
+        // 即便映射为 admin 也必须走白名单收窄（N2），否则提前 return 会绕过应用范围约束。
+        if (filter.isAdmin() && !permissionFilterService.hasApplicationScope()) {
+            return;
         }
         List<Long> requestedIds = request.getKnowledgeBaseIds();
         List<Long> authorizedIds = permissionFilterService.resolveAuthorizedKbIds(filter, requestedIds);

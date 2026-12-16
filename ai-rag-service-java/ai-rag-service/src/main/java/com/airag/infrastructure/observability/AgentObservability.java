@@ -1,6 +1,7 @@
 package com.airag.infrastructure.observability;
 
 import com.airag.common.trace.TraceIdHolder;
+import com.airag.common.trace.TraceMetadataHolder;
 import tools.jackson.databind.ObjectMapper;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -59,6 +60,12 @@ public class AgentObservability {
     @Value("${rag.observability.capture-content:false}")
     private boolean captureContent;
 
+    /** G5 采样率 0..1：有父 span 继承父决策，无父按比例采样；只影响 trace 上报。 */
+    @Value("${rag.observability.sample-rate:1.0}")
+    private double sampleRate = 1.0D;
+
+    private final java.util.concurrent.ThreadLocalRandom sampler = java.util.concurrent.ThreadLocalRandom.current();
+
     /** Langfuse Score API：从 OTLP endpoint 派生 base URL；单独 Basic auth 凭据。 */
     @Value("${rag.observability.scores-enabled:false}")
     private boolean scoresEnabled;
@@ -97,13 +104,73 @@ public class AgentObservability {
             parent == null ? null : parent.getSpanId(),
             name,
             kind == null ? "INTERNAL" : kind);
+        // G5 ParentBased：有父继承父采样决策，root 按比例采样
+        span.setSampled(parent == null ? decideByRate() : parent.isSampled());
+        // G8：合并业务 trace 元数据（先写业务 KV，调用方后置的 gen_ai.* 内置 attr 覆盖同名键 → 内置优先）
+        attachBusinessMetadata(span);
         stack.push(span);
         return span;
+    }
+
+    /** G8：把请求级业务 KV 合并到 span，带 rag.meta. 前缀避免与内置语义字段混淆。 */
+    private void attachBusinessMetadata(GenAiSpan span) {
+        if (TraceMetadataHolder.isEmpty()) {
+            return;
+        }
+        try {
+            TraceMetadataHolder.snapshot().forEach((k, v) -> span.attr("rag.meta." + k, v));
+        } catch (RuntimeException e) {
+            LOGGER.debug("observability metadata attach failed | reason={}", e.getMessage());
+        }
+    }
+
+    /** G5 采样决策：sampleRate<=0 全丢弃，>=1 全采，否则按比例。 */
+    private boolean decideByRate() {
+        if (sampleRate >= 1.0D) {
+            return true;
+        }
+        if (sampleRate <= 0.0D) {
+            return false;
+        }
+        return sampler.nextDouble() < sampleRate;
     }
 
     /** 当前活跃 span（供工具方法在异步线程里显式挂靠）。 */
     public GenAiSpan current() {
         return spanStack.get().peek();
+    }
+
+    /**
+     * 以显式父 span 开始一个 span（G2 异步 trace 续接）。
+     *
+     * <p>用于工具方法在 SSE 异步线程 / 跨线程回调里挂靠请求根 span：这些线程没有继承
+     * {@code spanStack} 的 ThreadLocal，普通 {@link #start(String, String, String)} 会降级为
+     * 并列 root。调用方把根 span 的 traceId/spanId 经 toolContext 传入，即可重建父子链。</p>
+     *
+     * <p>本方法不会把新 span 压入当前线程栈（避免污染异步线程的栈），由调用方在结束时
+     * 显式 {@link #finish(GenAiSpan)} / {@link #fail(GenAiSpan, String)}。</p>
+     *
+     * @param name          span 名
+     * @param kind          OTel span kind
+     * @param traceId       显式 traceId（项目单一口径 X-Trace-Id 映射值）；空则取 ThreadLocal
+     * @param parentSpanId  显式父 spanId；空则降级为 root（等价于普通 start）
+     */
+    public GenAiSpan startWithParent(String name, String kind, String traceId, String parentSpanId) {
+        if (!enabled) {
+            return GenAiSpan.disabled(name);
+        }
+        String tid = ObservabilityIds.traceId(
+            traceId != null && !traceId.isBlank() ? traceId : TraceIdHolder.getOrCreate());
+        GenAiSpan span = new GenAiSpan(
+            tid,
+            ObservabilityIds.newSpanId(),
+            parentSpanId == null || parentSpanId.isBlank() ? null : parentSpanId,
+            name,
+            kind == null ? "INTERNAL" : kind);
+        // 显式挂靠的异步工具 span 无本地父对象可读，按全局比例采样（默认 1.0 全采）
+        span.setSampled(decideByRate());
+        attachBusinessMetadata(span);
+        return span;
     }
 
     /** 结束并导出 span；失败只记日志，绝不影响业务主流程。 */
@@ -119,6 +186,10 @@ public class AgentObservability {
             }
             span.finishOkIfNeeded();
             span.setSequence(dropped.incrementAndGet());
+            // G5：未命中采样的 span 仍完成出栈（父子链一致），只是不导出
+            if (!span.isSampled()) {
+                return;
+            }
             if (otlpEndpoint == null || otlpEndpoint.isBlank()) {
                 return;
             }

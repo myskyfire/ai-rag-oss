@@ -23,6 +23,8 @@ import org.springframework.stereotype.Component;
 public class TraceIdFilter implements Filter {
 
     private static final String HEADER_TRACE_ID = "X-Trace-Id";
+    /** G8：业务自定义 trace 元数据头（标量 KV，≤32 key） */
+    private static final String HEADER_METADATA = "X-Langfuse-Metadata";
 
     @Override
     public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
@@ -36,6 +38,12 @@ public class TraceIdFilter implements Filter {
             traceId = java.util.UUID.randomUUID().toString();
         }
         TraceIdHolder.set(traceId);
+        // G8：解析业务元数据（解析失败降级为空，不影响主链路）
+        try {
+            TraceMetadataHolder.set(TraceMetadataParser.parse(httpRequest.getHeader(HEADER_METADATA)));
+        } catch (RuntimeException ignored) {
+            TraceMetadataHolder.set(java.util.Collections.emptyMap());
+        }
 
         // 回传响应头
         httpResponse.setHeader(HEADER_TRACE_ID, traceId);
@@ -44,6 +52,7 @@ public class TraceIdFilter implements Filter {
             chain.doFilter(request, response);
         } finally {
             TraceIdHolder.clear();
+            TraceMetadataHolder.clear();
         }
     }
 }

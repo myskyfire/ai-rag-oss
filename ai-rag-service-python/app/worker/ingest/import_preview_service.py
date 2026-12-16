@@ -116,6 +116,7 @@ class ImportPreviewService:
             title_priority_enabled=cfg.get("titlePriorityEnabled", True),
             file_ext=filename.rsplit(".", 1)[-1].lower() if "." in filename else "",
             file_name=filename,
+            source_page_backfill=cfg.get("sourcePageBackfillEnabled", False),
         )
         valid_chunks = self._quality_checker.check(chunks)
         if not valid_chunks:

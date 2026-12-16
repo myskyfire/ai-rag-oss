@@ -29,6 +29,12 @@ public class AuditLogFilter implements Filter {
         "password", "secret", "token", "apiKey", "accessKey", "credential"
     };
 
+    private final AuditDeniedRecorder deniedRecorder;
+
+    public AuditLogFilter(AuditDeniedRecorder deniedRecorder) {
+        this.deniedRecorder = deniedRecorder;
+    }
+
     @Override
     public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
             throws IOException, ServletException {
@@ -48,6 +54,10 @@ public class AuditLogFilter implements Filter {
             long latencyMs = System.currentTimeMillis() - startMs;
             AUDIT.info("method={} uri={} query={} status={} latencyMs={} ip={} traceId={}",
                     method, uri, query, status, latencyMs, clientIp, traceId);
+            // G1：鉴权拒绝（401/403）落 denied 审计，覆盖 Filter/拦截器层失败（开关关闭时为空操作）
+            if (deniedRecorder != null) {
+                deniedRecorder.recordIfDenied(httpRequest, status, latencyMs);
+            }
         }
     }
 

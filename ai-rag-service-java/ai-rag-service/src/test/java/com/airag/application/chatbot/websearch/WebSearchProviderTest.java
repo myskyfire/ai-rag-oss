@@ -81,6 +81,34 @@ class WebSearchProviderTest {
         assertEquals("https://example.com", r.get(0).getUrl());
     }
 
+    @Test
+    void externalProviderAppearsInDropdownWithoutMainlineChange() {
+        WebSearchProvider custom = new WebSearchProvider() {
+            @Override
+            public String type() {
+                return "my-company-search";
+            }
+
+            @Override
+            public boolean requiresApiKey() {
+                return true;
+            }
+
+            @Override
+            public List<WebSearchResult> search(WebSearchConfig config, String query, int maxResults) {
+                return List.of();
+            }
+        };
+        WebSearchProviderRegistry registry = new WebSearchProviderRegistry(List.of(
+                new TavilyProvider(), new SearXngProvider(), new BingProvider(),
+                new GoogleProvider(), new DuckDuckGoProvider(), new ZhipuProvider(), custom));
+
+        assertEquals(7, registry.listTypes().size(), "外部实现应自动出现在下拉，无需改注册表代码");
+        assertTrue(registry.listTypes().stream()
+                .anyMatch(t -> t.type().equals("my-company-search") && t.description().contains("外部扩展")));
+        assertTrue(registry.get("MY-COMPANY-SEARCH") == custom);
+    }
+
     @SuppressWarnings("unchecked")
     private List<WebSearchResult> invokeParse(AbstractHttpProvider p, String json) throws Exception {
         Method m = AbstractHttpProvider.class.getDeclaredMethod("parseResults", String.class, int.class);

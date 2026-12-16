@@ -1,4 +1,4 @@
--- V1.0.0__init_log_query.sql
+-- V1.0.0.2__init_log_query.sql
 -- 查询日志表，记录检索与问答日志，用于评估、审计和调优。
 
 CREATE TABLE IF NOT EXISTS log_query (

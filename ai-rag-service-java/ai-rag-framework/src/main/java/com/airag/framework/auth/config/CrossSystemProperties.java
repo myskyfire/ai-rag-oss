@@ -36,8 +36,36 @@ public class CrossSystemProperties {
     /** JWT 时钟偏差容忍（秒），默认 60 */
     private long jwtClockSkewSeconds = 60;
 
-    /** 是否保留阶段1简单三段 Token（{systemId}:{externalUserId}:{internalUserId}），默认 true 兼容存量调用方 */
-    private boolean legacySimpleTokenEnabled = true;
+    /**
+     * 是否保留阶段1简单三段 Token（{systemId}:{externalUserId}:{internalUserId}）。
+     *
+     * <p>标准做法：默认关闭。简单 Token 无需验签，且调用方可自签任意 internalUserId，
+     * 历史上仅允许映射到 admin(0)，构成"白名单内系统即可拿到管理员视线"的万能钥匙。
+     * 仅当存量调用方尚未迁移到 HS256 JWT 时，才显式配置为 true 临时兼容。</p>
+     */
+    private boolean legacySimpleTokenEnabled = false;
+
+    /** 短效服务 Token 换取端点是否启用（N1）。默认关闭，需显式开启并配好 client-secret。 */
+    private boolean serviceTokenExchangeEnabled = false;
+
+    /** 短效服务 Token 有效期（秒），默认 300（5 分钟）。 */
+    private long serviceTokenTtlSeconds = 300;
+
+    public boolean isServiceTokenExchangeEnabled() {
+        return serviceTokenExchangeEnabled;
+    }
+
+    public void setServiceTokenExchangeEnabled(boolean serviceTokenExchangeEnabled) {
+        this.serviceTokenExchangeEnabled = serviceTokenExchangeEnabled;
+    }
+
+    public long getServiceTokenTtlSeconds() {
+        return serviceTokenTtlSeconds;
+    }
+
+    public void setServiceTokenTtlSeconds(long serviceTokenTtlSeconds) {
+        this.serviceTokenTtlSeconds = serviceTokenTtlSeconds;
+    }
 
     public List<SystemConfig> getSystems() {
         return systems;
@@ -107,6 +135,19 @@ public class CrossSystemProperties {
     /**
      * 单个准入系统的配置。
      */
+    /**
+     * 按 clientId 查找系统配置（短效 token 换取端点用）。
+     */
+    public SystemConfig findByClientId(String clientId) {
+        if (clientId == null || clientId.isBlank()) {
+            return null;
+        }
+        return systems.stream()
+                .filter(s -> clientId.equals(s.getClientId()))
+                .findFirst()
+                .orElse(null);
+    }
+
     public static class SystemConfig {
         /** 系统标识（与 Token 中传递的 systemId 对应） */
         private String systemId;
@@ -114,6 +155,18 @@ public class CrossSystemProperties {
         private String systemName;
         /** 系统级 JWT 验签密钥（HS256），未配置时回退全局 rag.cross-system.jwt-secret */
         private String jwtSecret;
+        /** 换取短效 token 的 clientId（未配置则不支持换取） */
+        private String clientId;
+        /** 换取短效 token 的 clientSecret（明文配置，平台侧比对；生产应走密钥管理） */
+        private String clientSecret;
+        /**
+         * 外部身份映射：externalUserId → 声明权限范围。
+         *
+         * <p>换取端点据此校验 externalUserId 是否被授权，并回写 scopes。
+         * internalUserId 由本映射列表 {@code internalUserId} 权威声明，
+         * 调用方不可自报内部 ID（消除 N1"代人归属由调用方声称"的问题）。
+         */
+        private List<ExternalIdentity> externalIdentities = new ArrayList<>();
 
         public String getSystemId() {
             return systemId;
@@ -137,6 +190,74 @@ public class CrossSystemProperties {
 
         public void setJwtSecret(String jwtSecret) {
             this.jwtSecret = jwtSecret;
+        }
+
+        public String getClientId() {
+            return clientId;
+        }
+
+        public void setClientId(String clientId) {
+            this.clientId = clientId;
+        }
+
+        public String getClientSecret() {
+            return clientSecret;
+        }
+
+        public void setClientSecret(String clientSecret) {
+            this.clientSecret = clientSecret;
+        }
+
+        public List<ExternalIdentity> getExternalIdentities() {
+            return externalIdentities;
+        }
+
+        public void setExternalIdentities(List<ExternalIdentity> externalIdentities) {
+            this.externalIdentities = externalIdentities;
+        }
+
+        /** 按 externalUserId 查映射。 */
+        public ExternalIdentity findExternalIdentity(String externalUserId) {
+            if (externalUserId == null || externalUserId.isBlank()) {
+                return null;
+            }
+            return externalIdentities.stream()
+                    .filter(i -> externalUserId.equals(i.getExternalUserId()))
+                    .findFirst()
+                    .orElse(null);
+        }
+    }
+
+    /** 外部用户身份映射条目：外部 ID → 平台内部 ID + 授权范围。 */
+    public static class ExternalIdentity {
+        private String externalUserId;
+        /** 平台侧权威解析出的内部用户 ID（调用方不可自报） */
+        private Long internalUserId;
+        /** 该外部用户被授予的 scope，逗号分隔（如 kb:1,kb:2） */
+        private String scopes;
+
+        public String getExternalUserId() {
+            return externalUserId;
+        }
+
+        public void setExternalUserId(String externalUserId) {
+            this.externalUserId = externalUserId;
+        }
+
+        public Long getInternalUserId() {
+            return internalUserId;
+        }
+
+        public void setInternalUserId(Long internalUserId) {
+            this.internalUserId = internalUserId;
+        }
+
+        public String getScopes() {
+            return scopes;
+        }
+
+        public void setScopes(String scopes) {
+            this.scopes = scopes;
         }
     }
 }

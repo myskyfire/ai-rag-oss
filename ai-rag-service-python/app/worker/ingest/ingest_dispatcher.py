@@ -328,6 +328,7 @@ class IngestDispatcher:
             "embeddingModel", "embeddingDimension", "rerankerModel", "fileProcessingModel",
             "chunkStrategy", "chunkSize", "overlapSize", "chunkSeparator",
             "tableChunkStrategy", "faqChunkStrategy", "titlePriorityEnabled",
+            "sourcePageBackfillEnabled",
             "cleanLevel", "removeHeadersFooters", "removeTocNoise", "fixBrokenLines",
             "unifyFullwidthChars", "removeSpecialSymbols", "normalizeListMarkers",
             "removeDuplicateParagraphs",
@@ -350,6 +351,7 @@ class IngestDispatcher:
             table_chunk_strategy=config_snapshot.get("tableChunkStrategy", ""),
             faq_chunk_strategy=config_snapshot.get("faqChunkStrategy", ""),
             title_priority_enabled=config_snapshot.get("titlePriorityEnabled", True),
+            source_page_backfill_enabled=config_snapshot.get("sourcePageBackfillEnabled", False),
             clean_level=config_snapshot.get("cleanLevel", "standard"),
             remove_headers_footers=config_snapshot.get("removeHeadersFooters", True),
             remove_toc_noise=config_snapshot.get("removeTocNoise", True),
@@ -757,6 +759,7 @@ class IngestDispatcher:
             llm_endpoint=self._settings.model_services.llm_api_url,
             llm_model=self._settings.model_services.llm_model,
             llm_api_key=self._settings.model_services.llm_api_key or "",
+            source_page_backfill=runtime_config.source_page_backfill_enabled,
         )
         logger.info("【文档处理】分块完成 | task_code=%s | 块数=%d", task_code, len(chunks))
         await report("chunk", "running", 80, {"chunks": len(chunks)})

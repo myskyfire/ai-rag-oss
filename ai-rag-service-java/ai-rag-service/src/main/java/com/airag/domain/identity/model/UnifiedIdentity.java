@@ -39,6 +39,16 @@ public class UnifiedIdentity {
     private List<String> scopes;            // OAuth scopes (如 search/read/write)
     private List<String> permissions;       // 权限列表
 
+    // ========== 应用侧范围收窄（N2） ==========
+    /**
+     * 应用身份被允许访问的知识库 ID 集合。仅跨系统代人调用时由 JWT scopes 解析而来。
+     * null 表示"未声明应用范围"——不收窄、沿用用户自身权限（向后兼容）；
+     * 非 null（含空集合）表示"已声明范围"——检索白名单必须与此集合求交，空集合即全部拒绝。
+     */
+    private List<Long> allowedKbIds;
+    /** 是否启用应用范围收窄。默认关闭，需 JWT 显式声明 scope 才开启。 */
+    private boolean scopeEnforcementEnabled;
+
     // ========== 扩展信息 ==========
     private Map<String, Object> metadata;   // 扩展字段
 
@@ -138,6 +148,29 @@ public class UnifiedIdentity {
 
     public void setPermissions(List<String> permissions) {
         this.permissions = permissions;
+    }
+
+    public List<Long> getAllowedKbIds() {
+        return allowedKbIds;
+    }
+
+    public void setAllowedKbIds(List<Long> allowedKbIds) {
+        this.allowedKbIds = allowedKbIds;
+    }
+
+    public boolean isScopeEnforcementEnabled() {
+        return scopeEnforcementEnabled;
+    }
+
+    public void setScopeEnforcementEnabled(boolean scopeEnforcementEnabled) {
+        this.scopeEnforcementEnabled = scopeEnforcementEnabled;
+    }
+
+    /**
+     * 应用范围是否已声明（用于与"未声明=不收窄"区分）。
+     */
+    public boolean hasDeclaredKbScope() {
+        return scopeEnforcementEnabled && allowedKbIds != null;
     }
 
     public Map<String, Object> getMetadata() {

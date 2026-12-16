@@ -25,6 +25,8 @@ public final class GenAiSpan {
     private String statusMessage;
     private int sequence;
     private final boolean enabled;
+    /** G5 采样决策：false 表示本 span 不导出（父子链仍完整、spanId 仍分配）。 */
+    private boolean sampled = true;
 
     /** 开关关闭时的空 span：所有操作是 no-op，调用方无需写 if(enabled) 分支。 */
     public static GenAiSpan disabled(String name) {
@@ -74,6 +76,8 @@ public final class GenAiSpan {
     public boolean isEnabled() { return enabled; }
     public boolean isEnded() { return endNanos > 0; }
     public void setSequence(int sequence) { this.sequence = sequence; }
+    public boolean isSampled() { return sampled; }
+    public void setSampled(boolean sampled) { this.sampled = sampled; }
 
     public String getTraceId() { return traceId; }
     public String getSpanId() { return spanId; }

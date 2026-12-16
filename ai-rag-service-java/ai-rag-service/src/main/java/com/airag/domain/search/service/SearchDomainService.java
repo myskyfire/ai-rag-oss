@@ -3,13 +3,13 @@ package com.airag.domain.search.service;
 import com.airag.domain.model.service.ModelDomainService;
 import com.airag.domain.model.vo.ModelVO;
 import com.airag.domain.search.dto.SearchRequest;
+import com.airag.domain.search.port.LexicalStore;
 import com.airag.domain.search.port.VectorStore;
 import com.airag.domain.search.vo.SearchHitVO;
 import com.airag.domain.search.vo.SearchResponse;
 import com.airag.framework.config.ApiKeyResolver;
 import com.airag.infrastructure.entity.ItemChunkEntity;
 import com.airag.infrastructure.entity.KnowledgeItemEntity;
-import com.airag.infrastructure.gateway.OpenSearchGateway;
 import com.airag.infrastructure.gateway.PythonServiceGateway;
 import com.airag.infrastructure.observability.AgentObservability;
 import com.airag.infrastructure.observability.GenAiSpan;
@@ -106,10 +106,36 @@ public class SearchDomainService {
     @Value("${rag.search.routing.negation-recall-multiplier:2}")
     private int negationRecallMultiplier;
 
+    // ── L3 专家模式（证据追链，显式 opt-in + 默认关闭）──
+    /** 专家模式总开关：默认关闭，关闭时 queryMode=EXPERT 退化为 L2/L0 基线 */
+    @Value("${rag.search.expert.enabled:false}")
+    private boolean expertEnabled;
+    /** 最大追链轮次（硬上限 5） */
+    @Value("${rag.search.expert.max-rounds:3}")
+    private int expertMaxRounds;
+    /** 单轮最大追链动作数（线索数） */
+    @Value("${rag.search.expert.actions-per-round:2}")
+    private int expertActionsPerRound;
+    /** 墙钟超时（毫秒），超时立即降级回基线结果 */
+    @Value("${rag.search.expert.timeout-ms:3000}")
+    private long expertTimeoutMs;
+
     /** 无状态规则路由器；不注入 bean，避免破坏既有构造签名 */
     private final QueryRouteResolver queryRouteResolver = new QueryRouteResolver();
 
-    private final OpenSearchGateway openSearchGateway;
+    /** E1/E3：权威度排序加权工具（无状态，默认实例；Spring 存在同名 bean 时自动注入）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AuthorityWeighting authorityWeighting = new AuthorityWeighting();
+
+    /** G3 检索诊断节点：默认关闭，开启后把各阶段只读统计写到 rag.retrieval span。 */
+    @org.springframework.beans.factory.annotation.Value("${rag.observability.diagnostics-enabled:false}")
+    private boolean diagnosticsEnabled;
+
+    /** G3 诊断预览条数（top-N itemId:score，不落正文）。 */
+    @org.springframework.beans.factory.annotation.Value("${rag.observability.diagnostics-top-n:25}")
+    private int diagnosticsTopN = 25;
+
+    private final LexicalStore lexicalStore;
     private final VectorStore vectorStore;
     private final PythonServiceGateway pythonServiceGateway;
     private final KnowledgeItemRepository knowledgeItemRepository;
@@ -119,19 +145,19 @@ public class SearchDomainService {
     private final AgentObservability observability;
 
     /** 兼容既有单测的构造入口：不注入观测门面时用 no-op 实例（字段默认 false）。 */
-    public SearchDomainService(OpenSearchGateway openSearchGateway,
+    public SearchDomainService(LexicalStore lexicalStore,
                                VectorStore vectorStore,
                                PythonServiceGateway pythonServiceGateway,
                                KnowledgeItemRepository knowledgeItemRepository,
                                KnowledgeBaseRepository knowledgeBaseRepository,
                                ModelDomainService modelDomainService,
                                ApiKeyResolver apiKeyResolver) {
-        this(openSearchGateway, vectorStore, pythonServiceGateway, knowledgeItemRepository,
+        this(lexicalStore, vectorStore, pythonServiceGateway, knowledgeItemRepository,
             knowledgeBaseRepository, modelDomainService, apiKeyResolver, new AgentObservability());
     }
 
     @org.springframework.beans.factory.annotation.Autowired
-    public SearchDomainService(OpenSearchGateway openSearchGateway,
+    public SearchDomainService(LexicalStore lexicalStore,
                                VectorStore vectorStore,
                                PythonServiceGateway pythonServiceGateway,
                                KnowledgeItemRepository knowledgeItemRepository,
@@ -139,7 +165,7 @@ public class SearchDomainService {
                                ModelDomainService modelDomainService,
                                ApiKeyResolver apiKeyResolver,
                                AgentObservability observability) {
-        this.openSearchGateway = openSearchGateway;
+        this.lexicalStore = lexicalStore;
         this.vectorStore = vectorStore;
         this.pythonServiceGateway = pythonServiceGateway;
         this.knowledgeItemRepository = knowledgeItemRepository;
@@ -162,16 +188,19 @@ public class SearchDomainService {
             .attr("rag.search.mode", request.getSearchMode() == null ? "hybrid" : request.getSearchMode())
             .attr("rag.search.kb_count", request.getKnowledgeBaseIds() == null
                 ? 0 : request.getKnowledgeBaseIds().size())
-            .attr("rag.query.route", decision.tier().name())
+            .attr("rag.query.route", decision.tier() == QueryRouteResolver.Tier.L3
+                ? "EXPERT" : decision.tier().name())
             .attr("rag.query.route_reason", decision.reason());
         if (observability.captureContent() && request.getQuery() != null) {
             span.attr("gen_ai.prompt", request.getQuery().length() > 500
                 ? request.getQuery().substring(0, 500) : request.getQuery());
         }
         try {
-            SearchResponse response = doSearch(request, decision);
+            SearchResponse response = doSearch(request, decision, span);
             if (response != null) {
-                response.setQueryRoute(decision.tier().name());
+                // L3 对外回传 EXPERT（与 queryMode 取值一致），其余档位回传档位名
+                response.setQueryRoute(decision.tier() == QueryRouteResolver.Tier.L3
+                    ? "EXPERT" : decision.tier().name());
                 response.setRouteReason(decision.reason());
             }
             span.attr("rag.retrieval.hits", response == null || response.getHits() == null
@@ -191,7 +220,7 @@ public class SearchDomainService {
         return QueryRouteResolver.resolve(request.getQuery(), request.getQueryMode());
     }
 
-    private SearchResponse doSearch(SearchRequest request, QueryRouteResolver.Decision decision) {
+    private SearchResponse doSearch(SearchRequest request, QueryRouteResolver.Decision decision, GenAiSpan retrievalSpan) {
         long tStart = System.currentTimeMillis();
         long tRoute = 0, tRewrite = 0, tHyde = 0, tRecall = 0, tRerank = 0, tFresh = 0, tCtx = 0, tSort = 0;
         // P1 新增：参数验证
@@ -275,7 +304,7 @@ public class SearchDomainService {
         long rc0 = System.currentTimeMillis();
         // keyword 模式：单一 BM25 检索，保持最快路径
         if ("keyword".equalsIgnoreCase(searchMode)) {
-            hits = openSearchGateway.searchByQuery(request, effectiveQuery);
+            hits = lexicalStore.searchByQuery(request, effectiveQuery);
             // BM25 原始分数可能远超 1.0，需要归一化到 [0,1] 以便前端正确展示百分比
             normalizeScores(hits);
         } else {
@@ -314,12 +343,25 @@ public class SearchDomainService {
         }
 
         // 阶段 1：L2 agentic 多跳。规则拆分 + 有界轮次 + RRF 融合，不引入额外 LLM 调用。
-        if (decision.tier() == QueryRouteResolver.Tier.L2 && decision.subQueries().size() >= 2) {
+        // L3 专家模式以 L2 多跳结果为基线，再在其上做证据追链。
+        if ((decision.tier() == QueryRouteResolver.Tier.L2 || decision.tier() == QueryRouteResolver.Tier.L3)
+                && decision.subQueries().size() >= 2) {
             long ag0 = System.currentTimeMillis();
             hits = expandByAgenticSubQueries(request, hits, decision, searchMode, recallTopK,
                     intentPreset, effectiveWeightVector, effectiveWeightBm25, effectiveWeightTitle,
                     effectiveWeightEntity, effectiveWeightTag, effectiveMultiHitBonus);
             tRoute += System.currentTimeMillis() - ag0;
+        }
+
+        // L3 专家模式：证据追链（显式 opt-in + 默认关闭）。开关关闭时行为与既有档位一致。
+        // 追链走 multiRecallInJava（天然带 KB 权限过滤），全程墙钟超时 + 轮次预算熔断，
+        // 任一步失败保留当前证据降级返回，不把专家模式变成查询故障。
+        if (decision.tier() == QueryRouteResolver.Tier.L3 && expertEnabled) {
+            long ex0 = System.currentTimeMillis();
+            hits = expandByExpertEvidenceChain(request, hits, decision, effectiveQuery, searchMode,
+                    recallTopK, intentPreset, effectiveWeightVector, effectiveWeightBm25,
+                    effectiveWeightTitle, effectiveWeightEntity, effectiveWeightTag, effectiveMultiHitBonus);
+            tRoute += System.currentTimeMillis() - ex0;
         }
 
         // 阶段 1：否定/排除类查询的零成本排干扰。扩大召回后按对比锚点和排除词降权，再由末尾统一截断。
@@ -368,7 +410,53 @@ public class SearchDomainService {
                 tRoute, tRewrite, tHyde, tRecall, tRerank, tFresh, tCtx, tSort,
                 System.currentTimeMillis() - tStart, hits.size());
 
+        // G3 检索诊断节点：只读统计写到当前 rag.retrieval span，不额外发起检索/模型调用。
+        // 采样展示 top-N 的 itemId:score（默认 25），不落 chunk 正文（低敏约束）。
+        if (diagnosticsEnabled) {
+            attachRetrievalDiagnostics(retrievalSpan, tRoute, tRewrite, tRecall, tRerank, tFresh, tCtx, tSort, hits);
+        }
+
         return new SearchResponse(effectiveQuery, hits.size(), hits);
+    }
+
+    /**
+     * G3 检索诊断节点（只读统计）：把各阶段耗时、是否重排、结果池 top-N 写进当前 span。
+     *
+     * <p>严格只读：不触发任何额外检索或模型调用；top-N 只记 itemId:score，不落 chunk 正文。
+     * 当前 span 由 {@code observability.current()} 取得（doSearch 执行时 rag.retrieval 在栈顶）。</p>
+     */
+    private void attachRetrievalDiagnostics(GenAiSpan span, long tRoute, long tRewrite, long tRecall,
+                                            long tRerank, long tFresh, long tCtx, long tSort,
+                                            List<SearchHitVO> hits) {
+        if (span == null || !span.isEnabled()) {
+            return;
+        }
+        try {
+            span.attr("rag.diag.route_ms", tRoute)
+                .attr("rag.diag.rewrite_ms", tRewrite)
+                .attr("rag.diag.recall_ms", tRecall)
+                .attr("rag.diag.rerank_ms", tRerank)
+                .attr("rag.diag.freshness_ms", tFresh)
+                .attr("rag.diag.context_ms", tCtx)
+                .attr("rag.diag.sort_ms", tSort)
+                .attr("rag.diag.result_pool_size", hits == null ? 0 : hits.size());
+            span.attr("rag.diag.topn_id_score", formatDiagnosticsPreview(hits, diagnosticsTopN));
+        } catch (RuntimeException e) {
+            LOGGER.debug("retrieval diagnostics attach failed | reason={}", e.getMessage());
+        }
+    }
+
+    /** G3：top-N 的 itemId:score 预览（只读，不含 chunk 正文），包级可见便于单测。 */
+    static String formatDiagnosticsPreview(List<SearchHitVO> hits, int topN) {
+        int n = Math.max(0, Math.min(topN, hits == null ? 0 : hits.size()));
+        StringBuilder preview = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            if (i > 0) preview.append(',');
+            SearchHitVO h = hits.get(i);
+            preview.append(h.getItemId()).append(':')
+                .append(h.getScore() == null ? "0" : String.format(java.util.Locale.ROOT, "%.4f", h.getScore()));
+        }
+        return preview.toString();
     }
 
     /**
@@ -494,6 +582,159 @@ public class SearchDomainService {
             }
         }
         return rrfMerge(rounds, Math.max(topK * 2, 12));
+    }
+
+    /**
+     * L3 专家模式证据追链（规则驱动，无 LLM 依赖，显式 opt-in）。
+     *
+     * <p>以基线/L2 结果为证据池，按三个原子动作迭代找新证据：</p>
+     * <ul>
+     *   <li>{@code follow_reference}：从命中 snippet 抽引用线索（书名号/[[wiki]]/sourceRef/见X文档），
+     *       作为定向 query 再召回一轮；</li>
+     *   <li>{@code expand_context}：把命中项的子问题作为邻块线索召回（复用 subQueries）；</li>
+     *   <li>{@code verify_source}：query 中精确项（数字/标识符）原文已在 snippet 则无需追，
+     *       否则以精确项做定向召回核验。</li>
+     * </ul>
+     *
+     * <p>四重预算：轮次（maxRounds≤5）、单轮动作数（actionsPerRound）、墙钟超时（timeoutMs）。
+     * 每个动作的召回都经 {@code multiRecallInJava} 的 KB 权限过滤，不降权；按 itemId+chunkNo
+     * 去重，连续 2 轮无新证据即停；任一步异常保留当前证据返回（fail-safe）。
+     * 配置见 {@code rag.search.expert.*}，设计见《RAG专家模式（Agentic证据追链检索）设计方案.md》。</p>
+     */
+    private List<SearchHitVO> expandByExpertEvidenceChain(SearchRequest request,
+                                                          List<SearchHitVO> baseline,
+                                                          QueryRouteResolver.Decision decision,
+                                                          String effectiveQuery,
+                                                          String searchMode, int recallTopK,
+                                                          SearchIntentPreset intentPreset,
+                                                          double wVector, double wBm25, double wTitle,
+                                                          double wEntity, double wTag, double mhBonus) {
+        if (baseline == null || baseline.isEmpty()) {
+            return baseline == null ? Collections.emptyList() : baseline;
+        }
+        long deadline = System.currentTimeMillis() + Math.max(1L, expertTimeoutMs);
+        int maxRounds = Math.min(5, Math.max(0, expertMaxRounds));
+        int actionsPerRound = Math.max(0, expertActionsPerRound);
+        List<Long> kbIds = request.getKnowledgeBaseIds();
+        List<List<SearchHitVO>> rounds = new ArrayList<>();
+        rounds.add(baseline);
+        Set<String> seen = new LinkedHashSet<>();
+        for (SearchHitVO hit : baseline) {
+            seen.add(hitKey(hit));
+        }
+
+        // 一次性收集追链线索（零 LLM，规则抽取），按优先级排序；每轮消费不超过 actionsPerRound 条
+        List<String> clues = collectExpertClues(baseline, effectiveQuery, decision.subQueries());
+        int cursor = 0;
+        int usedActions = 0;
+        int staleRounds = 0;
+        String stopReason = "budget";
+
+        for (int round = 0; round < maxRounds && cursor < clues.size(); round++) {
+            int roundActions = 0;
+            int roundNew = 0;
+            while (roundActions < actionsPerRound && cursor < clues.size()) {
+                if (System.currentTimeMillis() >= deadline) {
+                    stopReason = "timeout";
+                    break;
+                }
+                String clue = clues.get(cursor++);
+                try {
+                    // 定向召回：继承原 query 的 KB 范围/过滤/排除权重，权限不降级
+                    List<SearchHitVO> followHits = multiRecallInJava(clue, clue, kbIds,
+                            request.getItemIds(), searchMode, recallTopK, request.getFilters(),
+                            request.getExclude(), intentPreset, wVector, wBm25, wTitle, wEntity,
+                            wTag, mhBonus, request.getFusionStrategy());
+                    int added = 0;
+                    for (SearchHitVO hit : followHits) {
+                        if (seen.add(hitKey(hit))) {
+                            added++;
+                        }
+                    }
+                    rounds.add(followHits);
+                    roundNew += added;
+                    usedActions++;
+                    roundActions++;
+                    LOGGER.info("【专家模式】追链动作 | round={}/{} | action={} | clue={} | hits={} | new={}",
+                            round + 1, maxRounds, usedActions, clue, followHits.size(), added);
+                } catch (RuntimeException e) {
+                    // 单动作失败：跳过，继续下一动作（fail-safe）
+                    LOGGER.warn("【专家模式】追链动作失败，跳过 | clue={} | err={}", clue, e.getMessage());
+                }
+            }
+            if ("timeout".equals(stopReason)) {
+                break;
+            }
+            staleRounds = roundNew == 0 ? staleRounds + 1 : 0;
+            if (staleRounds >= 2) {
+                stopReason = "stale";
+                break;
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                stopReason = "timeout";
+                break;
+            }
+        }
+        if (usedActions == 0) {
+            stopReason = "disabled";
+        }
+
+        GenAiSpan span = observability.start("rag.expert.round", "INTERNAL", null)
+            .attr("rag.expert.rounds", maxRounds)
+            .attr("rag.expert.actions", usedActions)
+            .attr("rag.expert.follow_count", seen.size() - baseline.size())
+            .attr("rag.expert.stop_reason", stopReason);
+        observability.finish(span);
+
+        LOGGER.info("【专家模式】追链完成 | query={} | clues={} | used={} | stop={} | evidence={}",
+                effectiveQuery, clues.size(), usedActions, stopReason, seen.size());
+        return rrfMerge(rounds, Math.max(recallTopK * 2, 12));
+    }
+
+    /**
+     * 从命中证据 + 用户 query 中抽取追链线索（Pearce 风格规则，零 LLM）。
+     * 只抽真实出现的引用模式，不猜测；顺序：精确项 > 引用线索 > 子问题。
+     */
+    static List<String> collectExpertClues(List<SearchHitVO> baseline, String query, List<String> subQueries) {
+        java.util.LinkedHashSet<String> clues = new java.util.LinkedHashSet<>();
+        // 1) 用户精确项：数字编号、标识符（大写串/含下划线），用于 verify_source
+        if (query != null) {
+            java.util.regex.Matcher exact = Pattern.compile(
+                    "[A-Za-z][A-Za-z0-9_.-]{2,}|\\d+(?:\\.\\d+)+|\\d{4,}").matcher(query);
+            while (exact.find()) {
+                String token = exact.group();
+                clues.add(token);
+                if (clues.size() >= 8) break;
+            }
+        }
+        // 2) 证据中的引用线索：《X》、[[X]]、sourceRef、见/参照 X 文档
+        Pattern refPattern = Pattern.compile("《([^》]{2,30})》|\\[\\[([^\\]]{2,30})\\]\\]|见[《]?([^，。；、\\s]{2,20})[》]?文档|参照([^，。；、\\s]{2,20})文档");
+        for (SearchHitVO hit : baseline) {
+            if (clues.size() >= 8) break;
+            String snippet = hit.getSnippet();
+            if (snippet == null) continue;
+            java.util.regex.Matcher m = refPattern.matcher(snippet);
+            while (m.find() && clues.size() < 8) {
+                for (int g = 1; g <= m.groupCount(); g++) {
+                    String ref = m.group(g);
+                    if (ref != null && !ref.isBlank()) {
+                        clues.add(ref.strip());
+                        break;
+                    }
+                }
+            }
+            if (hit.getSourceRef() != null && !hit.getSourceRef().isBlank() && clues.size() < 8) {
+                clues.add(hit.getSourceRef().strip());
+            }
+        }
+        // 3) 子问题作为邻块线索（expand_context）
+        if (subQueries != null) {
+            for (String sub : subQueries) {
+                if (clues.size() >= 8) break;
+                if (sub != null && !sub.isBlank()) clues.add(sub);
+            }
+        }
+        return List.copyOf(clues);
     }
 
     /**
@@ -999,9 +1240,8 @@ public class SearchDomainService {
         // BM25 召回 (keyword / hybrid)
         if ("keyword".equalsIgnoreCase(searchMode) || "hybrid".equalsIgnoreCase(searchMode)) {
             try {
-                // 借用 OpenSearchGateway 的 doSearch 语义 - searchByQuery 接收 SearchRequest
-                // 为保持接口一致，构造最小 SearchRequest
-                bm25Hits = openSearchGateway.searchByQuery(query, kbIds, itemIds, bTopK, opensearchFilter);
+                // 词法检索走 LexicalStore 端口；此处为 keyword 单一快速路径的重载调用
+                bm25Hits = lexicalStore.searchByQuery(query, kbIds, itemIds, bTopK, opensearchFilter);
                 LOGGER.info("【Java多路召回】BM25召回完成 | 命中={}", bm25Hits.size());
             } catch (Exception e) {
                 LOGGER.warn("【Java多路召回】BM25召回失败，跳过", e);
@@ -1011,7 +1251,7 @@ public class SearchDomainService {
         // 标题召回 (title_tag / hybrid)
         if ("title_tag".equalsIgnoreCase(searchMode) || "hybrid".equalsIgnoreCase(searchMode)) {
             try {
-                titleHits = openSearchGateway.searchByTitle(query, kbIds, itemIds, tTopK, opensearchFilter);
+                titleHits = lexicalStore.searchByTitle(query, kbIds, itemIds, tTopK, opensearchFilter);
                 LOGGER.info("【Java多路召回】标题召回完成 | 命中={}", titleHits.size());
             } catch (Exception e) {
                 LOGGER.warn("【Java多路召回】标题召回失败，跳过", e);
@@ -1045,7 +1285,7 @@ public class SearchDomainService {
         // 标签召回 (title_tag / hybrid) — §3.9.6 独立标签召回管道
         if ("title_tag".equalsIgnoreCase(searchMode) || "hybrid".equalsIgnoreCase(searchMode)) {
             try {
-                tagHits = openSearchGateway.searchByTags(query, kbIds, itemIds, tagTopK, opensearchFilter);
+                tagHits = lexicalStore.searchByTags(query, kbIds, itemIds, tagTopK, opensearchFilter);
                 LOGGER.info("【Java多路召回】标签召回完成 | 命中={}", tagHits.size());
             } catch (Exception e) {
                 LOGGER.warn("【Java多路召回】标签召回失败，跳过", e);
@@ -1533,6 +1773,23 @@ public class SearchDomainService {
                 comparator = Comparator.comparingDouble(h -> h.getScore() != null ? h.getScore() : 0.0);
             } else if ("rerankScore".equals(sortField)) {
                 comparator = Comparator.comparingDouble(h -> h.getRerankScore() != null ? h.getRerankScore() : 0.0);
+            } else if ("authority".equals(sortField)) {
+                // E1/E3：按权威度（ext_attrs.authority，[0,1]）排序；缺失按 0
+                if (authorityWeighting == null) {
+                    authorityWeighting = new AuthorityWeighting();
+                }
+                final AuthorityWeighting aw = authorityWeighting;
+                sorted = aw.sortByAuthority(sorted,
+                        itemId -> {
+                            try {
+                                return knowledgeItemRepository.findExtAttrs(itemId);
+                            } catch (Exception e) {
+                                LOGGER.debug("【搜索排序】读取 authority 失败 | itemId={} | err={}",
+                                        itemId, e.getMessage());
+                                return null;
+                            }
+                        }, isAsc);
+                continue;
             } else if ("createdAt".equals(sortField) || "updatedAt".equals(sortField)) {
                 // 暂不处理时间排序（需从数据库查询）
                 LOGGER.debug("【搜索排序】暂不支持时间字段排序");

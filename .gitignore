@@ -65,3 +65,6 @@ ai-rag-web/html-verify-*/
 
 # 工作区本地记忆与代理数据
 .workbuddy/
+
+# 开源镜像仓库（独立 git 仓库，由 tools/sync_to_oss.py 维护，不纳入内部仓库）
+/ai-rag-oss/

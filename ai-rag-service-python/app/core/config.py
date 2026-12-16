@@ -191,6 +191,10 @@ class KnowledgeBaseRuntimeConfig(BaseModel):
     table_chunk_strategy: str = Field(default="")
     faq_chunk_strategy: str = Field(default="")
     title_priority_enabled: bool = Field(default=True)
+    # A2 原文位置定位：解析阶段已产出 page_ranges（页码→字符区间），
+    # 开启后按 chunk 正文在原文中的位置回填 source_page，供引用跳转原文页码。
+    # 默认关闭（灰度开关），仅影响新入库文档，不改变既有分块/检索行为。
+    source_page_backfill_enabled: bool = Field(default=False)
     # 清洗开关：默认全开，与历史无条件全量清洗的行为一致。
     # Java 预设模板（PresetRegistry）下发 false 时跳过对应步骤，实现 light/standard/strict 分级。
     clean_level: str = Field(default="standard")

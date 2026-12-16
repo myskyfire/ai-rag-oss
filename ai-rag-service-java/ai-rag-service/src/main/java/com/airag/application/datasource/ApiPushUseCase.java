@@ -15,6 +15,7 @@ import com.airag.infrastructure.entity.SourceSyncRunEntity;
 import com.airag.infrastructure.entity.TaskEntity;
 import com.airag.infrastructure.repository.DataSourceRepository;
 import com.airag.infrastructure.repository.SourceSyncRunRepository;
+import com.airag.infrastructure.repository.SourceSyncSeqRepository;
 import com.airag.infrastructure.repository.TaskRepository;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -66,12 +67,15 @@ public class ApiPushUseCase {
     private final DataSourceRepository dataSourceRepository;
     private final TaskRepository taskRepository;
     private final SourceSyncRunRepository sourceSyncRunRepository;
+    private final SourceSyncSeqRepository sourceSyncSeqRepository;
 
     public ApiPushUseCase(DataSourceRepository dataSourceRepository, TaskRepository taskRepository,
-                         SourceSyncRunRepository sourceSyncRunRepository) {
+                         SourceSyncRunRepository sourceSyncRunRepository,
+                         SourceSyncSeqRepository sourceSyncSeqRepository) {
         this.dataSourceRepository = dataSourceRepository;
         this.taskRepository = taskRepository;
         this.sourceSyncRunRepository = sourceSyncRunRepository;
+        this.sourceSyncSeqRepository = sourceSyncSeqRepository;
     }
 
     /**
@@ -95,8 +99,20 @@ public class ApiPushUseCase {
                 "Only api_push data sources accept pushed items");
         }
 
+        // Q2：批级幂等——相同 idempotencyKey 的重复推送直接返回首次受理结果，不重复建任务
+        String idempotencyKey = trimToNull(command.getIdempotencyKey());
+        if (idempotencyKey != null) {
+            SourceSyncRunEntity existing = sourceSyncRunRepository.findByIdempotencyKey(sourceId, idempotencyKey);
+            if (existing != null) {
+                LOGGER.info("【API推送】幂等命中，跳过重复批次 | sourceId={} | idempotencyKey={} | runId={}",
+                    sourceId, idempotencyKey, existing.getId());
+                return toRunVO(existing, null, List.of());
+            }
+        }
+
         List<ApiPushItemResultVO> itemReferences = new ArrayList<>(command.getItems().size());
-        List<Map<String, Object>> normalizedItems = normalizeAndValidate(source, command.getItems(), itemReferences);
+        List<Map<String, Object>> normalizedItems =
+            normalizeAndValidate(source, command.getItems(), itemReferences);
 
         String traceId = TraceIdHolder.getOrCreate();
         LocalDateTime now = LocalDateTime.now();
@@ -105,6 +121,7 @@ public class ApiPushUseCase {
         run.setDataSourceId(sourceId);
         run.setKbId(source.getKbId());
         run.setTraceId(traceId);
+        run.setIdempotencyKey(idempotencyKey);
         run.setSourceType(SourceType.API_PUSH.getCode());
         run.setSyncScope("incremental");
         run.setForce(false);
@@ -154,6 +171,16 @@ public class ApiPushUseCase {
                 : (!suppliedKey.isEmpty() ? suppliedKey : DocumentKeys.generate(DocumentKeys.SCOPE_API_PUSH));
             if (!seenRefs.add(sourceRef)) {
                 throw new BizException(ErrorCodes.BAD_REQUEST, "Duplicate sourceRef in batch: " + sourceRef);
+            }
+            // Q2：单调序号校验——携带 syncSeq 时按 sourceRef 推进，旧序号/重复序号拒收。
+            // advance 与本次推送处于同一事务，后续校验失败回滚时序号推进一并回滚。
+            if (item.getSyncSeq() != null) {
+                boolean advanced = sourceSyncSeqRepository.advance(source.getId(), sourceRef, item.getSyncSeq());
+                if (!advanced) {
+                    throw new BizException(ErrorCodes.CONFLICT,
+                        "Stale or duplicate syncSeq for sourceRef: " + sourceRef
+                            + ", seq=" + item.getSyncSeq());
+                }
             }
             ApiPushItemResultVO reference = new ApiPushItemResultVO();
             reference.setSourceRef(sourceRef);
@@ -274,6 +301,13 @@ public class ApiPushUseCase {
 
     private static String nz(String value) {
         return value == null ? "" : value;
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        return value.trim();
     }
 
     private static SourceSyncRunVO toRunVO(SourceSyncRunEntity entity, com.airag.domain.task.vo.TaskSummaryVO task,

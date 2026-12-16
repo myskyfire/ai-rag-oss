@@ -35,6 +35,12 @@ public class QueryLogEntity {
     private String recallSources;
     private String searchMode;
     private Boolean cacheHit;
+    /** G4 缓存状态五态：hit/miss/unreported/unsupported（旧 cacheHit 布尔列保留兼容） */
+    private String cacheStatus;
+    /** G4 本次 LLM 调用用途：answer/rewrite/summary */
+    private String callPurpose;
+    /** G4 提示词前缀短指纹（SHA-256 前 16 位），仅用于定位缓存键变化，不落正文 */
+    private String promptPrefixFp;
     private Boolean zeroResult;
     private LocalDateTime createdAt;
 
@@ -84,6 +90,12 @@ public class QueryLogEntity {
     public void setSearchMode(String searchMode) { this.searchMode = searchMode; }
     public Boolean getCacheHit() { return cacheHit; }
     public void setCacheHit(Boolean cacheHit) { this.cacheHit = cacheHit; }
+    public String getCacheStatus() { return cacheStatus; }
+    public void setCacheStatus(String cacheStatus) { this.cacheStatus = cacheStatus; }
+    public String getCallPurpose() { return callPurpose; }
+    public void setCallPurpose(String callPurpose) { this.callPurpose = callPurpose; }
+    public String getPromptPrefixFp() { return promptPrefixFp; }
+    public void setPromptPrefixFp(String promptPrefixFp) { this.promptPrefixFp = promptPrefixFp; }
     public Boolean getZeroResult() { return zeroResult; }
     public void setZeroResult(Boolean zeroResult) { this.zeroResult = zeroResult; }
     public LocalDateTime getCreatedAt() { return createdAt; }

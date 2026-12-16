@@ -20,6 +20,10 @@ public class ApiKeyEntity {
     private String prefix;  // sk-rag... 前缀，用于列表展示
     private Long userId;
     private String status;  // active / revoked
+    /** 过期时间；NULL 表示历史存量 key（兼容放行，不再新建无过期 key） */
+    private LocalDateTime expiresAt;
+    /** 权限范围，逗号分隔（如 api:push）；NULL/空表示历史 key 全权限放行 */
+    private String scopes;
     private LocalDateTime lastUsedAt;
     private LocalDateTime createdAt;
 
@@ -35,6 +39,10 @@ public class ApiKeyEntity {
     public void setUserId(Long userId) { this.userId = userId; }
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
+    public LocalDateTime getExpiresAt() { return expiresAt; }
+    public void setExpiresAt(LocalDateTime expiresAt) { this.expiresAt = expiresAt; }
+    public String getScopes() { return scopes; }
+    public void setScopes(String scopes) { this.scopes = scopes; }
     public LocalDateTime getLastUsedAt() { return lastUsedAt; }
     public void setLastUsedAt(LocalDateTime lastUsedAt) { this.lastUsedAt = lastUsedAt; }
     public LocalDateTime getCreatedAt() { return createdAt; }

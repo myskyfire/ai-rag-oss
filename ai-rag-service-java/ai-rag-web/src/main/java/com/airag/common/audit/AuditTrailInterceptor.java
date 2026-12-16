@@ -1,6 +1,9 @@
 package com.airag.common.audit;
 
 import com.airag.common.trace.TraceIdHolder;
+import com.airag.domain.enums.AuditOutcome;
+import com.airag.domain.identity.model.UnifiedIdentity;
+import com.airag.domain.identity.service.UnifiedIdentityProvider;
 import com.airag.framework.auth.service.PermissionHelper;
 import com.airag.infrastructure.entity.AuditLogEntity;
 import com.airag.infrastructure.repository.AuditLogRepository;
@@ -12,6 +15,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
 
@@ -33,12 +37,21 @@ public class AuditTrailInterceptor implements HandlerInterceptor {
     private static final Logger LOGGER = LoggerFactory.getLogger(AuditTrailInterceptor.class);
 
     private static final String ATTR_START_MS = AuditTrailInterceptor.class.getName() + ".startMs";
+    /** request 属性：跨系统代人身份快照（preHandle 抓取，避免 afterCompletion 执行顺序依赖） */
+    private static final String ATTR_CROSS_IDENTITY = AuditTrailInterceptor.class.getName() + ".crossIdentity";
 
     private final AuditLogRepository auditLogRepository;
+    private final UnifiedIdentityProvider unifiedIdentityProvider;
     private final ThreadPoolExecutor executor;
 
-    public AuditTrailInterceptor(AuditLogRepository auditLogRepository) {
+    /** G1 审计结果六态开关：默认关闭，关闭时行为与旧版逐条一致（仅写 success） */
+    @Value("${rag.audit.outcome.enabled:false}")
+    private boolean outcomeEnabled;
+
+    public AuditTrailInterceptor(AuditLogRepository auditLogRepository,
+                                 UnifiedIdentityProvider unifiedIdentityProvider) {
         this.auditLogRepository = auditLogRepository;
+        this.unifiedIdentityProvider = unifiedIdentityProvider;
         // 固定 2 线程 + 有界队列：写操作 QPS 低，队列满时丢弃最旧，绝不阻塞主链路
         this.executor = new ThreadPoolExecutor(
             1, 2, 60L, TimeUnit.SECONDS,
@@ -64,6 +77,13 @@ public class AuditTrailInterceptor implements HandlerInterceptor {
             return true;
         }
         request.setAttribute(ATTR_START_MS, System.currentTimeMillis());
+        // 抓取跨系统代人身份快照：此时 CrossSystemAuthInterceptor 已注入 ThreadLocal 身份
+        if (unifiedIdentityProvider != null) {
+            UnifiedIdentity identity = unifiedIdentityProvider.getCurrentIdentity();
+            if (identity != null && identity.isCrossSystem()) {
+                request.setAttribute(ATTR_CROSS_IDENTITY, identity);
+            }
+        }
         return true;
     }
 
@@ -87,10 +107,25 @@ public class AuditTrailInterceptor implements HandlerInterceptor {
             : PermissionHelper.isAdmin() ? "admin"
             : (PermissionHelper.getCurrentUserId() != null ? "user" : null));
         log.setTeamId(PermissionHelper.getCurrentUserTeamId());
+        // 跨系统代人调用：补应用身份 + 被代人，与 traceId 串起"谁 + 哪个应用 + 代表谁"
+        Object crossObj = request.getAttribute(ATTR_CROSS_IDENTITY);
+        if (crossObj instanceof UnifiedIdentity cross) {
+            log.setSystemId(cross.getExternalSystemId());
+            log.setExternalUserId(cross.getExternalUserId());
+            log.setOnBehalfOf(cross.getInternalUserId());
+        }
         log.setMethod(method);
         log.setPath(request.getRequestURI());
-        log.setStatusCode(response.getStatus());
-        log.setSuccess(response.getStatus() < 400);
+        int status = response.getStatus();
+        log.setStatusCode(status);
+        // G1：开关开启时写 outcome 六态，success 由 outcome 派生；关闭时保持旧行为（仅 success）
+        if (outcomeEnabled) {
+            String outcome = deriveOutcome(status, ex);
+            log.setOutcome(outcome);
+            log.setSuccess(AuditOutcome.isSuccess(outcome));
+        } else {
+            log.setSuccess(status < 400);
+        }
         log.setIp(getClientIp(request));
         log.setLatencyMs((int) Math.min(latencyMs, Integer.MAX_VALUE));
 
@@ -118,9 +153,39 @@ public class AuditTrailInterceptor implements HandlerInterceptor {
         }
     }
 
+    /**
+     * 由 HTTP 状态与异常派生 outcome。
+     *
+     * <p>写操作链路只产生 success/failed/partial 三态；denied 由 Filter 层的
+     * {@link AuditDeniedRecorder} 单独记录（鉴权失败多发生在控制器之前）。</p>
+     *
+     * <ul>
+     *   <li>2xx → success</li>
+     *   <li>3xx → accepted（写操作极少，语义上视为已受理）</li>
+     *   <li>4xx/5xx → failed；有未捕获异常时 2xx 也判 failed（结果与实际不符）</li>
+     * </ul>
+     */
+    private static String deriveOutcome(int status, Exception ex) {
+        if (status >= 400) {
+            return AuditOutcome.FAILED.getCode();
+        }
+        if (ex != null) {
+            return AuditOutcome.FAILED.getCode();
+        }
+        if (status >= 300) {
+            return AuditOutcome.ACCEPTED.getCode();
+        }
+        return AuditOutcome.SUCCESS.getCode();
+    }
+
     private static boolean isWriteMethod(String method) {
         return "POST".equals(method) || "PUT".equals(method)
             || "PATCH".equals(method) || "DELETE".equals(method);
+    }
+
+    /** 仅供单测：开关注入。 */
+    void setOutcomeEnabledForTest(boolean value) {
+        this.outcomeEnabled = value;
     }
 
     private static String getClientIp(HttpServletRequest request) {

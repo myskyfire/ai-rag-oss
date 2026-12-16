@@ -40,6 +40,16 @@ public class UserRepository {
                 .last("limit 1"));
     }
 
+    /** 按用户编码/工号查找（user_code 唯一，SSO 组织同步锚点）。 */
+    public UserEntity findByUserCode(String userCode) {
+        if (userCode == null || userCode.isBlank()) {
+            return null;
+        }
+        return userMapper.selectOne(new LambdaQueryWrapper<UserEntity>()
+                .eq(UserEntity::getUserCode, userCode.trim())
+                .last("limit 1"));
+    }
+
     public UserEntity findById(Long id) {
         return id == null ? null : userMapper.selectById(id);
     }

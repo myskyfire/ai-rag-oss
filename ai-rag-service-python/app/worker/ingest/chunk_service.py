@@ -70,6 +70,7 @@ class ChunkService:
         llm_endpoint: str = "",
         llm_model: str = "claude-haiku-4-5",
         llm_api_key: str = "",
+        source_page_backfill: bool = False,
     ) -> list[dict]:
         source_text = parsed_document.get("cleaned_text") or parsed_document.get("raw_text", "")
         if not source_text:
@@ -137,7 +138,87 @@ class ChunkService:
             "【分块】完成 | 总块数=%d | 类型分布=%s",
             len(result), type_counts,
         )
+
+        # A2 原文位置定位（灰度开关）：为正文 chunk 回填 source_page。
+        # 解析阶段已产出 page_ranges（页码→原文字符区间），此处按 chunk 正文
+        # 在原文中的位置匹配页码。失败或关闭时静默跳过，不影响分块与检索。
+        if source_page_backfill:
+            try:
+                filled = ChunkService._backfill_source_page(result, parsed_document)
+                if filled:
+                    logger.info("【分块】原文页码回填完成 | 回填块数=%d", filled)
+            except Exception as exc:  # 防御性：元数据增强不得中断入库主链路
+                logger.warning("【分块】原文页码回填跳过（内部错误）: %s", exc)
+
         return result
+
+    @staticmethod
+    def _backfill_source_page(chunks: list[dict], parsed_document: dict) -> int:
+        """按 chunk 正文在原文中的位置回填 source_page（页码级，不改文本与分块）。
+
+        解析产物 ``page_ranges`` 形如 ``[{"page": 1, "start": 0, "end": 820}, ...]``，
+        基于 ``raw_text`` 的字符区间。分块文本来自清洗后的 ``cleaned_text``，
+        字符偏移可能与原文错位，故不直接用偏移，而是取 chunk 正文的稳定片段
+        在归一化后的原文中查找，再按命中位置落入的页区间确定页码。
+
+        - 仅回填尚无 ``source_page`` 的 chunk（图片分片/结构化行已有精确页码，不覆盖）；
+        - 全角→半角归一以兼容清洗步骤的字符变换；
+        - 任一环节失败时跳过该 chunk，不影响其余。
+
+        @return 实际回填的 chunk 数。
+        """
+        page_ranges = parsed_document.get("page_ranges") or []
+        raw_text = parsed_document.get("raw_text") or ""
+        if not page_ranges or not raw_text:
+            return 0
+
+        import unicodedata
+
+        def normalize(s: str) -> str:
+            # NFKC 统一全角/半角；去空白提升跨清洗步骤的匹配稳健性
+            return re.sub(r"\s+", "", unicodedata.normalize("NFKC", s))
+
+        norm_raw = normalize(raw_text)
+
+        # 顺序扫描：每页文本按出现次序在归一化原文中定位，得到 (起点, 终点, 页码) 区间。
+        # 用递增游标而非每次从头 find，避免重复文本导致定位到错误页。
+        page_intervals: list[tuple[int, int, int]] = []
+        cursor = 0
+        for pr in page_ranges:
+            page_text = raw_text[int(pr.get("start", 0)):int(pr.get("end", 0))]
+            norm_page = normalize(page_text)
+            if not norm_page:
+                continue
+            found = norm_raw.find(norm_page, cursor)
+            if found < 0:
+                continue
+            end = found + len(norm_page)
+            page_intervals.append((found, end, int(pr.get("page", 0))))
+            cursor = end
+
+        if not page_intervals:
+            return 0
+
+        filled = 0
+        for chunk in chunks:
+            if chunk.get("source_page") is not None:
+                continue  # 图片分片/结构化行已有精确页码，不覆盖
+            content = chunk.get("content") or ""
+            if not content:
+                continue
+            anchor = normalize(content)[:60]
+            if len(anchor) < 8:
+                continue
+            pos = norm_raw.find(anchor)
+            if pos < 0:
+                continue
+            for start, end, page in page_intervals:
+                if start <= pos < end:
+                    chunk["source_page"] = page or None
+                    if chunk["source_page"] is not None:
+                        filled += 1
+                    break
+        return filled
 
     @staticmethod
     def _parse_separator(separator_spec: str) -> list[str]:

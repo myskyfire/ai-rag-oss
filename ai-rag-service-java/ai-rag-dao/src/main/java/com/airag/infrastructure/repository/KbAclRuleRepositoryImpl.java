@@ -67,6 +67,12 @@ public class KbAclRuleRepositoryImpl implements KbAclRuleRepository {
     }
 
     @Override
+    public List<KbAclRuleEntity> selectAll() {
+        return kbAclRuleMapper.selectList(new LambdaQueryWrapper<KbAclRuleEntity>()
+                .orderByAsc(KbAclRuleEntity::getResourceType, KbAclRuleEntity::getResourceId));
+    }
+
+    @Override
     public List<String> selectPermissionsBySubject(
         String resourceType, Long resourceId,
         String subjectType, Long subjectId
