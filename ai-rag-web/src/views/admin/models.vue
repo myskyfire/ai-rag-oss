@@ -5,6 +5,27 @@
       <a-breadcrumb-item>模型配置</a-breadcrumb-item>
     </a-breadcrumb>
 
+    <!-- 来自文档导入页的跳转：醒目提示并高亮缺失项 -->
+    <a-alert
+      v-if="missingGuideTypes.length > 0"
+      type="warning"
+      show-icon
+      banner
+      style="margin-bottom: 16px"
+    >
+      <template #message>
+        文档导入需要以下模型配置，当前尚未就绪：{{ missingGuideLabels }}
+      </template>
+      <template #description>
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px">
+          <a-tag v-for="t in missingGuideTypes" :key="t" color="red">{{ typeLabelMap[t] || t }}</a-tag>
+          <span>请新增对应类型模型并填写 API Key；已创建的模型请确认「已启用」并配置密钥。</span>
+          <a-button size="small" type="primary" @click="openCreateForType(missingGuideTypes[0])">立即新增</a-button>
+          <a-button v-if="backQuery.from" size="small" @click="goBackSource">返回继续导入</a-button>
+        </div>
+      </template>
+    </a-alert>
+
     <a-card title="模型管理" :bordered="false">
       <template #extra>
         <a-button type="primary" @click="openCreate">
@@ -18,9 +39,9 @@
         <a-col :span="6">
           <a-select v-model:value="filterType" placeholder="按类型筛选" allow-clear @change="loadModels">
             <a-select-option value="">全部类型</a-select-option>
-            <a-select-option value="embedding">Embedding</a-select-option>
+            <a-select-option value="embedding">Embedding <span v-if="isMissingGuideType('embedding')" style="color:#cf1322">· 待配置</span></a-select-option>
             <a-select-option value="reranker">Reranker</a-select-option>
-            <a-select-option value="llm">LLM</a-select-option>
+            <a-select-option value="llm">LLM <span v-if="isMissingGuideType('llm')" style="color:#cf1322">· 待配置</span></a-select-option>
             <a-select-option value="file_processing">文件处理</a-select-option>
             <a-select-option value="multimodal">多模态</a-select-option>
             <a-select-option value="multimodal_embedding">多模态 Embedding</a-select-option>
@@ -282,9 +303,43 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from "vue";
+import { ref, reactive, computed, onMounted } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import { message } from "ant-design-vue";
 import { getModelList, getModelDetail, createModel, updateModel, deleteModel, setModelDefault, cancelModelDefault, testModelConnection, discoverModels } from "@/api";
+
+const route = useRoute();
+const router = useRouter();
+
+/** 从导入页跳转携带的缺失模型类型（逗号分隔），用于高亮引导 */
+const missingGuideTypes = computed(() => {
+  const raw = route.query.missing;
+  if (!raw || typeof raw !== "string") return [];
+  return raw.split(",").map((s) => s.trim()).filter(Boolean);
+});
+const missingGuideLabels = computed(() =>
+  missingGuideTypes.value.map((t) => typeLabelMap[t] || t).join("、")
+);
+const backQuery = computed(() => ({
+  from: route.query.from || "",
+  kbId: route.query.kbId || "",
+}));
+function isMissingGuideType(type) {
+  return missingGuideTypes.value.includes(type);
+}
+function openCreateForType(type) {
+  openCreate();
+  if (type) form.modelType = type;
+}
+function goBackSource() {
+  const kbId = backQuery.value.kbId;
+  const from = backQuery.value.from;
+  if ((from === "import" || from === "items") && kbId) {
+    router.push(`/kb/${kbId}/items`);
+  } else {
+    router.push("/kb/list");
+  }
+}
 
 const loading = ref(false);
 const saveLoading = ref(false);
@@ -621,6 +676,10 @@ async function handleTestConnection(record) {
 }
 
 onMounted(() => {
+  // 从导入页跳转而来时，自动筛选到首个缺失类型，便于定位与补齐
+  if (missingGuideTypes.value.length > 0) {
+    filterType.value = missingGuideTypes.value[0];
+  }
   loadModels();
 });
 </script>

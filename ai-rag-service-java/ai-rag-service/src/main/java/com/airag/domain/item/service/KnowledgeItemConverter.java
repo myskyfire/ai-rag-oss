@@ -47,6 +47,10 @@ public final class KnowledgeItemConverter {
         detail.setParseStatus(entity.getParseStatus());
         detail.setVectorStatus(entity.getVectorStatus());
         detail.setIndexStatus(entity.getIndexStatus());
+        // 审批发布态：缺省 published，向前兼容存量数据
+        String reviewStatus = entity.getReviewStatus();
+        detail.setReviewStatus(reviewStatus == null || reviewStatus.isBlank()
+                ? "published" : reviewStatus);
         detail.setParentId(entity.getParentId());
         // 标签与元数据从 ext_attrs 映射，供 UI/API/MCP 读回闭环
         detail.setTags(extractTagsFromExtAttrs(entity.getExtAttrs()));
@@ -137,6 +141,8 @@ public final class KnowledgeItemConverter {
         vo.setChangeDesc(entity.getChangeDesc());
         vo.setPublishedBy(entity.getPublishedBy());
         vo.setPublishedAt(entity.getPublishedAt());
+        vo.setEffectiveAt(entity.getEffectiveAt());
+        vo.setEffectiveState(entity.getEffectiveState());
         vo.setCreatedAt(entity.getCreatedAt());
         return vo;
     }

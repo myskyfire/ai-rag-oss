@@ -17,6 +17,7 @@ import httpx
 from app.core.config import load_settings
 from app.infra.java_gateway import _build_gw_auth_token
 from app.worker.eval.metrics import (
+    aggregate_answer_metrics,
     compute_aggregate_metrics,
     mrr,
     ndcg_at_k,
@@ -27,6 +28,12 @@ from app.worker.eval.metrics import (
 from app.worker.eval.portable_eval import aggregate as portable_aggregate
 from app.worker.eval.portable_eval import evaluate_case as evaluate_anchor_case
 from app.worker.eval.portable_eval import norm as portable_norm
+from app.worker.eval.answer_judge import (
+    build_judge_config,
+    judge_answer_relevancy,
+    judge_faithfulness,
+)
+from app.worker.llm.llm_worker import LlmWorker
 from app.worker.search_enhance.multi_recall_worker import MultiRecallWorker
 
 logger = logging.getLogger(__name__)
@@ -45,6 +52,7 @@ class EvalRunner:
 
     def __init__(self) -> None:
         settings = load_settings()
+        self._settings = settings
         self._base_url = settings.java_gateway.base_url.rstrip("/")
         self._timeout_ms = settings.java_gateway.timeout_ms
         self._max_retries = max(settings.java_gateway.max_retries, 1)
@@ -106,6 +114,15 @@ class EvalRunner:
         # anchor 模式（gold-portable 语义锚点）：走系统无关的 eval_core 口径
         if eval_config.get("eval_mode") == "anchor":
             return await self._run_anchor(
+                task_code=task_code,
+                cases=cases,
+                kb_id=kb_id,
+                eval_config=eval_config,
+            )
+
+        # answer 模式：检索 → 生成答案 → 独立判官评 faithfulness/relevancy
+        if eval_config.get("eval_mode") == "answer":
+            return await self._run_answer(
                 task_code=task_code,
                 cases=cases,
                 kb_id=kb_id,
@@ -267,6 +284,153 @@ class EvalRunner:
                 results.append({"case_id": case_id, "error": True, "error_message": "anchor 用例执行异常"})
 
         report = portable_aggregate(results)
+        return await self._callback_completed(
+            task_code=task_code,
+            total_cases=len(cases),
+            completed_cases=len(results),
+            metric_summary=report,
+            case_results=results,
+        )
+
+    # ------------------------------------------------------------------
+    #  answer 模式：检索 → 生成答案 → 独立判官评答案质量
+    # ------------------------------------------------------------------
+
+    async def _run_answer(
+        self,
+        task_code: str,
+        cases: list[dict],
+        kb_id: Any,
+        eval_config: dict,
+    ) -> dict:
+        """answer 模式：在检索指标之上，用真实 QA 链路生成答案并评答案质量。
+
+        生成走 LlmWorker.ask()，与线上问答同一 prompt 模板，保证评的是真实系统；
+        判官走 generate_raw() + judge_config 覆盖，默认独立模型（EVAL_JUDGE_*）。
+        答案质量指标只写入 answer_metrics_json 与 metric_summary，不改门禁判定
+        （Java EvalGate 默认不配置这些键 → report_only）。
+        """
+        top_k = eval_config.get("top_k", 10)
+        search_mode = eval_config.get("search_mode", "hybrid")
+        kb_ids = [str(kb_id)] if kb_id else None
+        worker = MultiRecallWorker()
+        qa_worker = LlmWorker()
+
+        # judge 配置：独立于生成模型；记录实际使用的模型与是否自评偏差
+        model_cfg = self._settings.model_services
+        gen_model = model_cfg.llm_model
+        judge_config, self_bias = build_judge_config(model_cfg, gen_model)
+        judge_model = judge_config.get("llm_model", gen_model)
+
+        async def judge_generate_fn(prompt: str, config: dict | None) -> dict:
+            return await qa_worker.generate_raw(prompt, knowledge_base_config=config, trace_id=task_code)
+
+        results: list[dict] = []
+        for idx, case in enumerate(cases):
+            question = case.get("question", "")
+            case_id = case.get("case_id")
+            if not question:
+                continue
+            try:
+                t0 = time.perf_counter()
+                # 1) 检索（拿 chunk_text 作为判官 context，与生成链路一致）
+                hits = await worker.recall(
+                    query=question, kb_ids=kb_ids, search_mode=search_mode,
+                    top_k=top_k, trace_id=task_code,
+                )
+                latency_ms = int((time.perf_counter() - t0) * 1000)
+                context_chunks: list[dict] = []
+                for h in hits:
+                    text = h.get("chunk_text") or ""
+                    if not text:
+                        continue
+                    context_chunks.append({
+                        "title": h.get("title") or "",
+                        "snippet": text,
+                    })
+                contexts = [c["snippet"] for c in context_chunks]
+
+                # 2) 生成答案（复用线上 QA prompt 模板）
+                gen_result = await qa_worker.ask(
+                    query=question, context=context_chunks, trace_id=task_code
+                )
+                answer = str(gen_result.get("answer", "") or "")
+
+                # 3) 判官评分（faithfulness + answer relevancy），fail-soft
+                faith = await judge_faithfulness(
+                    question, answer, contexts, judge_generate_fn, judge_config
+                )
+                relevancy = await judge_answer_relevancy(
+                    question, answer, judge_generate_fn, judge_config
+                )
+
+                # 检索指标：与 id 模式同口径（用 expected_chunk_ids）
+                expected_chunk_ids = self._parse_json_list(case.get("expected_chunk_ids"))
+                expected_doc_ids = self._parse_json_list(case.get("expected_doc_ids"))
+                expected = expected_chunk_ids or expected_doc_ids
+                predicted = (
+                    [h.get("chunk_id") for h in hits if h.get("chunk_id")]
+                    if expected_chunk_ids
+                    else [h.get("item_id") for h in hits if h.get("item_id")]
+                )
+                case_metrics: dict[str, Any] = {
+                    "case_id": case_id,
+                    "latency_ms": latency_ms,
+                    "recalled_count": len(hits),
+                    "predicted_ids": predicted,
+                    "expected_ids": expected,
+                    "answer_text": answer,
+                    "citations": [
+                        {
+                            "chunk_id": h.get("chunk_id"),
+                            "item_id": h.get("item_id"),
+                            "score": h.get("score", 0.0),
+                        }
+                        for h in hits[:top_k]
+                    ],
+                    "token_count": 0,
+                }
+                for k in _DEFAULT_K_VALUES:
+                    case_metrics[f"recall@{k}"] = recall_at_k(predicted, expected, k)
+                    case_metrics[f"ndcg@{k}"] = ndcg_at_k(predicted, expected, k)
+                case_metrics["mrr"] = mrr(predicted, expected)
+
+                # 答案质量明细写入 answerMetricsJson（前端下钻展示）
+                answer_metrics: dict[str, Any] = {
+                    "faithfulness": faith["faithfulness"],
+                    "hallucination_rate": faith["hallucination_rate"],
+                    "answer_relevancy": relevancy["answer_relevancy"],
+                    "claims": faith["claims"],
+                    "relevancy_reason": relevancy.get("reason", ""),
+                    "judge_model": judge_model,
+                    "generation_model": gen_model,
+                    "judge_self_bias": self_bias,
+                    "judge_found": faith["found"] and relevancy["found"],
+                }
+                case_metrics["answer_metrics_json"] = json.dumps(
+                    answer_metrics, ensure_ascii=False
+                )
+                # 同时保留 faithfulness/relevancy 数值键，供 compute_aggregate 聚合
+                case_metrics["faithfulness"] = faith["faithfulness"]
+                case_metrics["hallucination_rate"] = faith["hallucination_rate"]
+                case_metrics["answer_relevancy"] = relevancy["answer_relevancy"]
+                results.append(case_metrics)
+                logger.info(
+                    "【评测·answer】用例完成 [%d/%d] | case_id=%s | faith=%.3f | rel=%.3f",
+                    idx + 1, len(cases), case_id,
+                    faith["faithfulness"], relevancy["answer_relevancy"],
+                )
+            except Exception:
+                logger.exception("【评测·answer】用例异常 [%d/%d] | case_id=%s", idx + 1, len(cases), case_id)
+                results.append({"case_id": case_id, "error": True, "error_message": "answer 用例执行异常"})
+
+        # 聚合：检索指标 + 答案质量指标
+        report = compute_aggregate_metrics(results, _DEFAULT_K_VALUES)
+        report.update(aggregate_answer_metrics(results))
+        report["eval_mode"] = "answer"
+        report["judge_model"] = judge_model
+        report["judge_self_bias"] = self_bias
+
         return await self._callback_completed(
             task_code=task_code,
             total_cases=len(cases),

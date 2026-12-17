@@ -79,8 +79,9 @@ AI-RAG 是一套可直接私有化部署的企业知识库系统。它不是 Dem
 
 ```bash
 cp .env.example .env
-# 编辑 .env：至少设置 MYSQL_PASSWORD、S3_SECRET_KEY、EMBEDDING_API_KEY / EMBEDDING_API_URL
+# 编辑 .env：至少设置 MYSQL_PASSWORD、S3_SECRET_KEY
 docker compose up -d
+# 启动后进入 Web「系统设置 → 模型管理」，启用并配置至少 1 个 Embedding 和 1 个 LLM 模型（含 API Key）
 ```
 
 启动后访问：

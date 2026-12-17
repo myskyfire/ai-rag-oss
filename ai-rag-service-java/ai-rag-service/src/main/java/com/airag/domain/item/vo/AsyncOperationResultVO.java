@@ -17,6 +17,8 @@ public class AsyncOperationResultVO {
     private AsyncTaskRefVO task;
     private ResourceStateVO resourceState;
     private NextActionVO nextAction;
+    /** 预审扫描报告摘要（方案乙：命中问题时前端据此弹确认卡）；无扫描时为 null。 */
+    private ScanReportVO scanReport;
 
     public String getRequestStatus() {
         return requestStatus;
@@ -81,4 +83,7 @@ public class AsyncOperationResultVO {
     public void setNextAction(NextActionVO nextAction) {
         this.nextAction = nextAction;
     }
+
+    public ScanReportVO getScanReport() { return scanReport; }
+    public void setScanReport(ScanReportVO scanReport) { this.scanReport = scanReport; }
 }

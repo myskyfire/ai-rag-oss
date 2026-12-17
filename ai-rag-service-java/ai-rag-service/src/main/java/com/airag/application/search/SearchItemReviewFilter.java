@@ -18,7 +18,7 @@ import java.util.Set;
  * 检索结果的审批发布态过滤（P1-7，V1.4 改为默认开启 + fail-closed）。
  *
  * <p>只有 {@code review_status=published} 的条目进入检索与问答；
- * draft/in_review/deprecated/archived 一律剔除。团队级审批开关只影响"上传判态"
+ * draft/in_review/approved_pending_index/deprecated/archived 一律剔除。团队级审批开关只影响"上传判态"
  * （见 TeamReviewPolicyService），检索阶段统一只认条目自身状态——这样团队策略
  * 与检索可见性自然对齐，无需在 filter 里再读团队配置。</p>
  *

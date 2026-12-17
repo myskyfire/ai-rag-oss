@@ -19,6 +19,8 @@ public class AnswerCitationVO {
     private String sourceRef;
     private String sourceUrl;
     private Integer sourcePage;
+    /** 单元格级引用（如 `系统清单!B3`），由解析器在表格文本中埋点后提取 */
+    private String cellRef;
     private Integer rank;
     private Double score;
     private Boolean valid;
@@ -44,6 +46,8 @@ public class AnswerCitationVO {
     public void setSourceUrl(String sourceUrl) { this.sourceUrl = sourceUrl; }
     public Integer getSourcePage() { return sourcePage; }
     public void setSourcePage(Integer sourcePage) { this.sourcePage = sourcePage; }
+    public String getCellRef() { return cellRef; }
+    public void setCellRef(String cellRef) { this.cellRef = cellRef; }
     public Integer getRank() { return rank; }
     public void setRank(Integer rank) { this.rank = rank; }
     public Double getScore() { return score; }

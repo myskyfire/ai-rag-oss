@@ -106,6 +106,10 @@ public class SearchDomainService {
     @Value("${rag.search.routing.negation-recall-multiplier:2}")
     private int negationRecallMultiplier;
 
+    // ── 阶段 3：代码检索模态选择（默认关闭，仅在未显式指定 searchMode 时生效）──
+    @Value("${rag.search.code-routing.enabled:false}")
+    private boolean codeRoutingEnabled;
+
     // ── L3 专家模式（证据追链，显式 opt-in + 默认关闭）──
     /** 专家模式总开关：默认关闭，关闭时 queryMode=EXPERT 退化为 L2/L0 基线 */
     @Value("${rag.search.expert.enabled:false}")
@@ -202,6 +206,11 @@ public class SearchDomainService {
                 response.setQueryRoute(decision.tier() == QueryRouteResolver.Tier.L3
                     ? "EXPERT" : decision.tier().name());
                 response.setRouteReason(decision.reason());
+                if (codeRoutingEnabled && request.getSearchMode() == null) {
+                    CodeQueryRouter.Shape shape = CodeQueryRouter.detect(request.getQuery());
+                    response.setRouteReason(response.getRouteReason() + "|code:"
+                            + shape.name() + "->" + CodeQueryRouter.resolveSearchMode(request.getQuery()));
+                }
             }
             span.attr("rag.retrieval.hits", response == null || response.getHits() == null
                 ? 0 : response.getHits().size());
@@ -263,6 +272,21 @@ public class SearchDomainService {
         String searchMode = request.getSearchMode() == null
                 ? (intentPreset != null ? intentPreset.searchMode : "hybrid")
                 : request.getSearchMode();
+        // 阶段 3：代码查询按形态选路；显式 searchMode / 意图预设优先，不覆盖调用方决定
+        if (codeRoutingEnabled && request.getSearchMode() == null && intentPreset == null) {
+            CodeQueryRouter.Shape shape = CodeQueryRouter.detect(effectiveQuery);
+            String routed = CodeQueryRouter.resolveSearchMode(effectiveQuery);
+            retrievalSpan.attr("rag.search.code_shape", shape.name());
+            retrievalSpan.attr("rag.search.code_route", routed);
+            if (!routed.equalsIgnoreCase(searchMode)) {
+                if ("keyword".equalsIgnoreCase(routed)) {
+                    effectiveQuery = CodeQueryRouter.normalizeForKeyword(effectiveQuery);
+                }
+                LOGGER.info("【代码检索选路】shape={} | {} -> {} | query={}",
+                        shape, searchMode, routed, effectiveQuery);
+                searchMode = routed;
+            }
+        }
         int topK = request.getLimit() == null ? 20 : request.getLimit();
         // L1 否定类查询先多召回一档，再按对比锚点/排除词压制干扰；最终仍按原 limit 截断。
         int recallTopK = decision.negation()
@@ -697,28 +721,31 @@ public class SearchDomainService {
      */
     static List<String> collectExpertClues(List<SearchHitVO> baseline, String query, List<String> subQueries) {
         java.util.LinkedHashSet<String> clues = new java.util.LinkedHashSet<>();
-        // 1) 用户精确项：数字编号、标识符（大写串/含下划线），用于 verify_source
+        // 1) 用户精确项：数字编号、标识符（大写串/含下划线），用于 verify_source。
+        //    最多 3 条，避免查询里大量标识符占满 8 条线索导致引用线索被饿死。
         if (query != null) {
             java.util.regex.Matcher exact = Pattern.compile(
                     "[A-Za-z][A-Za-z0-9_.-]{2,}|\\d+(?:\\.\\d+)+|\\d{4,}").matcher(query);
-            while (exact.find()) {
+            while (exact.find() && clues.size() < 3) {
                 String token = exact.group();
                 clues.add(token);
-                if (clues.size() >= 8) break;
             }
         }
-        // 2) 证据中的引用线索：《X》、[[X]]、sourceRef、见/参照 X 文档
+        // 2) 证据中的引用线索：《X》、[[X]]、sourceRef、见/参照 X 文档。
+        //    预留 3 条配额，保证“沿引用再查”不会被精确项挤掉。
         Pattern refPattern = Pattern.compile("《([^》]{2,30})》|\\[\\[([^\\]]{2,30})\\]\\]|见[《]?([^，。；、\\s]{2,20})[》]?文档|参照([^，。；、\\s]{2,20})文档");
+        int refCount = 0;
         for (SearchHitVO hit : baseline) {
-            if (clues.size() >= 8) break;
+            if (clues.size() >= 8 || refCount >= 3) break;
             String snippet = hit.getSnippet();
             if (snippet == null) continue;
             java.util.regex.Matcher m = refPattern.matcher(snippet);
-            while (m.find() && clues.size() < 8) {
+            while (m.find() && clues.size() < 8 && refCount < 3) {
                 for (int g = 1; g <= m.groupCount(); g++) {
                     String ref = m.group(g);
                     if (ref != null && !ref.isBlank()) {
                         clues.add(ref.strip());
+                        refCount++;
                         break;
                     }
                 }

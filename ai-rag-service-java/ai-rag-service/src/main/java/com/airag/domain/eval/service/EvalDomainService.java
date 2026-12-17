@@ -477,7 +477,17 @@ public class EvalDomainService {
             cn.hutool.json.JSONObject evalConfigObj = command.getEvalConfig() == null || command.getEvalConfig().isBlank()
                     ? new cn.hutool.json.JSONObject()
                     : JSONUtil.parseObj(command.getEvalConfig());
-            String taskEvalMode = "anchor".equals(dataset.getEvalMode()) ? "anchor" : "id";
+            // gold 数据集强制 anchor（保持既有行为）；否则尊重调用方显式指定的 answer 模式，
+            // 其余回退 id。answer 模式在 Python 侧检索后生成答案并做判官评测。
+            String requestedMode = command.getEvalMode() == null ? "" : command.getEvalMode().trim();
+            String taskEvalMode;
+            if ("anchor".equals(dataset.getEvalMode())) {
+                taskEvalMode = "anchor";
+            } else if ("answer".equals(requestedMode)) {
+                taskEvalMode = "answer";
+            } else {
+                taskEvalMode = "id";
+            }
             evalConfigObj.set("eval_mode", taskEvalMode);
             if ("anchor".equals(taskEvalMode) && dataset.getGoldConfigJson() != null) {
                 evalConfigObj.set("gold_config", JSONUtil.parseObj(dataset.getGoldConfigJson()));

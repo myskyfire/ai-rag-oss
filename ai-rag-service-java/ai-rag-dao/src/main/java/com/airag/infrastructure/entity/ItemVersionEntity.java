@@ -30,6 +30,16 @@ public class ItemVersionEntity {
     private String changeDesc;
     private Long publishedBy;
     private String publishedAt;
+    /**
+     * 计划生效时间；null 表示立即生效（存量行为）。
+     * 非空且晚于当前时间时，该版本为「排期待生效」：chunk 已入库但 is_effective=0。
+     */
+    private String effectiveAt;
+    /**
+     * 生效排期状态：active（立即/已生效）、scheduled（待到点翻转）、fired（已触发翻转）。
+     * 存量数据缺省 active，由数据库列默认值保证。
+     */
+    private String effectiveState;
     private String createdAt;
 
     public Long getId() { return id; }
@@ -56,6 +66,10 @@ public class ItemVersionEntity {
     public void setPublishedBy(Long publishedBy) { this.publishedBy = publishedBy; }
     public String getPublishedAt() { return publishedAt; }
     public void setPublishedAt(String publishedAt) { this.publishedAt = publishedAt; }
+    public String getEffectiveAt() { return effectiveAt; }
+    public void setEffectiveAt(String effectiveAt) { this.effectiveAt = effectiveAt; }
+    public String getEffectiveState() { return effectiveState; }
+    public void setEffectiveState(String effectiveState) { this.effectiveState = effectiveState; }
     public String getCreatedAt() { return createdAt; }
     public void setCreatedAt(String createdAt) { this.createdAt = createdAt; }
 }

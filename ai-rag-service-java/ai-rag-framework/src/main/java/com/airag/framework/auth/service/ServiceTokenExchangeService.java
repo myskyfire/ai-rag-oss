@@ -83,10 +83,18 @@ public class ServiceTokenExchangeService {
             ttl = 300;
         }
         List<String> scopes = parseScopes(identity.getScopes());
+        // P2：actor 双主体由平台侧 externalIdentities 配置权威声明，调用方无法传入，杜绝伪造数字员工身份。
+        // P1：绑定系统级 apiKeyId，验签时据此校验 key 是否撤销/过期。
         String token = ServiceTokenIssuer.issue(
-                system.getSystemId(), externalUserId, identity.getInternalUserId(), scopes, ttl, secret);
-        LOGGER.info("【短效Token换取】签发成功 | systemId={} | externalUserId={} | internalUserId={} | ttl={}s",
-                system.getSystemId(), externalUserId, identity.getInternalUserId(), ttl);
+                system.getSystemId(), externalUserId, identity.getInternalUserId(), scopes,
+                identity.getActorType(), identity.getActorId(), identity.getDelegationMode(),
+                system.getApiKeyId(), ttl, secret);
+        LOGGER.info("【短效Token换取】签发成功 | systemId={} | externalUserId={} | internalUserId={} "
+                        + "| actor={} | keyId={} | ttl={}s",
+                system.getSystemId(), externalUserId, identity.getInternalUserId(),
+                identity.getActorType() == null ? "human/direct"
+                        : identity.getActorType() + ":" + identity.getActorId(),
+                system.getApiKeyId(), ttl);
         return new ExchangeResult(token, ServiceTokenIssuer.TOKEN_TYPE, ttl,
                 system.getSystemId(), identity.getInternalUserId());
     }

@@ -51,6 +51,23 @@ public class CrossSystemProperties {
     /** 短效服务 Token 有效期（秒），默认 300（5 分钟）。 */
     private long serviceTokenTtlSeconds = 300;
 
+    /**
+     * MCP 端点是否强制鉴权（fail-closed）。默认 true：无身份/令牌解析失败直接 401。
+     *
+     * <p>安全修复：历史上 /mcp/** 仅做身份识别、解析失败无条件放行（fail-open），
+     * 越权依赖"数据层过滤为空"兜底。开启后无身份请求在拦截器直接 401。
+     * 灰度回退可显式设为 false，但不符合安全基线。</p>
+     */
+    private boolean mcpAuthRequired = true;
+
+    public boolean isMcpAuthRequired() {
+        return mcpAuthRequired;
+    }
+
+    public void setMcpAuthRequired(boolean mcpAuthRequired) {
+        this.mcpAuthRequired = mcpAuthRequired;
+    }
+
     public boolean isServiceTokenExchangeEnabled() {
         return serviceTokenExchangeEnabled;
     }
@@ -160,6 +177,14 @@ public class CrossSystemProperties {
         /** 换取短效 token 的 clientSecret（明文配置，平台侧比对；生产应走密钥管理） */
         private String clientSecret;
         /**
+         * 该系统绑定的 API Key 记录 ID（P1 统一 key 模型）。
+         *
+         * <p>配置后：签发的 JWT 携带 keyId claim，验签时校验该 key 是否被撤销/过期，
+         * 实现"撤销一把 key = 同时切断 API 推送 + 跨系统问答/MCP"。为空表示存量行为，
+         * 不做 key 生命周期校验（向后兼容）。</p>
+         */
+        private Long apiKeyId;
+        /**
          * 外部身份映射：externalUserId → 声明权限范围。
          *
          * <p>换取端点据此校验 externalUserId 是否被授权，并回写 scopes。
@@ -208,6 +233,14 @@ public class CrossSystemProperties {
             this.clientSecret = clientSecret;
         }
 
+        public Long getApiKeyId() {
+            return apiKeyId;
+        }
+
+        public void setApiKeyId(Long apiKeyId) {
+            this.apiKeyId = apiKeyId;
+        }
+
         public List<ExternalIdentity> getExternalIdentities() {
             return externalIdentities;
         }
@@ -235,6 +268,39 @@ public class CrossSystemProperties {
         private Long internalUserId;
         /** 该外部用户被授予的 scope，逗号分隔（如 kb:1,kb:2） */
         private String scopes;
+        /**
+         * 双主体 actor 类型（P2）：human | service | agent，平台侧权威声明。
+         * 调用方在换取 token 时无法传入 actor，杜绝伪造数字员工身份。
+         */
+        private String actorType;
+        /** actor 标识：agent=agentId，service=systemId，human 可留空。 */
+        private String actorId;
+        /** 委托模式：direct | delegated | autonomous。 */
+        private String delegationMode;
+
+        public String getActorType() {
+            return actorType;
+        }
+
+        public void setActorType(String actorType) {
+            this.actorType = actorType;
+        }
+
+        public String getActorId() {
+            return actorId;
+        }
+
+        public void setActorId(String actorId) {
+            this.actorId = actorId;
+        }
+
+        public String getDelegationMode() {
+            return delegationMode;
+        }
+
+        public void setDelegationMode(String delegationMode) {
+            this.delegationMode = delegationMode;
+        }
 
         public String getExternalUserId() {
             return externalUserId;

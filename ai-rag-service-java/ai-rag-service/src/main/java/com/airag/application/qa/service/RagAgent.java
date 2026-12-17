@@ -91,6 +91,16 @@ public class RagAgent {
         return queueService.getReply(questionId, callerSystem);
     }
 
+    /**
+     * 带用户级隔离校验的回复查询。
+     *
+     * @param isolationKey 当前请求身份的隔离键（subject+actor）；null 表示不做用户级校验（向后兼容）
+     */
+    public com.airag.application.qa.ReplyQueryResult getReply(String questionId, String callerSystem,
+                                                              String isolationKey) {
+        return queueService.getReply(questionId, callerSystem, isolationKey);
+    }
+
     // ==================== 批量处理（管理端/定时任务触发） ====================
 
     /**

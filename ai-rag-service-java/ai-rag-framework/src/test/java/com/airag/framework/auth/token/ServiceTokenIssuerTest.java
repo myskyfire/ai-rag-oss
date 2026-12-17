@@ -62,4 +62,57 @@ class ServiceTokenIssuerTest {
         assertTrue(r.valid());
         assertNull(r.claimString("scopes"));
     }
+
+    @Test
+    void 存量token不含actor声明保持向后兼容() {
+        String token = ServiceTokenIssuer.issue("aiops", "zhangsan", 42L,
+                List.of("kb:1"), 300, SECRET);
+        ServiceJwtVerifier.VerificationResult r = ServiceJwtVerifier.verify(token, SECRET, 60);
+        assertTrue(r.valid());
+        assertNull(r.claimString("actorType"), "旧签名不应写入 actorType");
+        assertNull(r.claimString("actorId"), "旧签名不应写入 actorId");
+        assertNull(r.claimString("delegationMode"), "旧签名不应写入 delegationMode");
+    }
+
+    @Test
+    void 双主体token签发后actor声明可被验签器读取() {
+        String token = ServiceTokenIssuer.issue("cs-platform", "zhangsan", 42L,
+                List.of("kb:1"), "agent", "agent-cs-01", "delegated", 300, SECRET);
+        ServiceJwtVerifier.VerificationResult r = ServiceJwtVerifier.verify(token, SECRET, 60);
+        assertTrue(r.valid(), r.reason());
+        assertEquals("cs-platform", r.claimString("systemId"));
+        assertEquals("zhangsan", r.claimString("externalUserId"), "subject 仍是被服务的人");
+        assertEquals("agent", r.claimString("actorType"), "actor 是执行者类型");
+        assertEquals("agent-cs-01", r.claimString("actorId"), "actor 是数字员工标识");
+        assertEquals("delegated", r.claimString("delegationMode"));
+    }
+
+    @Test
+    void 自主模式数字员工token可签发() {
+        String token = ServiceTokenIssuer.issue("scheduler", "agent-report-bot", 7L,
+                null, "agent", "agent-report-bot", "autonomous", 300, SECRET);
+        ServiceJwtVerifier.VerificationResult r = ServiceJwtVerifier.verify(token, SECRET, 60);
+        assertTrue(r.valid());
+        assertEquals("autonomous", r.claimString("delegationMode"));
+        assertEquals("agent-report-bot", r.claimString("actorId"));
+    }
+
+    @Test
+    void P1_keyId声明可签发并验签() {
+        String token = ServiceTokenIssuer.issue("aiops", "zhangsan", 42L,
+                List.of("kb:1"), "agent", "agent-a", "delegated", 88L, 300, SECRET);
+        ServiceJwtVerifier.VerificationResult r = ServiceJwtVerifier.verify(token, SECRET, 60);
+        assertTrue(r.valid(), r.reason());
+        assertEquals(88L, r.claimLong("keyId"), "绑定的 API Key ID 应写入 claim");
+        assertEquals("agent", r.claimString("actorType"));
+    }
+
+    @Test
+    void P1_keyId为null时不产生声明保持存量兼容() {
+        String token = ServiceTokenIssuer.issue("aiops", "zhangsan", 42L,
+                List.of("kb:1"), "agent", "agent-a", "delegated", null, 300, SECRET);
+        ServiceJwtVerifier.VerificationResult r = ServiceJwtVerifier.verify(token, SECRET, 60);
+        assertTrue(r.valid());
+        assertNull(r.claimLong("keyId"), "存量 token 不应带 keyId");
+    }
 }

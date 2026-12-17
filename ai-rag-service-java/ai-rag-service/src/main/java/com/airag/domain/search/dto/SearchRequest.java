@@ -240,6 +240,17 @@ public class SearchRequest {
     private String queryMode;
 
     /**
+     * 统一意图档位（§12）：chat / kb / web。
+     *
+     * <p>显式指定优先于自动判定，且不消耗一次 LLM 判定调用；不传时由意图路由层
+     * （默认关闭）判定，关闭或未指定一律按 kb 走原有知识库链路。</p>
+     *
+     * <p>与 {@link #queryMode} 正交：intent 选「去哪检索」，queryMode 选「kb 内追多深」。
+     * web 档与 EXPERT(L3) 互斥。</p>
+     */
+    private String intent;
+
+    /**
      * 多路融合策略（可选，默认 weighted）：weighted=归一化加权融合（现行默认）；
      * rrf=Reciprocal Rank Fusion（只看排名、免疫跨路分数尺度差异）。
      * 不传时严格保持默认加权融合行为。
@@ -257,6 +268,9 @@ public class SearchRequest {
 
     public String getQueryMode() { return queryMode; }
     public void setQueryMode(String queryMode) { this.queryMode = queryMode; }
+
+    public String getIntent() { return intent; }
+    public void setIntent(String intent) { this.intent = intent; }
 
     public String getFusionStrategy() { return fusionStrategy; }
     public void setFusionStrategy(String fusionStrategy) { this.fusionStrategy = fusionStrategy; }

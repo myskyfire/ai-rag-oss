@@ -25,6 +25,9 @@ public class UpdateKnowledgeItemRequest {
     private String classificationLevel;
     private Long parentId;
 
+    /** 定时生效时间（可选，新版本排期）；null 表示立即生效 */
+    private String effectiveAt;
+
     // ---- v1.6 知识新鲜度衰减参数 ----
     /** 衰减函数模型。可选：EXP / GAUSS / LOGISTIC / LINEAR / NONE */
     private String decayModel;
@@ -62,6 +65,9 @@ public class UpdateKnowledgeItemRequest {
     public Long getParentId() { return parentId; }
     public void setParentId(Long parentId) { this.parentId = parentId; }
 
+    public String getEffectiveAt() { return effectiveAt; }
+    public void setEffectiveAt(String effectiveAt) { this.effectiveAt = effectiveAt; }
+
     public String getDecayModel() { return decayModel; }
     public void setDecayModel(String decayModel) { this.decayModel = decayModel; }
 
@@ -85,6 +91,7 @@ public class UpdateKnowledgeItemRequest {
         cmd.setMetadata(metadata);
         cmd.setClassificationLevel(classificationLevel);
         cmd.setParentId(parentId);
+        cmd.setEffectiveAt(effectiveAt);
         cmd.setDecayModel(decayModel);
         cmd.setDecayHalfLifeDays(decayHalfLifeDays);
         cmd.setInitialConfidence(initialConfidence);

@@ -51,6 +51,9 @@ public class CreateTextKnowledgeItemRequest {
     private String presetTemplate;
     private String presetOverrides;
 
+    /** 定时生效时间（可选，已有文档的新版本排期）；null 表示立即生效 */
+    private String effectiveAt;
+
     /**
      * 外部来源唯一标识（v1.9 新增）。
      * 与 sourceType 联合用于幂等去重：同一 sourceType + sourceRef 的多次 API 推送/同步请求不会创建重复条目。
@@ -112,6 +115,9 @@ public class CreateTextKnowledgeItemRequest {
     public String getPresetOverrides() { return presetOverrides; }
     public void setPresetOverrides(String presetOverrides) { this.presetOverrides = presetOverrides; }
 
+    public String getEffectiveAt() { return effectiveAt; }
+    public void setEffectiveAt(String effectiveAt) { this.effectiveAt = effectiveAt; }
+
     public String getDecayModel() { return decayModel; }
     public void setDecayModel(String decayModel) { this.decayModel = decayModel; }
 
@@ -139,6 +145,7 @@ public class CreateTextKnowledgeItemRequest {
         cmd.setParentId(parentId);
         cmd.setPresetTemplate(presetTemplate);
         cmd.setPresetOverrides(presetOverrides);
+        cmd.setEffectiveAt(effectiveAt);
         cmd.setSourceRef(sourceRef);
         cmd.setDecayModel(decayModel);
         cmd.setDecayHalfLifeDays(decayHalfLifeDays);

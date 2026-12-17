@@ -117,6 +117,40 @@ public class FaqRepository {
     }
 
     /**
+     * CAS 更新 FAQ 审批态，返回影响行数（0 表示并发下状态已变）。
+     * 审批人/意见由调用方写入 kb_review_audit，不污染 FAQ 业务字段。
+     */
+    public int updateReviewStatus(Long faqId, String fromStatus, String toStatus) {
+        LambdaUpdateWrapper<FaqEntity> wrapper = new LambdaUpdateWrapper<FaqEntity>()
+                .eq(FaqEntity::getId, faqId)
+                .eq(FaqEntity::getReviewStatus, fromStatus)
+                .eq(FaqEntity::getIsDeleted, 0)
+                .set(FaqEntity::getReviewStatus, toStatus);
+        return faqMapper.update(null, wrapper);
+    }
+
+    /**
+     * 分页查询待审 FAQ（review_status=in_review，未删除）。
+     */
+    public com.baomidou.mybatisplus.core.metadata.IPage<FaqEntity> selectPendingReviewPage(
+            Long teamId, Long kbId, String keyword, int pageNo, int pageSize) {
+        LambdaQueryWrapper<FaqEntity> wrapper = new LambdaQueryWrapper<FaqEntity>()
+                .eq(FaqEntity::getIsDeleted, 0)
+                .eq(FaqEntity::getReviewStatus, "in_review");
+        if (teamId != null) {
+            wrapper.eq(FaqEntity::getTeamId, teamId);
+        }
+        if (kbId != null) {
+            wrapper.eq(FaqEntity::getKbId, kbId);
+        }
+        if (keyword != null && !keyword.isBlank()) {
+            wrapper.like(FaqEntity::getQuestion, keyword);
+        }
+        wrapper.orderByDesc(FaqEntity::getId);
+        return faqMapper.selectPage(new com.baomidou.mybatisplus.extension.plugins.pagination.Page<>(pageNo, pageSize), wrapper);
+    }
+
+    /**
      * 按 itemId 查询切片。
      */
     public List<ItemChunkEntity> listChunksByItemId(Long itemId) {

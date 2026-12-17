@@ -46,15 +46,29 @@ public class CrossSystemAuthInterceptor implements HandlerInterceptor {
     @Autowired
     private UserInfoResolver userInfoResolver;
 
+    /** P1：用于校验 JWT 绑定的 keyId 是否仍有效（撤销/过期即切断）。 */
+    @Autowired(required = false)
+    private com.airag.infrastructure.repository.ApiKeyRepository apiKeyRepository;
+
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response,
                             Object handler) throws Exception {
         try {
+            boolean authenticated = false;
             // 1. 先尝试从Authorization header中提取Token
             String authHeader = request.getHeader(AUTHORIZATION_HEADER);
             if (authHeader != null && authHeader.startsWith(BEARER_PREFIX)) {
                 String token = authHeader.substring(BEARER_PREFIX.length());
                 UnifiedIdentity identity = parseServiceToken(token, request);
+                if (identity != null) {
+                    // P1：若 token 携带 keyId，校验绑定的 API Key 未被撤销/过期
+                    if (!isKeyActive(identity)) {
+                        if (isMcpRequest(request)) {
+                            return rejectUnauthorized(response, "bound api key is revoked or expired");
+                        }
+                        identity = null;
+                    }
+                }
                 if (identity != null) {
                     // 通过 ThreadLocal 注入跨系统身份，不依赖 Sa-Token session
                     unifiedIdentityProvider.setCrossSystemIdentity(identity);
@@ -66,15 +80,80 @@ public class CrossSystemAuthInterceptor implements HandlerInterceptor {
                     ctx.setUserId(String.valueOf(identity.getInternalUserId()));
                     ctx.setUserName(identity.getExternalSystemId() + ":" + identity.getExternalUserId());
                     logCrossSystemCall(request, identity);
+                    authenticated = true;
                 }
             }
 
+            // P0：MCP 端点 fail-closed —— 无有效身份直接 401，不再无条件放行。
+            // 内部登录会话（Sa-Token session）也是合法身份来源，先查现有身份再拒绝。
+            if (isMcpRequest(request) && crossSystemProperties.isMcpAuthRequired()) {
+                if (!authenticated && !hasInternalSessionIdentity()) {
+                    return rejectUnauthorized(response, "MCP endpoint requires authentication");
+                }
+            }
             return true;
         } catch (Exception e) {
             LOGGER.error("身份认证拦截器异常", e);
-            // 继续处理请求，由后续的PermissionCheckService决定是否允许访问
+            // P0：MCP 端点在异常路径同样 fail-closed，避免异常被当作放行
+            if (isMcpRequest(request) && crossSystemProperties.isMcpAuthRequired()) {
+                return rejectUnauthorized(response, "authentication error");
+            }
+            // 非 MCP 路径保持存量 fail-open，由后续 PermissionCheckService 决定
             return true;
         }
+    }
+
+    /** 是否存在内部登录会话身份（供 MCP 端点作为合法身份来源）。 */
+    private boolean hasInternalSessionIdentity() {
+        try {
+            return unifiedIdentityProvider.getCurrentIdentity() != null;
+        } catch (Exception e) {
+            LOGGER.debug("检查内部会话身份异常", e);
+            return false;
+        }
+    }
+
+    /** 识别 MCP 端点请求（考虑 context-path，取 servletPath 更稳）。 */
+    private static boolean isMcpRequest(HttpServletRequest request) {
+        String path = request.getServletPath();
+        if (path == null || path.isEmpty()) {
+            path = request.getRequestURI().substring(request.getContextPath().length());
+        }
+        return path.equals("/mcp") || path.startsWith("/mcp/");
+    }
+
+    /** fail-closed 拒绝：返回 401，终止请求链。 */
+    private static boolean rejectUnauthorized(HttpServletResponse response, String reason) throws Exception {
+        LOGGER.warn("【MCP鉴权】拒绝未认证请求 | reason={}", reason);
+        response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+        response.setContentType("application/json;charset=UTF-8");
+        response.getWriter().write("{\"code\":\"401\",\"message\":\"MCP endpoint requires authentication\"}");
+        return false;
+    }
+
+    /**
+     * P1：校验 JWT 携带的 keyId 对应 API Key 仍有效（active 且未过期）。
+     *
+     * <p>keyId 为空（存量 token 未绑定）时放行，保持向后兼容。keyId 存在但记录
+     * 不存在/已撤销/已过期时返回 false，切断该 key 签发出的所有 token。</p>
+     */
+    private boolean isKeyActive(UnifiedIdentity identity) {
+        Long keyId = identity.getBoundKeyId();
+        if (keyId == null) {
+            return true;
+        }
+        if (apiKeyRepository == null) {
+            LOGGER.warn("【Key生命周期】ApiKeyRepository 未注入，跳过 key 校验 | keyId={}", keyId);
+            return true;
+        }
+        com.airag.infrastructure.entity.ApiKeyEntity key = apiKeyRepository.findById(keyId);
+        if (key == null || !"active".equals(key.getStatus())
+                || com.airag.infrastructure.repository.ApiKeyRepository.isExpired(key, java.time.LocalDateTime.now())) {
+            LOGGER.warn("【Key生命周期】绑定的 API Key 无效，拒绝 | keyId={} | status={}",
+                    keyId, key == null ? "missing" : key.getStatus());
+            return false;
+        }
+        return true;
     }
 
     /**
@@ -137,13 +216,21 @@ public class CrossSystemAuthInterceptor implements HandlerInterceptor {
         }
 
         UnifiedIdentity identity = buildIdentity(systemId, externalUserId, internalUserId, "service-jwt");
+        // 双主体：actor 声明可选，缺省按 human/direct（存量 token 无这三个 claim）
+        identity.setActorType(result.claimString("actorType"));
+        identity.setActorId(result.claimString("actorId"));
+        identity.setDelegationMode(result.claimString("delegationMode"));
+        // P1：JWT 绑定的 API Key ID（由 exchange 端点从系统配置写入，调用方不可伪造）
+        identity.setBoundKeyId(result.claimLong("keyId"));
         // Token 携带的 scopes：从"仅审计留痕"升级为真正参与权限收窄（N2）
         Object scopes = result.claims().get("scopes");
         applyScopes(identity, scopes, systemId);
         LOGGER.info("解析跨系统JWT成功：systemId={}, externalUserId={}, internalUserId={}, teamId={}, role={}, "
-                        + "scopeEnforcement={}, allowedKbIds={}",
+                        + "actor={}, scopeEnforcement={}, allowedKbIds={}",
                 systemId, externalUserId, internalUserId,
                 identity.getInternalTeamId(), identity.getInternalUserRole(),
+                identity.hasExplicitActor() ? identity.effectiveActorType() + ":" + identity.getActorId()
+                        + "/" + identity.effectiveDelegationMode() : "human/direct",
                 identity.isScopeEnforcementEnabled(), identity.getAllowedKbIds());
         return identity;
     }

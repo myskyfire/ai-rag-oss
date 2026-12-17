@@ -49,6 +49,31 @@ public class UnifiedIdentity {
     /** 是否启用应用范围收窄。默认关闭，需 JWT 显式声明 scope 才开启。 */
     private boolean scopeEnforcementEnabled;
 
+    // ========== 双主体身份（subject + actor）==========
+    /**
+     * 行为主体（actor）——真正执行调用的实体；与 subject（externalUserId/internalUserId，被服务的对象）分离。
+     *
+     * <p>背景：数字员工/Agent 成为第三类调用主体后，"为谁服务"（subject）与"谁在操作"（actor）
+     * 不再同一。对标 Microsoft Entra Agent ID 的 {@code sub=用户, actor=agent} 与 IBM Agent Identity
+     * 的 subject/actor 分离：本平台沿用 subject 做数据权限归属，actor 记录真实执行者用于审计与隔离。</p>
+     *
+     * <ul>
+     *   <li>真人直连：actorType=human，actorId 可空（空时等价 subject 本人）；</li>
+     *   <li>平台代调用：actorType=service，actorId=systemId；</li>
+     *   <li>数字员工：actorType=agent，actorId=agentId（如 agent-cs-01）；</li>
+     *   <li>数字员工自主模式：actorType=agent，delegationMode=autonomous，subject 可为 agent 自身。</li>
+     * </ul>
+     *
+     * <p>三字段均为可选，缺省（null）时按 human/direct 处理，保证存量 Token 与内部用户行为不变。</p>
+     */
+    private String actorType;               // human | service | agent（缺省 human）
+    private String actorId;                 // 执行者标识：真人可空；service=systemId；agent=agentId
+    private String delegationMode;          // direct | delegated | autonomous（缺省 direct）
+
+    // ========== 绑定的 API Key（P1 统一 key 生命周期）==========
+    /** JWT 携带的 keyId：验签时据此校验 API Key 是否撤销/过期。null 表示未绑定（存量兼容）。 */
+    private Long boundKeyId;
+
     // ========== 扩展信息 ==========
     private Map<String, Object> metadata;   // 扩展字段
 
@@ -173,6 +198,55 @@ public class UnifiedIdentity {
         return scopeEnforcementEnabled && allowedKbIds != null;
     }
 
+    // ---- 双主体身份 Getters & Setters ----
+
+    public String getActorType() {
+        return actorType;
+    }
+
+    public void setActorType(String actorType) {
+        this.actorType = actorType;
+    }
+
+    public String getActorId() {
+        return actorId;
+    }
+
+    public void setActorId(String actorId) {
+        this.actorId = actorId;
+    }
+
+    public String getDelegationMode() {
+        return delegationMode;
+    }
+
+    public void setDelegationMode(String delegationMode) {
+        this.delegationMode = delegationMode;
+    }
+
+    /** 归一化后的行为主体类型，缺省 human。 */
+    public String effectiveActorType() {
+        return actorType == null || actorType.isBlank() ? "human" : actorType;
+    }
+
+    /** 归一化后的委托模式，缺省 direct。 */
+    public String effectiveDelegationMode() {
+        return delegationMode == null || delegationMode.isBlank() ? "direct" : delegationMode;
+    }
+
+    /** 是否为数字员工（agent）主体。 */
+    public boolean isAgentActor() {
+        return "agent".equals(effectiveActorType());
+    }
+
+    public Long getBoundKeyId() {
+        return boundKeyId;
+    }
+
+    public void setBoundKeyId(Long boundKeyId) {
+        this.boundKeyId = boundKeyId;
+    }
+
     public Map<String, Object> getMetadata() {
         if (metadata == null) {
             metadata = new HashMap<>();
@@ -221,14 +295,28 @@ public class UnifiedIdentity {
     }
 
     /**
-     * 获取调用方标识（用于日志记录）
+     * 获取调用方标识（用于日志记录）。
+     *
+     * <p>当存在非默认 actor（agent/service 或显式 delegation）时，附加 {@code actor=type:id}，
+     * 使"谁在执行"在审计日志中可见；存量请求（human/direct）输出保持不变。</p>
      */
     public String getCallerIdentifier() {
+        String subject;
         if (isInternalUser()) {
-            return String.format("InternalUser[%d]", internalUserId);
+            subject = String.format("InternalUser[%d]", internalUserId);
         } else {
-            return String.format("%s:User[%s->%d]", externalSystemId, externalUserId, internalUserId);
+            subject = String.format("%s:User[%s->%d]", externalSystemId, externalUserId, internalUserId);
         }
+        if (hasExplicitActor()) {
+            subject = subject + ":actor[" + effectiveActorType() + ":" + actorId + "]";
+        }
+        return subject;
+    }
+
+    /** 是否存在需要单独记录的显式 actor（非省略的 human/direct）。 */
+    public boolean hasExplicitActor() {
+        return (actorId != null && !actorId.isBlank()) || isAgentActor()
+                || "service".equals(effectiveActorType()) || !"direct".equals(effectiveDelegationMode());
     }
 
     @Override
@@ -241,6 +329,8 @@ public class UnifiedIdentity {
                 ", isCrossSystem=" + crossSystem +
                 (crossSystem ? ", externalSystem='" + externalSystemId + '\'' : "") +
                 (crossSystem ? ", externalUser='" + externalUserId + '\'' : "") +
+                (hasExplicitActor() ? ", actor=" + effectiveActorType() + ":" + actorId
+                        + "/delegation=" + effectiveDelegationMode() : "") +
                 '}';
     }
 }

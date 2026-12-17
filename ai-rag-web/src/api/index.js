@@ -33,6 +33,73 @@ export const getTeamInvites = (teamId) =>
 export const disableTeamInvite = (teamId, inviteId) =>
   API.post(`/rag/teams/${teamId}/invites/${inviteId}/disable`);
 
+/** 团队审批开关：是否需要审批（缺省/未配置时为 true，默认开） */
+export const getTeamReviewRequired = (teamId) =>
+  API.get(`/rag/teams/${teamId}/settings/review`);
+
+/** 团队审批开关：设置是否需要审批（仅团队 ADMIN+） */
+export const setTeamReviewRequired = (teamId, required) =>
+  API.put(`/rag/teams/${teamId}/settings/review`, null, { params: { required: !!required } });
+
+// ============ 文档审批流 ============
+
+/** 待审条目列表（分页，可按团队/知识库筛选）——需后端提供，见交接清单 */
+export const listPendingReviews = (params) =>
+  API.get("/rag/review/pending", { params });
+
+/** 提交审批（draft → in_review） */
+export const submitReview = (itemId) =>
+  API.post(`/rag/review/${itemId}/submit`);
+
+/** 审批通过（in_review → published） */
+export const approveReview = (itemId, comment) =>
+  API.post(`/rag/review/${itemId}/approve`, { comment: comment || "" });
+
+/** 审批驳回（in_review → draft） */
+export const rejectReview = (itemId, comment) =>
+  API.post(`/rag/review/${itemId}/reject`, { comment: comment || "" });
+
+/** 审批历史 */
+export const getReviewHistory = (itemId) =>
+  API.get(`/rag/review/${itemId}/history`);
+
+/** 查询预审扫描报告（方案乙确认卡 / 审批弹窗展示） */
+export const getScanReport = (itemId) =>
+  API.get(`/rag/review/${itemId}/scan-report`);
+
+/** 上传者确认扫描结果：action=continue（坚持上传）/ cancel（取消并回退） */
+export const confirmScan = (itemId, action) =>
+  API.post(`/rag/review/${itemId}/confirm-scan`, { action });
+
+// ============ 删除审批流 ============
+/** 待删除审批列表 */
+export const listPendingDelete = (params) =>
+  API.get("/rag/review/pending-delete", { params });
+/** 批准删除（真正删除条目） */
+export const approveDelete = (itemId, comment) =>
+  API.post(`/rag/review/${itemId}/approve-delete`, { comment: comment || "" });
+/** 驳回删除申请（恢复已发布） */
+export const cancelDelete = (itemId, comment) =>
+  API.post(`/rag/review/${itemId}/cancel-delete`, { comment: comment || "" });
+
+// ============ FAQ 审批流 ============
+
+/** 待审 FAQ 列表（分页，可按团队/知识库筛选） */
+export const listPendingFaqReviews = (params) =>
+  API.get("/rag/faq-review/pending", { params });
+
+/** FAQ 审批通过（in_review → published） */
+export const approveFaqReview = (faqId, comment) =>
+  API.post(`/rag/faq-review/${faqId}/approve`, { comment: comment || "" });
+
+/** FAQ 审批驳回（in_review → draft） */
+export const rejectFaqReview = (faqId, comment) =>
+  API.post(`/rag/faq-review/${faqId}/reject`, { comment: comment || "" });
+
+/** FAQ 审批历史 */
+export const getFaqReviewHistory = (faqId) =>
+  API.get(`/rag/faq-review/${faqId}/history`);
+
 // ============ 知识库管理 ============
 
 /** 查询知识库列表 */
@@ -251,12 +318,20 @@ export const getItemVersions = (itemId) =>
 export const rollbackItem = (itemId, data) =>
   API.post(`/rag/items/${itemId}/rollback`, data);
 
+/** 取消尚未到点的版本定时生效排期（作者/管理员） */
+export const cancelSchedule = (itemId, versionNo) =>
+  API.post(`/rag/items/${itemId}/versions/${versionNo}/cancel-schedule`);
+
 /** 文件上传（创建知识对象） */
 export const uploadFile = (formData, onProgress) =>
   API.post("/rag/items", formData, {
     headers: { "Content-Type": "multipart/form-data" },
     onUploadProgress: onProgress,
   });
+
+/** 上传前重复预检（方案乙前置硬卡）：只传 kbId + MD5，不传文件 */
+export const checkDuplicate = (kbId, md5) =>
+  API.post("/rag/items/check-duplicate", null, { params: { kbId, md5 } });
 
 /** 导入单个公开 URL（服务端执行安全抓取） */
 export const importUrlItem = (data) =>

@@ -269,10 +269,25 @@
             </p>
           </a-upload-dragger>
         </a-form-item>
+        <a-form-item label="定时生效（可选）">
+          <a-date-picker
+            v-model:value="reuploadEffectiveAt"
+            style="width: 100%"
+            :show-time="true"
+            format="YYYY-MM-DD HH:mm:ss"
+            :disabled-date="disabledEffectiveDate"
+            placeholder="留空则上传后立即生效"
+          />
+          <span style="font-size: 12px; color: #999">
+            设置未来时间后，新版本会先解析入库但不生效，到点自动切换；留空或仅作者/管理员可设置。
+          </span>
+        </a-form-item>
         <a-alert
           type="info"
           show-icon
-          message="重新上传将替换原文件并重新解析、分块、向量化，旧版本会保留在版本历史中。"
+          :message="reuploadEffectiveAt
+            ? '已设置定时生效：新版本将在指定时刻自动切换，到点前仍由当前版本对外服务，旧版本保留在版本历史中。'
+            : '重新上传将替换原文件并重新解析、分块、向量化，旧版本会保留在版本历史中。'"
         />
       </a-form>
     </a-modal>
@@ -372,6 +387,19 @@
             <template v-if="column.key === 'versionNo'">
               <a-tag color="blue">{{ record.versionNo }}</a-tag>
             </template>
+            <template v-if="column.key === 'schedule'">
+              <template v-if="effectiveStateMap[record.effectiveState]">
+                <a-tooltip v-if="record.effectiveState === 'scheduled' && record.effectiveAt" :title="'计划生效：' + record.effectiveAt">
+                  <a-tag :color="effectiveStateMap[record.effectiveState].color">
+                    {{ effectiveStateMap[record.effectiveState].label }} · {{ record.effectiveAt }}
+                  </a-tag>
+                </a-tooltip>
+                <a-tag v-else :color="effectiveStateMap[record.effectiveState].color">
+                  {{ effectiveStateMap[record.effectiveState].label }}
+                </a-tag>
+              </template>
+              <span v-else style="color: #999">立即生效</span>
+            </template>
             <template v-if="column.key === 'changeDesc'">
               <span>{{ record.changeDesc || '-' }}</span>
             </template>
@@ -391,6 +419,16 @@
               <a-space>
                 <a @click="viewVersionRaw(record)">查看内容</a>
                 <a-popconfirm
+                  v-if="record.effectiveState === 'scheduled'"
+                  title="取消后该版本不再到点自动生效，确定取消排期？"
+                  ok-text="确定"
+                  cancel-text="返回"
+                  @confirm="handleCancelSchedule(record)"
+                >
+                  <a style="color: #fa541c">取消排期</a>
+                </a-popconfirm>
+                <a-popconfirm
+                  v-else
                   title="确定回滚到该版本？回滚将用该版本的文件重新分块与向量化。"
                   ok-text="确定"
                   cancel-text="取消"
@@ -550,11 +588,21 @@
 import { ref, reactive, watch, onMounted } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { message } from "ant-design-vue";
-import { getItemList, deleteItem, getRawContent, createFolder, getKbDetail, getKbPaths, replaceFile, getItemVersions, rollbackItem, getVersionRawContent, moveItem, renameItem, reindexItem, getItemSummary, confirmSummary, regenerateSummary, getDocumentProgress, updateItem, listKbTags } from "@/api";
+import { getItemList, deleteItem, getRawContent, createFolder, getKbDetail, getKbPaths, replaceFile, getItemVersions, rollbackItem, getVersionRawContent, moveItem, renameItem, reindexItem, getItemSummary, confirmSummary, regenerateSummary, getDocumentProgress, updateItem, listKbTags, cancelSchedule } from "@/api";
 import DocumentProgressTimeline from "@/components/DocumentProgressTimeline.vue";
+import { useModelConfigGuard } from "@/composables/useModelConfigGuard";
 
 const route = useRoute();
 const router = useRouter();
+
+// 上传/重新上传文档前强制校验模型配置（Embedding + LLM 必须已配置密钥）
+const { checkModelReadiness, handleMissing } = useModelConfigGuard();
+
+async function ensureModelsReady() {
+  if (await checkModelReadiness()) return true;
+  await handleMissing(router, route.params.kbId, { from: "items" });
+  return false;
+}
 const kbId = route.params.kbId;
 const kbName = ref("");
 const kbPathChain = ref([]);
@@ -659,6 +707,11 @@ const reuploadVisible = ref(false);
 const reuploadLoading = ref(false);
 const reuploadTarget = ref(null);
 const reuploadFileList = ref([]);
+const reuploadEffectiveAt = ref(null);
+// 定时生效：禁止选择今天之前的日期（时刻由后端强校验必须严格晚于当前）
+function disabledEffectiveDate(date) {
+  return date && date.valueOf() < Date.now() - 24 * 60 * 60 * 1000;
+}
 const acceptTypes = ".pdf,.doc,.docx,.txt,.md,.csv,.png,.jpg,.jpeg,.bmp,.tiff,.tif";
 
 // 重命名
@@ -699,11 +752,18 @@ const summaryText = ref("");
 
 const versionColumns = [
   { title: "版本号", key: "versionNo", width: 100 },
+  { title: "生效计划", key: "schedule", width: 170 },
   { title: "变更说明", key: "changeDesc", ellipsis: true },
   { title: "发布时间", key: "publishedAt", width: 180 },
   { title: "对比", key: "compare", width: 100 },
-  { title: "操作", key: "actions", width: 160 },
+  { title: "操作", key: "actions", width: 200 },
 ];
+
+const effectiveStateMap = {
+  scheduled: { color: "orange", label: "待生效" },
+  fired: { color: "green", label: "已生效" },
+  canceled: { color: "default", label: "已取消" },
+};
 
 const pagination = reactive({
   current: 1,
@@ -918,7 +978,8 @@ async function handleSaveMetadata() {
   }
 }
 
-function goImport() {
+async function goImport() {
+  if (!(await ensureModelsReady())) return;
   router.push(`/kb/${kbId}/import?parentId=${parentId.value || 0}`);
 }
 
@@ -930,9 +991,11 @@ function goChunks(itemId) {
   router.push(`/kb/${kbId}/chunks/${itemId}`);
 }
 
-function openReupload(record) {
+async function openReupload(record) {
+  if (!(await ensureModelsReady())) return;
   reuploadTarget.value = record;
   reuploadFileList.value = [];
+  reuploadEffectiveAt.value = null;
   reuploadVisible.value = true;
 }
 
@@ -952,6 +1015,7 @@ function onReuploadFile(file) {
 }
 
 async function handleReupload() {
+  if (!(await ensureModelsReady())) return;
   if (!reuploadFileList.value.length) {
     message.warning("请先选择文件");
     return;
@@ -962,10 +1026,17 @@ async function handleReupload() {
   try {
     const formData = new FormData();
     formData.append("file", file);
+    const scheduled = reuploadEffectiveAt.value;
+    if (scheduled) {
+      formData.append("effectiveAt", scheduled.format("YYYY-MM-DD HH:mm:ss"));
+    }
     await replaceFile(reuploadTarget.value.itemId, formData);
-    message.success("文档更新成功，正在后台重新处理");
+    message.success(scheduled
+      ? "已提交定时生效，新版本将在指定时刻自动切换"
+      : "文档更新成功，正在后台重新处理");
     reuploadVisible.value = false;
     reuploadFileList.value = [];
+    reuploadEffectiveAt.value = null;
     reuploadTarget.value = null;
     fetchList();
   } catch {
@@ -1203,6 +1274,21 @@ async function viewVersionRaw(record) {
     rawContent.value = "加载失败";
   } finally {
     rawLoading.value = false;
+  }
+}
+
+async function handleCancelSchedule(record) {
+  try {
+    const res = await cancelSchedule(record.itemId, record.versionNo);
+    if (res.data.code === "200") {
+      message.success(`已取消版本 ${record.versionNo} 的定时生效排期`);
+    } else {
+      message.error(res.data.message || "取消排期失败");
+      return;
+    }
+    await openVersionHistory(versionTarget.value);
+  } catch {
+    message.error("取消排期失败");
   }
 }
 

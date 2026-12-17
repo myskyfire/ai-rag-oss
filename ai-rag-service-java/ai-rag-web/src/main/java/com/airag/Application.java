@@ -9,6 +9,7 @@ import org.springframework.scheduling.annotation.EnableAsync;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.mybatis.spring.annotation.MapperScan;
 
+import com.airag.application.notification.MailNotificationProperties;
 import com.airag.infrastructure.gateway.config.MinioProperties;
 import com.airag.infrastructure.gateway.config.ObjectStorageProperties;
 import com.airag.infrastructure.gateway.config.OpenSearchProperties;
@@ -25,7 +26,7 @@ import com.airag.infrastructure.gateway.config.QdrantProperties;
 @EnableAsync
 @EnableScheduling
 @EnableFeignClients
-@EnableConfigurationProperties({PythonServiceProperties.class, MinioProperties.class, ObjectStorageProperties.class, OpenSearchProperties.class, QdrantProperties.class})
+@EnableConfigurationProperties({PythonServiceProperties.class, MinioProperties.class, ObjectStorageProperties.class, OpenSearchProperties.class, QdrantProperties.class, MailNotificationProperties.class})
 @MapperScan("com.airag.infrastructure.mapper")
 public class Application {
 

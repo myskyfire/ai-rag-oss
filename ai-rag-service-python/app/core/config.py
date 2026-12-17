@@ -22,6 +22,23 @@ class RedisSettings(BaseModel):
     enabled: bool = Field(default=False)
 
 
+class MqSettings(BaseModel):
+    """任务驱动 MQ 通道配置。
+
+    driver=http（默认）时整个 MQ consumer 不启动，与无 MQ 版本行为完全一致；
+    driver=rabbitmq 时按下列参数连接并订阅 rag.task.ingest 队列。
+    由 RAG_TASK_DRIVER 一处开关与 Java 侧共用，切换无需改代码。
+    """
+    driver: str = Field(default="http")
+    url: str = Field(default="amqp://guest:guest@localhost:5672/")
+    exchange: str = Field(default="rag.task.exchange")
+    queue: str = Field(default="rag.task.ingest")
+    routing_key: str = Field(default="rag.task.ingest")
+    dlq: str = Field(default="rag.task.dlq")
+    prefetch_count: int = Field(default=4, ge=1, le=64)
+    consumer_tag: str = Field(default="airag-worker")
+
+
 class RetrySettings(BaseModel):
     """任务重试退避配置（指数退避，借鉴 WeKnora Asynq）。
 
@@ -71,22 +88,35 @@ class QdrantSettings(BaseModel):
 
 
 class ModelServiceSettings(BaseModel):
-    embedding_api_url: str = Field(default="http://localhost:8001/embed")
+    # 模型端点/密钥/名称统一由 Web「系统管理→模型管理」(kb_model 表)配置，
+    # Java 运行时解析后随任务 payload / model_params 下发；以下字段仅保留类型契约占位，
+    # 不从配置文件读取。batch_size/timeout/top_n 等运行参数仍可配。
+    embedding_api_url: str = Field(default="")
     embedding_api_key: str | None = Field(default=None)
     embedding_model: str = Field(default="placeholder-embedding-model")
     embedding_batch_size: int = Field(default=16)
     embedding_timeout_ms: int = Field(default=60000)
     embedding_model_registry: str | None = Field(default=None)
-    rerank_api_url: str = Field(default="http://localhost:8002/rerank")
+    rerank_api_url: str = Field(default="")
     rerank_api_key: str | None = Field(default=None)
     rerank_model: str = Field(default="placeholder-rerank-model")
     rerank_top_n: int = Field(default=10)
     rerank_timeout_ms: int = Field(default=3000)
-    llm_api_url: str = Field(default="http://localhost:8003/llm")
+    # LLM 运行期保留位：模型经 Web「系统管理→模型管理」(kb_model 表)配置，
+    # Java 解析后用于问答；route/hyde/multihop/GraphRAG 等经 model_params 注入。
+    # 此处仅保留字段以维持类型契约，默认空/placeholder 触发既有保守降级，不从配置文件读取。
+    llm_api_url: str = Field(default="")
     llm_api_key: str | None = Field(default=None)
     llm_model: str = Field(default="placeholder-llm-model")
     llm_timeout_ms: int = Field(default=30000)
     llm_max_tokens: int = Field(default=2048)
+    # 评测判官 LLM：独立于生成模型，避免"自己评自己"的自偏好偏差。
+    # 未单独配置时回退到 Java 传入的 generation_model（此时会有自评偏差，评测报告会标注）。
+    eval_judge_api_url: str | None = Field(default=None)
+    eval_judge_api_key: str | None = Field(default=None)
+    eval_judge_model: str | None = Field(default=None)
+    eval_judge_timeout_ms: int = Field(default=60000)
+    eval_judge_max_tokens: int = Field(default=2048)
     # 启动就绪探针超时（秒），用于 _check_model_readiness 的 httpx 请求超时
     model_probe_timeout_seconds: int = Field(default=10)
 
@@ -177,6 +207,9 @@ class Neo4jSettings(BaseModel):
 class KnowledgeBaseRuntimeConfig(BaseModel):
     effective_config_version: str = Field(default="draft")
     embedding_model: str = Field(default="placeholder-embedding-model")
+    # 文本 Embedding 端点/密钥：由 Java 从 kb_model 解析后随任务 payload 下发，不读配置文件。
+    embedding_api_url: str | None = Field(default=None)
+    embedding_api_key: str | None = Field(default=None)
     embedding_dimension: int = Field(default=1024)
     reranker_model: str = Field(default="placeholder-rerank-model")
     # P2 预留：文件处理模型（AI 分块/QA 生成/文档摘要）
@@ -232,6 +265,7 @@ class AppSettings(BaseModel):
     model_services: ModelServiceSettings = Field(default_factory=ModelServiceSettings)
     pipeline: PipelineSettings = Field(default_factory=PipelineSettings)
     neo4j: Neo4jSettings = Field(default_factory=Neo4jSettings)
+    mq: MqSettings = Field(default_factory=MqSettings)
 
 
 def load_settings() -> AppSettings:
@@ -263,6 +297,16 @@ def load_settings() -> AppSettings:
             task_stale_timeout_seconds=int(os.getenv("TASK_STALE_TIMEOUT_SECONDS", "120")),
             task_heartbeat_interval_seconds=int(os.getenv("TASK_HEARTBEAT_INTERVAL_SECONDS", "20")),
             enabled=os.getenv("REDIS_ENABLED", "false").lower() == "true",
+        ),
+        mq=MqSettings(
+            driver=os.getenv("RAG_TASK_DRIVER", "http").strip().lower(),
+            url=os.getenv("RABBITMQ_URL", "amqp://guest:guest@localhost:5672/"),
+            exchange=os.getenv("RAG_MQ_EXCHANGE", "rag.task.exchange"),
+            queue=os.getenv("RAG_MQ_QUEUE", "rag.task.ingest"),
+            routing_key=os.getenv("RAG_MQ_ROUTING_KEY", "rag.task.ingest"),
+            dlq=os.getenv("RAG_MQ_DLQ", "rag.task.dlq"),
+            prefetch_count=int(os.getenv("RAG_MQ_PREFETCH", "4")),
+            consumer_tag=os.getenv("RAG_MQ_CONSUMER_TAG", "airag-worker"),
         ),
         retry=RetrySettings(
             base_delay_seconds=int(os.getenv("RETRY_BASE_DELAY_SECONDS", "30")),
@@ -303,22 +347,32 @@ def load_settings() -> AppSettings:
             enabled=os.getenv("QDRANT_ENABLED", "true").lower() == "true",
         ),
         model_services=ModelServiceSettings(
-            embedding_api_url=os.getenv("EMBEDDING_API_URL", "http://localhost:8001/embed"),
-            embedding_api_key=os.getenv("EMBEDDING_API_KEY"),
-            embedding_model=os.getenv("EMBEDDING_MODEL", "placeholder-embedding-model"),
+            # Embedding/Rerank 端点与模型统一由 Web 模型管理页(kb_model)配置，随任务 payload /
+            # model_params 运行时下发；此处仅保留占位默认值以维持类型契约，不从配置文件读取。
+            embedding_api_url="",
+            embedding_api_key=None,
+            embedding_model="placeholder-embedding-model",
             embedding_batch_size=int(os.getenv("EMBEDDING_BATCH_SIZE", "16")),
             embedding_timeout_ms=int(os.getenv("EMBEDDING_TIMEOUT_MS", "60000")),
-            embedding_model_registry=os.getenv("EMBEDDING_MODEL_REGISTRY"),
-            rerank_api_url=os.getenv("RERANK_API_URL", "http://localhost:8002/rerank"),
-            rerank_api_key=os.getenv("RERANK_API_KEY"),
-            rerank_model=os.getenv("RERANK_MODEL", "placeholder-rerank-model"),
+            embedding_model_registry=None,
+            rerank_api_url="",
+            rerank_api_key=None,
+            rerank_model="placeholder-rerank-model",
             rerank_top_n=int(os.getenv("RERANK_TOP_N", "10")),
             rerank_timeout_ms=int(os.getenv("RERANK_TIMEOUT_MS", "3000")),
-            llm_api_url=os.getenv("LLM_API_URL", "http://localhost:8003/llm"),
-            llm_api_key=os.getenv("LLM_API_KEY"),
-            llm_model=os.getenv("LLM_MODEL", "placeholder-llm-model"),
-            llm_timeout_ms=int(os.getenv("LLM_TIMEOUT_MS", "5000")),
-            llm_max_tokens=int(os.getenv("LLM_MAX_TOKENS", "2048")),
+            # LLM 由 Web 模型管理页配置（kb_model 表），不再从配置文件读取。
+            # 字段保留空/placeholder 默认值，仅为兼容运行时通过 model_params 注入前的类型契约；
+            # 所有下游（route/hyde/multihop/ask）在 placeholder 下走既有保守降级。
+            llm_api_url="",
+            llm_api_key=None,
+            llm_model="placeholder-llm-model",
+            llm_timeout_ms=5000,
+            llm_max_tokens=2048,
+            eval_judge_api_url=os.getenv("EVAL_JUDGE_API_URL") or None,
+            eval_judge_api_key=os.getenv("EVAL_JUDGE_API_KEY") or None,
+            eval_judge_model=os.getenv("EVAL_JUDGE_MODEL") or None,
+            eval_judge_timeout_ms=int(os.getenv("EVAL_JUDGE_TIMEOUT_MS", "60000")),
+            eval_judge_max_tokens=int(os.getenv("EVAL_JUDGE_MAX_TOKENS", "2048")),
             model_probe_timeout_seconds=int(os.getenv("MODEL_PROBE_TIMEOUT_SECONDS", "10")),
         ),
         pipeline=PipelineSettings(

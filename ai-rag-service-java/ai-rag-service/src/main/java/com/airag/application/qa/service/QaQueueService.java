@@ -114,6 +114,19 @@ public class QaQueueService {
      * @return 回复查询结果
      */
     public ReplyQueryResult getReply(String questionId, String callerSystem) {
+        return getReply(questionId, callerSystem, null);
+    }
+
+    /**
+     * 带用户级隔离校验的回复查询。
+     *
+     * <p>系统级隔离（callerSystem）由 questionId 校验保证；用户级隔离由文件内 AuthInfo
+     * 的 isolationKey（subject+actor）与请求方隔离键比对保证，防止同一平台不同终端用户
+     * （或不同数字员工）串接上下文。校验不通过统一返回 not_found，不泄漏问题存在性。</p>
+     *
+     * @param isolationKey 当前请求方隔离键；null 表示存量调用（如未激活 AuthInfo 的老问题），跳过用户级校验
+     */
+    public ReplyQueryResult getReply(String questionId, String callerSystem, String isolationKey) {
         validateQuestionId(questionId, callerSystem);
 
         String filename = questionId + ".json";
@@ -122,17 +135,50 @@ public class QaQueueService {
         Path repliedPath = getRepliedDir().resolve(filename);
         if (Files.exists(repliedPath)) {
             QuestionContext ctx = readQuestionFile(repliedPath);
+            if (!isOwnerAllowed(ctx, isolationKey)) {
+                return ReplyQueryResult.notFound();
+            }
             return ReplyQueryResult.replied(ctx);
         }
 
         // 2. 再查 pending/
         Path pendingPath = getPendingDir().resolve(filename);
         if (Files.exists(pendingPath)) {
+            QuestionContext ctx = readQuestionFile(pendingPath);
+            if (!isOwnerAllowed(ctx, isolationKey)) {
+                return ReplyQueryResult.notFound();
+            }
             return ReplyQueryResult.pending();
         }
 
         // 3. 都不存在
         return ReplyQueryResult.notFound();
+    }
+
+    /**
+     * 用户级归属校验。
+     *
+     * <p>规则（保守、向后兼容）：
+     * <ol>
+     *   <li>请求方未提供 isolationKey（存量调用）→ 放行；</li>
+     *   <li>问题文件未记录 AuthInfo（存量问题）→ 放行；</li>
+     *   <li>问题文件记录了 AuthInfo 但 isolationKey 为空（无 subject 的匿名问题）→ 放行；</li>
+     *   <li>双方都有隔离键 → 必须精确相等才放行。</li>
+     * </ol>
+     */
+    private boolean isOwnerAllowed(QuestionContext ctx, String requesterIsolationKey) {
+        if (requesterIsolationKey == null) {
+            return true;
+        }
+        QuestionContext.AuthInfo auth = ctx.getAuthInfo();
+        if (auth == null) {
+            return true;
+        }
+        String ownerKey = auth.isolationKey();
+        if (ownerKey == null || ownerKey.isEmpty()) {
+            return true;
+        }
+        return ownerKey.equals(requesterIsolationKey);
     }
 
     // ==================== 队列管理（内部/管理端使用） ====================

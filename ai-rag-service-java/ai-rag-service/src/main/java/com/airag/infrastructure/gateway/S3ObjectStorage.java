@@ -9,6 +9,7 @@ import io.minio.GetPresignedObjectUrlArgs;
 import io.minio.MakeBucketArgs;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
+import io.minio.RemoveObjectArgs;
 import io.minio.http.Method;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -114,6 +115,30 @@ public class S3ObjectStorage implements ObjectStorage {
         } catch (Exception e) {
             throw new RuntimeException("Failed to presign object url. provider=" + properties.getProvider()
                 + ", objectKey=" + objectKey, e);
+        }
+    }
+
+    @Override
+    public void deleteObject(String objectKey) {
+        if (objectKey == null || objectKey.isBlank()) {
+            return;
+        }
+        if (!properties.isEnabled()) {
+            LOGGER.debug("Object storage disabled, skip delete. objectKey={}", objectKey);
+            return;
+        }
+        try {
+            MinioClient client = getOrCreateClient();
+            client.removeObject(RemoveObjectArgs.builder()
+                .bucket(properties.getBucket())
+                .object(objectKey)
+                .build());
+            LOGGER.info("Deleted object. provider={}, objectKey={}", properties.getProvider(), objectKey);
+        } catch (Exception e) {
+            // MinIO RemoveObject 对不存在的对象幂等成功；其余异常（网络/权限）记日志，
+            // 由悬挂态补偿任务后续重试，不阻断状态回退。
+            LOGGER.warn("Object delete failed. provider={}, objectKey={}, err={}",
+                properties.getProvider(), objectKey, e.getMessage());
         }
     }
 

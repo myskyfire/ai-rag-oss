@@ -105,4 +105,92 @@ class TeamReviewPolicyServiceTest {
         assertEquals(ReviewStatus.IN_REVIEW.getCode(), r.reviewStatus());
         assertFalse(r.bypassed());
     }
+
+    // ===== V2 双模式判态：审批开关是根开关，扫描裁决只在免审模式兜底 =====
+
+    @Test
+    @DisplayName("免审团队 + 扫描 CLEAN：自动放行 published")
+    void reviewOffWithCleanScanAutoPublishes() {
+        when(teamRepository.findById(1L)).thenReturn(team("{\"reviewRequired\":false}"));
+        TeamReviewPolicyService.InitialStatus r = service.resolveInitialStatus(1L, ScanVerdict.CLEAN);
+        assertEquals(ReviewStatus.PUBLISHED.getCode(), r.reviewStatus());
+        assertFalse(r.bypassed());
+    }
+
+    @Test
+    @DisplayName("免审团队 + 扫描 SUSPICIOUS：强制转 in_review（无视免审）")
+    void reviewOffWithSuspiciousScanForcesReview() {
+        when(teamRepository.findById(1L)).thenReturn(team("{\"reviewRequired\":false}"));
+        TeamReviewPolicyService.InitialStatus r = service.resolveInitialStatus(1L, ScanVerdict.SUSPICIOUS);
+        assertEquals(ReviewStatus.IN_REVIEW.getCode(), r.reviewStatus());
+        assertFalse(r.bypassed());
+    }
+
+    @Test
+    @DisplayName("扫描 DUPLICATE：返回硬卡状态码，拒绝上传（普通成员）")
+    void duplicateScanBlocksUpload() {
+        when(teamRepository.findById(1L)).thenReturn(team("{\"reviewRequired\":false}"));
+        TeamReviewPolicyService.InitialStatus r = service.resolveInitialStatus(1L, ScanVerdict.DUPLICATE);
+        assertEquals(ScanVerdict.BLOCKED_CODE, r.reviewStatus());
+    }
+
+    @Test
+    @DisplayName("管理员上传 + 扫描 DUPLICATE：同样硬卡，不豁免")
+    void duplicateScanBlocksAdminToo() {
+        when(teamRepository.findById(1L)).thenReturn(team(null));
+        when(authorizationService.isPlatformAdmin()).thenReturn(true);
+        TeamReviewPolicyService.InitialStatus r = service.resolveInitialStatus(1L, ScanVerdict.DUPLICATE);
+        assertEquals(ScanVerdict.BLOCKED_CODE, r.reviewStatus());
+    }
+
+    @Test
+    @DisplayName("免审团队 + 扫描裁决为 null：fail-closed 转 in_review")
+    void reviewOffWithNullVerdictFailsClosed() {
+        when(teamRepository.findById(1L)).thenReturn(team("{\"reviewRequired\":false}"));
+        TeamReviewPolicyService.InitialStatus r = service.resolveInitialStatus(1L, null);
+        assertEquals(ReviewStatus.IN_REVIEW.getCode(), r.reviewStatus());
+    }
+
+    @Test
+    @DisplayName("审批开启团队 + 扫描 SUSPICIOUS：仍走 in_review（开关是根开关）")
+    void reviewOnIgnoresScanVerdict() {
+        when(teamRepository.findById(1L)).thenReturn(team(null));
+        when(authorizationService.isPlatformAdmin()).thenReturn(false);
+        when(identityProvider.getCurrentUserId()).thenReturn(200L);
+        when(authorizationService.getRole(1L, 200L)).thenReturn(MemberRole.MEMBER);
+        TeamReviewPolicyService.InitialStatus r = service.resolveInitialStatus(1L, ScanVerdict.SUSPICIOUS);
+        assertEquals(ReviewStatus.IN_REVIEW.getCode(), r.reviewStatus());
+    }
+
+    @Test
+    @DisplayName("审批开启 + 平台超管 + 扫描 SUSPICIOUS：方案乙先落待确认态，不在判态阶段入库")
+    void platformAdminWithSuspiciousScanWaitsForConfirm() {
+        when(teamRepository.findById(1L)).thenReturn(team(null));
+        when(authorizationService.isPlatformAdmin()).thenReturn(true);
+        TeamReviewPolicyService.InitialStatus r = service.resolveInitialStatus(1L, ScanVerdict.SUSPICIOUS);
+        assertEquals(ReviewStatus.IN_REVIEW.getCode(), r.reviewStatus());
+        assertFalse(r.bypassed());
+    }
+
+    @Test
+    @DisplayName("审批开启 + 团队 ADMIN + 扫描 SUSPICIOUS：同样先落待确认态")
+    void teamAdminWithSuspiciousScanWaitsForConfirm() {
+        when(teamRepository.findById(1L)).thenReturn(team(null));
+        when(authorizationService.isPlatformAdmin()).thenReturn(false);
+        when(identityProvider.getCurrentUserId()).thenReturn(100L);
+        when(authorizationService.getRole(1L, 100L)).thenReturn(MemberRole.ADMIN);
+        TeamReviewPolicyService.InitialStatus r = service.resolveInitialStatus(1L, ScanVerdict.SUSPICIOUS);
+        assertEquals(ReviewStatus.IN_REVIEW.getCode(), r.reviewStatus());
+        assertFalse(r.bypassed());
+    }
+
+    @Test
+    @DisplayName("审批开启 + 管理员 + 扫描 CLEAN：既有豁免仍生效，直接 published")
+    void adminWithCleanScanStillBypasses() {
+        when(teamRepository.findById(1L)).thenReturn(team(null));
+        when(authorizationService.isPlatformAdmin()).thenReturn(true);
+        TeamReviewPolicyService.InitialStatus r = service.resolveInitialStatus(1L, ScanVerdict.CLEAN);
+        assertEquals(ReviewStatus.PUBLISHED.getCode(), r.reviewStatus());
+        assertTrue(r.bypassed());
+    }
 }

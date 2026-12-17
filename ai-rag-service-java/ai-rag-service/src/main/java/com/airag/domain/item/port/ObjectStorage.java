@@ -44,6 +44,17 @@ public interface ObjectStorage {
      */
     String presignedGetUrl(String objectKey, int expiresSeconds);
 
+    /**
+     * 删除对象（幂等：对象不存在视为成功）。
+     *
+     * <p>用于上传确认卡 cancel 时回收已落库但未入库的孤儿对象。默认空实现，
+     * 兼容既有测试 mock 与只读存储实现；S3 实现须覆盖以真正删除。
+     * 删除失败由调用方决定是否降级（当前策略：记日志，靠悬挂态补偿兜底）。</p>
+     */
+    default void deleteObject(String objectKey) {
+        // no-op by default for backward compatibility
+    }
+
     /** 后端是否启用。 */
     default boolean isEnabled() {
         return true;

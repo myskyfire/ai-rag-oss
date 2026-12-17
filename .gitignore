@@ -61,6 +61,7 @@ career-material/
 
 # 验证/临时构建产物（非发布 dist）
 ai-rag-web/dist-*/
+ai-rag-web/dist_verify_*/
 ai-rag-web/html-verify-*/
 
 # 工作区本地记忆与代理数据
@@ -68,3 +69,7 @@ ai-rag-web/html-verify-*/
 
 # 开源镜像仓库（独立 git 仓库，由 tools/sync_to_oss.py 维护，不纳入内部仓库）
 /ai-rag-oss/
+
+# 解析质量 A/B 验证产物（合成样例 6MB + 对照报告，现场可重新生成）
+ai-rag-service-python/scripts/parse_ab_samples/
+ai-rag-service-python/scripts/parse_ab_reports/

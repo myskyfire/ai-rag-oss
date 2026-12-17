@@ -169,6 +169,9 @@ class KnowledgeItemUploadIdempotencyTest {
                 org.mockito.Mockito.mock(com.airag.domain.review.TeamReviewPolicyService.class);
         org.mockito.Mockito.lenient().when(service.resolveInitialStatus(org.mockito.ArgumentMatchers.any()))
                 .thenReturn(new com.airag.domain.review.TeamReviewPolicyService.InitialStatus("published", false, null));
+        org.mockito.Mockito.lenient().when(service.resolveInitialStatus(
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                .thenReturn(new com.airag.domain.review.TeamReviewPolicyService.InitialStatus("published", false, null));
         return service;
     }
 

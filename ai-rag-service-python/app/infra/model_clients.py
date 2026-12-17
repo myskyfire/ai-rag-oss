@@ -86,6 +86,9 @@ class EmbeddingClient:
 
     async def embed(self, texts: list[str], knowledge_base_config: dict | None = None, trace_id: str | None = None) -> list[list[float]]:
         active_model = (knowledge_base_config or {}).get("embedding_model", self.model)
+        # Embedding 端点/密钥优先取运行时配置（Java 从 kb_model 下发），回退构造值。
+        # 模型配置统一走页面，配置文件不再提供，因此运行时注入是主路径。
+        active_api_url = (knowledge_base_config or {}).get("embedding_api_url") or self.api_url
         # 零向量降级维度：优先取知识库配置的 embedding_dimension，其次动态取自动检测/默认维度
         cfg_dim = (knowledge_base_config or {}).get("embedding_dimension")
 
@@ -110,7 +113,7 @@ class EmbeddingClient:
             result = [[0.0] * _zero_dim() for _ in texts]
             _warn_zero_vectors(result, "所有文本为空", trace_id)
             return result
-        if not self.api_url or active_model.startswith("placeholder-"):
+        if not active_api_url or active_model.startswith("placeholder-"):
             logger.info(
                 "【Embedding】未配置模型，使用零向量占位 | model=%s | 文本数=%d",
                 active_model, len(texts),
@@ -142,7 +145,7 @@ class EmbeddingClient:
                 if api_key:
                     headers["Authorization"] = f"Bearer {api_key}"
                 response = await self._client.post(
-                    self.api_url,
+                    active_api_url,
                     json={
                         "model": active_model,
                         "input": batch,
@@ -240,12 +243,15 @@ class RerankClient:
         await self._client.aclose()
 
     async def rerank(self, query: str, candidates: list[dict], knowledge_base_config: dict | None = None) -> list[dict]:
-        active_model = (knowledge_base_config or {}).get("reranker_model", self.model) or self.model
-        api_key = (knowledge_base_config or {}).get("reranker_api_key") or self.api_key
+        kb_cfg = knowledge_base_config or {}
+        active_model = kb_cfg.get("reranker_model", self.model) or self.model
+        api_key = kb_cfg.get("reranker_api_key") or self.api_key
+        # 端点优先取运行时配置（Java 从 kb_model 下发），回退构造值。
+        active_api_url = kb_cfg.get("reranker_api_url") or self.api_url
         # KB 配置可能是占位值，回退到真实模型
         if not active_model or active_model.startswith("placeholder-"):
             active_model = self.model
-        if not self.api_url or active_model.startswith("placeholder-"):
+        if not active_api_url or active_model.startswith("placeholder-"):
             logger.info("【Rerank】未配置模型，按原始分数降序返回 | 候选数=%d", len(candidates))
             fallback = sorted(candidates, key=lambda c: c.get("score", 0.0), reverse=True)[: self.top_n]
             for item in fallback:
@@ -264,7 +270,7 @@ class RerankClient:
             if api_key:
                 headers["Authorization"] = f"Bearer {api_key}"
             response = await self._client.post(
-                self.api_url,
+                active_api_url,
                 json={
                     "model": active_model,
                     "query": query,

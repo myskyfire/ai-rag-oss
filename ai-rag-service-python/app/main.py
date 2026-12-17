@@ -18,7 +18,6 @@ if _env not in _VALID_ENVS:
 load_dotenv(".env", override=True, interpolate=False)
 load_dotenv(f".env.{_env}", override=True, interpolate=False)
 
-import httpx
 import uvicorn
 from fastapi import FastAPI
 
@@ -31,119 +30,21 @@ from app.middleware import RequestLoggingMiddleware, TraceIdMiddleware
 logger = logging.getLogger(__name__)
 
 
-def _is_model_configured(api_url: str, model: str) -> bool:
-    """判断模型是否已配置真实地址而非占位符。"""
-    return bool(api_url and not model.startswith("placeholder-"))
-
-
-async def _check_model_readiness(name: str, api_url: str, model: str, api_key: str | None = None, probe_payload: dict | None = None, timeout: float = 10) -> bool:
-    """检查模型服务是否可达且能正常处理请求。
-
-    通过 POST 请求探测模型 API 连通性。4xx/5xx 或超时返回 False。
-    """
-    try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            headers = {"Content-Type": "application/json"}
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
-            # 用最小合法的请求探测；不同模型类型用不同 payload
-            if probe_payload is None:
-                probe_payload = {"model": model, "input": ["test"]}
-            resp = await client.post(
-                api_url,
-                json=probe_payload,
-                headers=headers,
-            )
-            if 200 <= resp.status_code < 300:
-                logger.debug(
-                    "%s model probe succeeded", name,
-                    extra={"api_url": api_url, "status_code": resp.status_code},
-                )
-                return True
-            logger.warning(
-                "%s model probe failed with status %d", name, resp.status_code,
-                extra={"api_url": api_url},
-            )
-            return False
-    except Exception:
-        return False
-
-
 async def _check_infra_readiness() -> dict:
-    """检查所有基础设施和模型的就绪状态。
+    """检查所有基础设施的就绪状态。
 
-    返回状态摘要，其中：
-    - rerank / llm 不就绪 → 仅 WARNING 日志，后续降级处理
-    - 其他组件不就绪 → ERROR 日志 + 抛出 RuntimeError
+    模型（Embedding / Rerank / LLM）统一由 Web「系统管理→模型管理」页面配置
+    （kb_model 表），由 Java 在运行时解析并随任务/payload 下发给 Python。
+    配置文件不再提供任何模型端点，因此启动期不做模型探活，也不因模型缺失而拒绝启动。
+    - 基础设施（MySQL/Redis/Qdrant/ES/对象存储）不就绪 → ERROR + RuntimeError
     """
     settings = load_settings()
-    ms = settings.model_services
-    probe_timeout = float(ms.model_probe_timeout_seconds)
     status: dict[str, str] = {}
 
-    # ===== Embedding 模型 — 必须具备 =====
-    embedding_configured = _is_model_configured(ms.embedding_api_url, ms.embedding_model)
-    if not embedding_configured:
-        logger.error(
-            "Embedding model is NOT configured",
-            extra={"api_url": ms.embedding_api_url, "model": ms.embedding_model},
-        )
-        raise RuntimeError("Embedding model is not configured, cannot start")
-    embedding_ok = await _check_model_readiness("Embedding", ms.embedding_api_url, ms.embedding_model, ms.embedding_api_key, timeout=probe_timeout)
-    if embedding_ok:
-        logger.info("Embedding model is ready", extra={"api_url": ms.embedding_api_url, "model": ms.embedding_model})
-        status["embedding"] = "ready"
-    else:
-        logger.error(
-            "Embedding model is unreachable",
-            extra={"api_url": ms.embedding_api_url, "model": ms.embedding_model},
-        )
-        raise RuntimeError(f"Embedding model unreachable: {ms.embedding_api_url}")
-
-    # ===== Rerank 模型 — 不就绪降级 =====
-    rerank_configured = _is_model_configured(ms.rerank_api_url, ms.rerank_model)
-    if rerank_configured:
-        rerank_ok = await _check_model_readiness("Rerank", ms.rerank_api_url, ms.rerank_model, ms.rerank_api_key,
-                                                       probe_payload={"model": ms.rerank_model, "query": "test", "documents": ["test"]}, timeout=probe_timeout)
-        if rerank_ok:
-            logger.info("Rerank model is ready", extra={"api_url": ms.rerank_api_url, "model": ms.rerank_model})
-            status["rerank"] = "ready"
-        else:
-            logger.warning(
-                "Rerank model is unreachable, will degrade to score-based fallback",
-                extra={"api_url": ms.rerank_api_url, "model": ms.rerank_model},
-            )
-            status["rerank"] = "degraded"
-    else:
-        logger.warning(
-            "Rerank model is not configured, will degrade to score-based fallback",
-            extra={"api_url": ms.rerank_api_url, "model": ms.rerank_model},
-        )
-        status["rerank"] = "degraded"
-
-    # ===== LLM 模型 — 不就绪降级 =====
-    llm_configured = _is_model_configured(ms.llm_api_url, ms.llm_model)
-    if llm_configured:
-        llm_ok = await _check_model_readiness(
-            "LLM", ms.llm_api_url, ms.llm_model, ms.llm_api_key,
-            probe_payload={"model": ms.llm_model, "messages": [{"role": "user", "content": "hi"}], "max_tokens": 10},
-            timeout=probe_timeout,
-        )
-        if llm_ok:
-            logger.info("LLM model is ready", extra={"api_url": ms.llm_api_url, "model": ms.llm_model})
-            status["llm"] = "ready"
-        else:
-            logger.warning(
-                "LLM model is unreachable, will degrade to placeholder response",
-                extra={"api_url": ms.llm_api_url, "model": ms.llm_model},
-            )
-            status["llm"] = "degraded"
-    else:
-        logger.warning(
-            "LLM model is not configured, will degrade to placeholder response",
-            extra={"api_url": ms.llm_api_url, "model": ms.llm_model},
-        )
-        status["llm"] = "degraded"
+    # ===== 模型服务 — 不在启动期校验 =====
+    # Embedding/Rerank/LLM 均从 kb_model 表运行时获取，启动无从校验、也不应产生噪声日志。
+    # 实际可用性由调用时（入库向量化 / 检索重排 / 问答）显式处理与降级。
+    logger.info("Models are configured at runtime via Web model registry; skipping startup probes")
 
     # ===== MySQL — 必须具备（若启用） =====
     mysql_enabled = settings.mysql.enabled
@@ -289,9 +190,13 @@ def create_app() -> FastAPI:
     app.include_router(internal_search_router)
     app.include_router(internal_search_router, prefix=f"/{service_code}")
 
+    # MQ consumer 强引用（仅 rabbitmq 模式创建），shutdown 时优雅停止
+    mq_consumer = None
+
     # 启动事件：检查所有基础设施和模型就绪状态
     @app.on_event("startup")
     async def startup_check():
+        nonlocal mq_consumer
         logger.info(
             "Running infrastructure readiness checks",
             extra={"env": _env, "service_code": service_code},
@@ -311,6 +216,22 @@ def create_app() -> FastAPI:
                 "status": status,
             },
         )
+
+        # 任务驱动通道：仅 rabbitmq 模式启动 MQ consumer；
+        # 默认 http 模式不加载、不 import aio-pika，行为与无 MQ 版本完全一致。
+        settings = load_settings()
+        if settings.mq.driver == "rabbitmq":
+            logger.info("Task driver=rabbitmq, starting MQ consumer")
+            from app.worker.mq_consumer import MqTaskConsumer
+            mq_consumer = MqTaskConsumer()
+            await mq_consumer.start()
+        else:
+            logger.info("Task driver=http, MQ consumer disabled")
+
+    @app.on_event("shutdown")
+    async def shutdown_mq():
+        if mq_consumer is not None:
+            await mq_consumer.stop()
 
     return app
 

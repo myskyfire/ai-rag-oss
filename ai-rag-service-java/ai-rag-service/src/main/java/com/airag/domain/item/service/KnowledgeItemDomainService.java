@@ -25,7 +25,11 @@ import com.airag.domain.item.vo.NextActionVO;
 import com.airag.domain.item.vo.ResourceStateVO;
 import com.airag.domain.preset.PresetRegistry;
 import com.airag.domain.review.ReviewStatus;
+import com.airag.domain.review.ScanVerdict;
 import com.airag.domain.review.TeamReviewPolicyService;
+import com.airag.domain.review.DocumentPreScanService;
+import com.airag.infrastructure.entity.ItemScanReportEntity;
+import com.airag.infrastructure.repository.ItemScanReportRepository;
 import com.airag.domain.task.service.TaskConverter;
 import com.airag.domain.task.vo.TaskDetailVO;
 import com.airag.framework.config.ApiKeyResolver;
@@ -91,6 +95,20 @@ public class KnowledgeItemDomainService {
     private final TeamReviewPolicyService reviewPolicyService;
     private final ReviewAuditRepository reviewAuditRepository;
 
+    /** 预审扫描相关依赖：可选注入，缺席时降级为 CLEAN，保持旧行为（便于渐进式上线与测试）。 */
+    private DocumentPreScanService preScanService;
+    private ItemScanReportRepository scanReportRepository;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setPreScanService(DocumentPreScanService preScanService) {
+        this.preScanService = preScanService;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setScanReportRepository(ItemScanReportRepository scanReportRepository) {
+        this.scanReportRepository = scanReportRepository;
+    }
+
     public KnowledgeItemDomainService(
         KnowledgeBaseRepository knowledgeBaseRepository,
         KnowledgeItemRepository knowledgeItemRepository,
@@ -153,6 +171,34 @@ public class KnowledgeItemDomainService {
     }
 
     /**
+     * 上传前置查重（方案乙：前端算 MD5 后调用，命中则不传文件）。
+     *
+     * <p>只按内容指纹查同 KB 内已存在条目，不写库、不烧 token。返回既有条目信息供前端提示；
+     * 与上传入口的幂等检测共用同一个 {@code findByKbIdAndContentHash}，避免两套算法漂移。</p>
+     *
+     * @return 命中时 map{duplicate=true,itemId,docKey,title}；未命中 map{duplicate=false}
+     */
+    public java.util.Map<String, Object> checkDuplicateByHash(Long kbId, String md5Hex) {
+        java.util.Map<String, Object> result = new java.util.LinkedHashMap<>();
+        if (kbId == null || md5Hex == null || md5Hex.isBlank()) {
+            result.put("duplicate", Boolean.FALSE);
+            return result;
+        }
+        KnowledgeItemEntity existing = knowledgeItemRepository.findByKbIdAndContentHash(kbId, md5Hex);
+        if (existing == null) {
+            result.put("duplicate", Boolean.FALSE);
+            return result;
+        }
+        result.put("duplicate", Boolean.TRUE);
+        result.put("itemId", existing.getId());
+        result.put("docKey", resolveDocKey(existing));
+        result.put("title", existing.getTitle());
+        LOGGER.info("【前置查重】命中重复，前端可跳过文件传输 | kbId={} | md5={} | itemId={}",
+            kbId, md5Hex, existing.getId());
+        return result;
+    }
+
+    /**
      * 创建文件上传类型的知识对象。
      *
      * @param command 创建命令
@@ -191,6 +237,21 @@ public class KnowledgeItemDomainService {
             return idempotentResult;
         }
 
+        // V2 预审扫描（零 token）：乱码/损坏硬卡拒绝；低质/版本问题标记 SUSPICIOUS 交判态。
+        // 100% 重复由上方 contentHash 幂等检测处理（返回既有 item，不再入库、不重复烧 token）。
+        ScanVerdict scanVerdict = ScanVerdict.CLEAN;
+        DocumentPreScanService.ScanResult scanResult = null;
+        if (preScanService != null) {
+            scanResult = preScanService.scan(command.getItemTitle(), command.getFileBytes(), command.getKbId());
+            scanVerdict = scanResult.verdict();
+            if (scanVerdict.isBlocked()) {
+                LOGGER.warn("【预审扫描】文档未通过预审，拒绝上传 | kbId={} | title={} | findings={}",
+                    command.getKbId(), command.getItemTitle(), scanResult.findingsJson());
+                throw new BizException(ErrorCodes.BAD_REQUEST,
+                    "文档未通过上传预审：内容乱码或格式损坏，请检查后重新上传");
+            }
+        }
+
         // 0. 配额前置检查（能力 2）。必须在 putObject 之前：超限时若对象已落 MinIO，
         //    会产生无 DB 记录引用的孤儿文件，只能靠人工清理。
         enforceQuota(command);
@@ -221,8 +282,13 @@ public class KnowledgeItemDomainService {
         record.put("vectorStatus", "pending");
         record.put("indexStatus", "pending");
         record.put("parentId", command.getParentId());
-        // V1.4 审批判态：按 (团队, 上传者角色) 决定初始态，不信任前端传参
-        record.put("reviewStatus", resolveReviewStatus(command.getKbId()));
+        // V2 可溯源：记录上传者身份，落 kb_item.created_by / owner_id
+        Long uploaderId = resolveCurrentUserId();
+        if (uploaderId != null) {
+            record.put("createdBy", uploaderId);
+        }
+        // V2 审批判态：按 (团队, 上传者角色, 预审扫描裁决) 决定初始态，不信任前端传参
+        record.put("reviewStatus", resolveReviewStatus(command.getKbId(), scanVerdict));
 
         // 存储文档级预设模版到 kb_item.ext_attrs
         String presetTemplate = command.getPresetTemplate();
@@ -271,6 +337,25 @@ public class KnowledgeItemDomainService {
 
         Long itemId = (Long) record.get("itemId");
         Long fileId = (Long) record.get("fileId");
+
+        // V2 落预审扫描报告（可溯源：谁上传、扫描结论、问题清单）
+        if (scanReportRepository != null && scanResult != null) {
+            try {
+                ItemScanReportEntity report = new ItemScanReportEntity();
+                report.setItemId(itemId);
+                report.setKbId(command.getKbId());
+                report.setVerdict(scanVerdict.getCode());
+                report.setFindingsJson(scanResult.findingsJson());
+                report.setScanVersion(scanResult.scanVersion());
+                report.setConfirmedBy(uploaderId);
+                report.setConfirmedAt(java.time.LocalDateTime.now());
+                report.setConfirmAction("uploaded");
+                scanReportRepository.upsert(report);
+            } catch (Exception e) {
+                LOGGER.warn("【预审扫描】报告落库失败，不阻断上传 | itemId={} | reason={}", itemId, e.getMessage());
+            }
+        }
+
         // V1.4 管理员豁免留痕：绕过审批是合法权力，但必须可追溯
         writeBypassAuditIfNeeded(itemId, command.getKbId(), (String) record.get("reviewStatus"));
 
@@ -280,40 +365,49 @@ public class KnowledgeItemDomainService {
             command.getPresetTemplate(), command.getPresetOverrides());
         knowledgeItemRepository.saveVersion(itemId, "v1", fileId, "初始上传", fileHash, v1Config);
 
-        // 去重检查：同一 item 已有 pending/processing 任务则不重复创建
-        TaskEntity taskEntity;
-        if (taskRepository.hasActiveTaskForItem(itemId)) {
-            LOGGER.warn(
-                "Duplicate task prevention: item {} already has active task, skipping creation. "
-                + "Using existing active task for response.",
-                itemId
-            );
-            taskEntity = findByActiveItemId(itemId);
-        } else {
-            String taskCode = "TASK_ITEM_" + itemId + "_" + IdUtil.fastSimpleUUID().substring(0, 8).toUpperCase();
-            String kbBaseConfig = knowledgeBaseRepository.getConfigSnapshot(command.getKbId());
-            String mergedConfig = mergeRuntimeConfig(kbBaseConfig, command.getPresetTemplate(), command.getPresetOverrides());
-            String payload = buildTaskPayload(command.getKbId(), itemId, fileId,
-                objectKey, deriveParseMode(objectKey), mergedConfig,
-                command.getKnowledgeType(), command.getSourceType(),
-                docKey, null, command.getItemTitle(), null);
-            taskEntity = taskRepository.saveTask( 
-                taskCode,
-                TaskType.PARSE,
-                TaskStatus.PENDING,
-                itemId,
-                fileId,
-                SourceType.fromCode(command.getSourceType() == null ? "upload" : command.getSourceType()),
-                payload
-            );
-            try {
-                outboxEventRepository.insertEvent("item_created", itemId, payload, taskCode);
-            } catch (Exception e) {
-                LOGGER.warn("Failed to insert outbox event for item {}, will be retried by scheduler", itemId, e);
+        // V2 审批与入库解耦：需要人工/自动审批的条目只落 item，不建任务、不调 Python，
+        // 避免未审内容在审批前就消耗 embedding token；审批通过后由 enqueueIngestForItem 触发入库。
+        // 只有直接可检索的 published（含管理员豁免）才在上传时立即入库。
+        String reviewStatus = (String) record.get("reviewStatus");
+        boolean ingestNow = ReviewStatus.PUBLISHED.getCode().equals(reviewStatus);
+        TaskEntity taskEntity = null;
+        if (ingestNow) {
+            // 去重检查：同一 item 已有 pending/processing 任务则不重复创建
+            if (taskRepository.hasActiveTaskForItem(itemId)) {
+                LOGGER.warn(
+                    "Duplicate task prevention: item {} already has active task, skipping creation. "
+                    + "Using existing active task for response.",
+                    itemId
+                );
+                taskEntity = findByActiveItemId(itemId);
+            } else {
+                String taskCode = "TASK_ITEM_" + itemId + "_" + IdUtil.fastSimpleUUID().substring(0, 8).toUpperCase();
+                String kbBaseConfig = knowledgeBaseRepository.getConfigSnapshot(command.getKbId());
+                String mergedConfig = mergeRuntimeConfig(kbBaseConfig, command.getPresetTemplate(), command.getPresetOverrides());
+                String payload = buildTaskPayload(command.getKbId(), itemId, fileId,
+                    objectKey, deriveParseMode(objectKey), mergedConfig,
+                    command.getKnowledgeType(), command.getSourceType(),
+                    docKey, null, command.getItemTitle(), null);
+                taskEntity = taskRepository.saveTask(
+                    taskCode,
+                    TaskType.PARSE,
+                    TaskStatus.PENDING,
+                    itemId,
+                    fileId,
+                    SourceType.fromCode(command.getSourceType() == null ? "upload" : command.getSourceType()),
+                    payload
+                );
+                try {
+                    outboxEventRepository.insertEvent("item_created", itemId, payload, taskCode);
+                } catch (Exception e) {
+                    LOGGER.warn("Failed to insert outbox event for item {}, will be retried by scheduler", itemId, e);
+                }
+                triggerPythonTask(taskEntity, objectKey, command);
             }
-            triggerPythonTask(taskEntity, objectKey, command);
+        } else {
+            LOGGER.info("【审批前置】条目暂不入库，等待审批通过后触发 | itemId={} | reviewStatus={}", itemId, reviewStatus);
         }
-        TaskDetailVO taskDetail = TaskConverter.toDetail(taskEntity);
+        TaskDetailVO taskDetail = taskEntity == null ? null : TaskConverter.toDetail(taskEntity);
 
         // 4. 构造响应
         AsyncOperationResultVO result = new AsyncOperationResultVO();
@@ -322,7 +416,9 @@ public class KnowledgeItemDomainService {
         result.setResourceType("item");
         result.setResourceId(itemId);
         result.setDocKey(docKey);
-        result.setTask(TaskConverter.toTaskRef(taskDetail));
+        if (taskDetail != null) {
+            result.setTask(TaskConverter.toTaskRef(taskDetail));
+        }
 
         ResourceStateVO resourceState = new ResourceStateVO();
         resourceState.setItemStatus("draft");
@@ -334,15 +430,58 @@ public class KnowledgeItemDomainService {
         result.setResourceState(resourceState);
 
         NextActionVO nextAction = new NextActionVO();
-        nextAction.setAction("poll_task");
-        nextAction.setTaskQueryUrl("/rag/tasks/" + taskDetail.getTaskId());
+        if (taskDetail != null) {
+            nextAction.setAction("poll_task");
+            nextAction.setTaskQueryUrl("/rag/tasks/" + taskDetail.getTaskId());
+            nextAction.setSuggestPollIntervalMs(Integer.valueOf(2000));
+        } else {
+            // 待审批条目：没有入库任务，轮询条目状态等待审批结果
+            nextAction.setAction("poll_review");
+            nextAction.setSuggestPollIntervalMs(Integer.valueOf(5000));
+        }
         nextAction.setResourceQueryUrl("/rag/items/" + itemId);
-        nextAction.setSuggestPollIntervalMs(Integer.valueOf(2000));
         result.setNextAction(nextAction);
 
-        // 5. 异步触发 Python 处理任务
-        triggerPythonTask(taskEntity, objectKey, command);
+        // 方案乙：扫描命中问题（SUSPICIOUS）时把问题清单随上传响应带回，前端弹确认卡；
+        // 此时条目已落 in_review 但未建入库任务，未烧 token，等待用户 continue/cancel。
+        if (scanResult != null) {
+            result.setScanReport(buildScanReportVO(itemId, scanVerdict, scanResult.findingsJson()));
+        }
+
         return result;
+    }
+
+    /** 把扫描报告的 findingsJson 解析为响应 VO（方案乙确认卡数据源）。 */
+    @SuppressWarnings("unchecked")
+    private com.airag.domain.item.vo.ScanReportVO buildScanReportVO(
+            Long itemId, ScanVerdict verdict, String findingsJson) {
+        com.airag.domain.item.vo.ScanReportVO vo = new com.airag.domain.item.vo.ScanReportVO();
+        vo.setItemId(itemId);
+        vo.setVerdict(verdict.getCode());
+        vo.setNeedsConfirm(verdict.needsReview());
+        vo.setConfirmAction("uploaded");
+        try {
+            if (findingsJson != null && !findingsJson.isBlank()) {
+                java.util.List<java.util.Map<String, Object>> parsed = new java.util.ArrayList<>();
+                for (Object node : JSONUtil.parseArray(findingsJson)) {
+                    if (node instanceof java.util.Map<?, ?> map) {
+                        java.util.Map<String, Object> entry = new java.util.LinkedHashMap<>();
+                        for (java.util.Map.Entry<?, ?> e : map.entrySet()) {
+                            entry.put(String.valueOf(e.getKey()), e.getValue());
+                        }
+                        parsed.add(entry);
+                    }
+                }
+                vo.setFindings(parsed);
+            } else {
+                vo.setFindings(java.util.List.of());
+            }
+        } catch (RuntimeException e) {
+            LOGGER.warn("【预审扫描】findingsJson 解析失败，返回空清单 | itemId={} | reason={}",
+                itemId, e.getMessage());
+            vo.setFindings(java.util.List.of());
+        }
+        return vo;
     }
 
     /**
@@ -429,18 +568,37 @@ public class KnowledgeItemDomainService {
                 }
 
                 int newVersion = existing.getCurrentVersion() + 1;
+                int oldEffectiveVersion = existing.getEffectiveVersion() != null ? existing.getEffectiveVersion() : 1;
+                String effectiveAt = normalizeEffectiveAt(command.getEffectiveAt());
+                boolean scheduled = effectiveAt != null;
+                if (scheduled && !canManageSchedule(existing, resolveCurrentUserId())) {
+                    throw new BizException(ErrorCodes.FORBIDDEN,
+                        "仅文档作者或管理员可设置版本定时生效");
+                }
                 knowledgeItemRepository.updateMeta(existing.getId(),
                     command.getItemTitle(), command.getDescription(),
                     existing.getVisibilityScope(), existing.getParentId(),
                     updatedAttrs.toString());
-                // 更新版本号；内容指纹刷新但 docKey（sourceRef）保持不变
-                knowledgeItemRepository.updateVersion(existing.getId(), newVersion, newVersion);
+                // 更新版本号；内容指纹刷新但 docKey（sourceRef）保持不变。
+                // 排期版本 currentVersion 前进、effectiveVersion 保持旧值。
+                knowledgeItemRepository.updateVersion(existing.getId(), newVersion,
+                    scheduled ? oldEffectiveVersion : newVersion);
                 knowledgeItemRepository.updateContentHash(existing.getId(), newHash);
-                // 内容已变更：递增内容版本，使该库旧检索缓存失效
-                aclVersionService.bumpContent(existing.getKbId());
-                knowledgeItemRepository.saveVersion(existing.getId(), "v" + newVersion, null,
-                    "外部更新: sourceRef=" + sourceRef,
-                    newHash, knowledgeBaseRepository.getConfigSnapshot(existing.getKbId()));
+                // 内容已变更：递增内容版本使旧缓存失效；排期版本无可见变化，到点翻转再 bump。
+                if (!scheduled) {
+                    aclVersionService.bumpContent(existing.getKbId());
+                }
+                String configSnapshot = knowledgeBaseRepository.getConfigSnapshot(existing.getKbId());
+                if (scheduled) {
+                    knowledgeItemRepository.saveVersionScheduled(existing.getId(), "v" + newVersion, null,
+                        "外部更新（排期 " + effectiveAt + " 生效）: sourceRef=" + sourceRef,
+                        newHash, configSnapshot, effectiveAt, "scheduled");
+                    LOGGER.info("【版本排期】API 推送新版本待生效 | itemId={} | version=v{} | effectiveAt={}",
+                        existing.getId(), newVersion, effectiveAt);
+                } else {
+                    knowledgeItemRepository.saveVersion(existing.getId(), "v" + newVersion, null,
+                        "外部更新: sourceRef=" + sourceRef, newHash, configSnapshot);
+                }
 
                 // 重置状态
                 knowledgeItemRepository.updateStatuses(existing.getId(), "draft", "pending", "pending", "pending");
@@ -452,7 +610,7 @@ public class KnowledgeItemDomainService {
                 String payload = buildTaskPayload(existing.getKbId(), existing.getId(), null,
                     objectKey, deriveParseMode(objectKey), mergedConfig,
                     existing.getKnowledgeType(), effectiveSourceType,
-                    sourceRef, null, command.getItemTitle(), null, newVersion);
+                    sourceRef, null, command.getItemTitle(), null, newVersion, effectiveAt);
                 TaskEntity taskEntity = taskRepository.saveTask(
                     taskCode, TaskType.PARSE, TaskStatus.PENDING, existing.getId(), null,
                     SourceType.fromCode(effectiveSourceType), payload);
@@ -486,7 +644,7 @@ public class KnowledgeItemDomainService {
                 resourceState.setVectorStatus("pending");
                 resourceState.setIndexStatus("pending");
                 resourceState.setLatestVersion("v" + newVersion);
-                resourceState.setEffectiveVersion("v" + newVersion);
+                resourceState.setEffectiveVersion("v" + (scheduled ? oldEffectiveVersion : newVersion));
                 result.setResourceState(resourceState);
 
                 NextActionVO nextAction = new NextActionVO();
@@ -673,19 +831,53 @@ public class KnowledgeItemDomainService {
             String objectKey = "raw/" + existing.getKbId() + "/" + fileHash + "_" + command.getFileName();
             objectStorage.putObject(objectKey, command.getFileBytes(), command.getContentType());
             int newVersion = (existing.getCurrentVersion() != null ? existing.getCurrentVersion() : 0) + 1;
-            knowledgeItemRepository.updateVersion(itemId, newVersion, newVersion);
-            // 文件已替换：递增内容版本，使该库旧检索缓存失效
-            aclVersionService.bumpContent(existing.getKbId());
+            int oldEffectiveVersion = existing.getEffectiveVersion() != null ? existing.getEffectiveVersion() : 1;
+            // 定时生效排期（选项 A）：仅管理员/作者可设置；currentVersion 前进，effectiveVersion 保持旧值。
+            String effectiveAt = normalizeEffectiveAt(command.getEffectiveAt());
+            boolean scheduled = effectiveAt != null;
+            if (scheduled && !canManageSchedule(existing, resolveCurrentUserId())) {
+                throw new BizException(ErrorCodes.FORBIDDEN,
+                    "仅文档作者或管理员可设置版本定时生效");
+            }
+            knowledgeItemRepository.updateVersion(itemId, newVersion,
+                scheduled ? oldEffectiveVersion : newVersion);
+            // 文件已替换：递增内容版本，使该库旧检索缓存失效。
+            // 排期版本入库的新 chunk 为 is_effective=0、旧版本仍在生效，本轮没有可见变化，
+            // 故不 bumpContent；到点翻转回调里再 bump（见 syncRollbackEffectiveVersion）。
+            if (!scheduled) {
+                aclVersionService.bumpContent(existing.getKbId());
+            }
+            // 更新审批轻量版：团队开审批且当前为已发布态时，把内容打回 in_review，
+            // 新版本解析入库后需重新审批才 published（接受更新期间该文档短暂不可检索）。
+            // CAS 仅对 published 生效：admin 豁免/已在审批中的条目不受影响。
+            // bypassed=true 表示管理员/超管豁免（与上传判态一致），不打断；普通成员才打回待审
+            // 排期版本不改审批态：旧版本仍生效，整条打回 in_review 会让旧版本一起从检索消失。
+            if (!scheduled && !reviewPolicyService.resolveInitialStatus(existing.getTeamId()).bypassed()) {
+                int rows = knowledgeItemRepository.updateReviewStatus(itemId,
+                        ReviewStatus.PUBLISHED.getCode(), ReviewStatus.IN_REVIEW.getCode(),
+                        null, "文件内容更新，重新进入审批", null);
+                if (rows > 0) {
+                    LOGGER.info("【更新审批】文件内容更新打回待审 | itemId={} | newVersion={}", itemId, newVersion);
+                }
+            }
             String kbBaseConfig = knowledgeBaseRepository.getConfigSnapshot(existing.getKbId());
             String itemPreset = getItemPresetTemplate(itemId);
             String mergedConfig = mergeRuntimeConfig(kbBaseConfig, itemPreset);
-            knowledgeItemRepository.saveVersion(itemId, "v" + newVersion, existing.getFileId(),
-                "文件替换更新", fileHash, mergedConfig);
+            if (scheduled) {
+                knowledgeItemRepository.saveVersionScheduled(itemId, "v" + newVersion,
+                    existing.getFileId(), "文件替换更新（排期 " + effectiveAt + " 生效）",
+                    fileHash, mergedConfig, effectiveAt, "scheduled");
+                LOGGER.info("【版本排期】新版本已入库待生效 | itemId={} | version=v{} | effectiveAt={}",
+                    itemId, newVersion, effectiveAt);
+            } else {
+                knowledgeItemRepository.saveVersion(itemId, "v" + newVersion, existing.getFileId(),
+                    "文件替换更新", fileHash, mergedConfig);
+            }
             String srcType = existing.getSourceType() != null ? existing.getSourceType().getCode() : "api_push";
             String payload = buildTaskPayload(existing.getKbId(), itemId, existing.getFileId(),
                 objectKey, deriveParseMode(objectKey), mergedConfig,
                 existing.getKnowledgeType(), srcType,
-                fileHash, null, command.getItemTitle(), null, newVersion);
+                fileHash, null, command.getItemTitle(), null, newVersion, effectiveAt);
             String taskCode = "TASK_ITEM_" + itemId + "_" + IdUtil.fastSimpleUUID().substring(0, 8).toUpperCase();
             TaskEntity taskEntity = taskRepository.saveTask(
                 taskCode, TaskType.PARSE, TaskStatus.PENDING, itemId, existing.getFileId(),
@@ -1038,6 +1230,54 @@ public class KnowledgeItemDomainService {
     }
 
     /**
+     * 审批通过后为已存在的条目下发入库任务（V2 审批与入库解耦）。
+     *
+     * <p>首次上传时若条目处于 in_review/approved（需审批），不会建任务；审批通过后由审批用例
+     * 调用本方法，按条目已持久化的信息重建与首次上传一致的 PARSE payload，完成建任务 + outbox
+     * + 触发 Python。幂等：同一 item 已有 pending/processing 任务时直接返回既有 taskCode，
+     * 避免重复审批或并发触发产生双任务。</p>
+     *
+     * @param itemId 知识条目 ID
+     * @return 任务 code；若条目不存在或无文件可处理则返回 null
+     */
+    public String enqueueIngestForItem(Long itemId) {
+        KnowledgeItemEntity item = knowledgeItemRepository.findById(itemId);
+        if (item == null) {
+            LOGGER.warn("【审批入库】条目不存在，跳过下发 | itemId={}", itemId);
+            return null;
+        }
+        if (taskRepository.hasActiveTaskForItem(itemId)) {
+            TaskEntity existing = findByActiveItemId(itemId);
+            LOGGER.info("【审批入库】已有活跃任务，跳过重复下发 | itemId={} | taskCode={}",
+                itemId, existing == null ? null : existing.getTaskCode());
+            return existing == null ? null : existing.getTaskCode();
+        }
+        KnowledgeItemDetailVO detail = KnowledgeItemConverter.toDetail(
+            item, knowledgeItemRepository.findFileAsset(item.getFileId()));
+        String objectKey = detail == null ? null : detail.getObjectKey();
+        String sourceTypeCode = item.getSourceType() == null ? "upload" : item.getSourceType().getCode();
+        String kbBaseConfig = knowledgeBaseRepository.getConfigSnapshot(item.getKbId());
+        String itemPreset = getItemPresetTemplate(itemId);
+        String mergedConfig = mergeRuntimeConfig(kbBaseConfig, itemPreset);
+        String taskCode = "TASK_ITEM_" + itemId + "_" + IdUtil.fastSimpleUUID().substring(0, 8).toUpperCase();
+        String payload = buildTaskPayload(item.getKbId(), itemId, item.getFileId(),
+            objectKey, deriveParseMode(objectKey), mergedConfig,
+            item.getKnowledgeType(), sourceTypeCode,
+            item.getSourceRef(), null, item.getTitle(), null);
+        TaskEntity task = taskRepository.saveTask(
+            taskCode, TaskType.PARSE, TaskStatus.PENDING, itemId, item.getFileId(),
+            SourceType.fromCode(sourceTypeCode), payload);
+        try {
+            outboxEventRepository.insertEvent("item_created", itemId, payload, taskCode);
+        } catch (Exception e) {
+            LOGGER.warn("【审批入库】outbox 写入失败，将由调度补偿 | itemId={} | reason={}", itemId, e.getMessage());
+        }
+        triggerPythonTaskByObjectKey(task, objectKey, item.getKnowledgeType(), sourceTypeCode);
+        LOGGER.info("【审批入库】已下发入库任务 | itemId={} | taskCode={}", itemId, taskCode);
+        return taskCode;
+    }
+
+    /**
      * Derive parse mode from object key extension.
      */
     private static String deriveParseMode(String objectKey) {
@@ -1082,8 +1322,28 @@ public class KnowledgeItemDomainService {
                                    String knowledgeType, String sourceType,
                                    String sourceRef, String sourceUrl, String itemTitle,
                                    String targetVersion, int contentVersion) {
+        return buildTaskPayload(kbId, itemId, fileId, objectKey, parseMode, configJson,
+            knowledgeType, sourceType, sourceRef, sourceUrl, itemTitle, targetVersion,
+            contentVersion, null);
+    }
+
+    /**
+     * 构造任务 payload（带生效排期）。
+     *
+     * @param effectiveAt 非空时下发 {@code deferEffective=true}：Python 入库写 chunk is_effective=0、
+     *                    跳过第 7.5 步翻转，旧版本保持生效，直到定时翻转任务执行。
+     */
+    String buildTaskPayload(Long kbId, Long itemId, Long fileId,
+                                   String objectKey, String parseMode, String configJson,
+                                   String knowledgeType, String sourceType,
+                                   String sourceRef, String sourceUrl, String itemTitle,
+                                   String targetVersion, int contentVersion, String effectiveAt) {
         var payload = JSONUtil.createObj();
         payload.set("contentVersion", contentVersion);
+        if (effectiveAt != null && !effectiveAt.isBlank()) {
+            payload.set("deferEffective", true);
+            payload.set("effectiveAt", effectiveAt);
+        }
         if (configJson != null && !configJson.isBlank() && !"{}".equals(configJson)) {
             payload.set("configSnapshot", JSONUtil.parseObj(configJson));
         }
@@ -1102,7 +1362,57 @@ public class KnowledgeItemDomainService {
         }
         payload.set("multimodalConfig", buildMultimodalConfig(configJson));
         payload.set("multimodalEmbeddingConfig", buildMultimodalEmbeddingConfig(configJson));
+        // 文本 Embedding 模型统一由页面(kb_model)配置：从 KB ext_attrs.embeddingModel 查表解析
+        // model/apiUrl/apiKey 随任务下发给 Python 入库链路，不再依赖 Python 配置文件。
+        JSONObject embeddingConfig = buildEmbeddingConfig(configJson);
+        if (embeddingConfig != null && !embeddingConfig.isEmpty()) {
+            payload.set("embeddingConfig", embeddingConfig);
+        }
         return payload.toString();
+    }
+
+    /**
+     * 构造文本 Embedding 模型配置（向量化）。
+     *
+     * <p>优先级：KB ext_attrs.embeddingModel → kb_model 查表；无默认兜底（配置统一走页面）。
+     * 解析不到返回 null，Python 侧应避免用零向量污染索引并明确报错。</p>
+     *
+     * @param configJson KB 配置快照 JSON（ext_attrs），可为 null
+     * @return embeddingConfig JSON（model/apiUrl/apiKey），或 null
+     */
+    private JSONObject buildEmbeddingConfig(String configJson) {
+        if (configJson == null || configJson.isBlank()) {
+            return null;
+        }
+        try {
+            JSONObject configSnapshot = JSONUtil.parseObj(configJson);
+            String modelCode = configSnapshot.getStr("embeddingModel");
+            if (modelCode == null || modelCode.isBlank()) {
+                return null;
+            }
+            ModelEntity modelEntity = modelRepository.findByCode(modelCode);
+            if (modelEntity == null || modelEntity.getIsEnabled() != 1
+                || !"embedding".equals(modelEntity.getModelType())) {
+                LOGGER.warn("Embedding model not found/disabled in kb_model: {}", modelCode);
+                return null;
+            }
+            var result = JSONUtil.createObj();
+            result.set("model", modelEntity.getModelCode());
+            if (modelEntity.getApiUrl() != null && !modelEntity.getApiUrl().isBlank()) {
+                result.set("apiUrl", modelEntity.getApiUrl());
+            }
+            if (modelEntity.getApiKeyRef() != null && !modelEntity.getApiKeyRef().isBlank()) {
+                String resolvedKey = apiKeyResolver.resolve(modelEntity.getApiKeyRef());
+                if (resolvedKey != null && !resolvedKey.isBlank()) {
+                    result.set("apiKey", resolvedKey);
+                }
+            }
+            LOGGER.info("Resolved embedding config from kb_model: modelCode={}", modelEntity.getModelCode());
+            return result;
+        } catch (Exception e) {
+            LOGGER.warn("Failed to resolve embedding model from kb_model", e);
+            return null;
+        }
     }
 
     /**
@@ -1255,6 +1565,21 @@ public class KnowledgeItemDomainService {
         String taskStatus = taskEntity.getTaskStatus() != null ? taskEntity.getTaskStatus().getCode() : null;
         if ("success".equals(taskStatus)) {
             knowledgeItemRepository.updateStatuses(taskEntity.getItemId(), "active", "success", "success", "success");
+            // V2：仅主入库任务成功后，才把「已批准待入库」推进到「已发布」。
+            // 用 PARSE 任务类型限定，避免 summary/chunk_question 等旁路任务 success 时提前发布。
+            TaskType taskType = taskEntity.getTaskType();
+            boolean primaryIngest = taskType == null || taskType == TaskType.PARSE || taskType == TaskType.REINDEX;
+            if (primaryIngest) {
+                // CAS 只在当前为 approved_pending_index 时生效：直接发布的条目不受影响，未审条目不会误发布。
+                int rows = knowledgeItemRepository.updateReviewStatus(
+                    taskEntity.getItemId(),
+                    ReviewStatus.APPROVED_PENDING_INDEX.getCode(), ReviewStatus.PUBLISHED.getCode(),
+                    null, null, null);
+                if (rows > 0) {
+                    LOGGER.info("【审批入库】入库成功，approved_pending_index -> published | itemId={} | taskCode={}",
+                        taskEntity.getItemId(), taskEntity.getTaskCode());
+                }
+            }
             return;
         }
         if ("failed".equals(taskStatus)) {
@@ -1570,6 +1895,68 @@ public class KnowledgeItemDomainService {
     }
 
     /**
+     * 解析并校验定时生效时间。
+     *
+     * <p>返回规范化字符串 {@code yyyy-MM-dd HH:mm:ss}（与 kb_item_version.effective_at 列及
+     * 仓储层 now() 比较格式一致）；null/空白表示不排期（立即生效，存量行为）。</p>
+     *
+     * <p>硬性校验（中台定契约）：必须是合法时间且严格晚于当前时刻。过去时间拒绝，
+     * 避免"排期"变成隐式的立即发布；格式错误直接 BAD_REQUEST，不静默降级为立即生效。</p>
+     */
+    private String normalizeEffectiveAt(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String text = raw.trim().replace('T', ' ');
+        // 允许带毫秒/时区后缀时截断到秒，保持与 DB datetime 比较格式一致。
+        int dot = text.indexOf('.');
+        if (dot > 0) {
+            text = text.substring(0, dot);
+        }
+        java.time.LocalDateTime parsed;
+        try {
+            parsed = java.time.LocalDateTime.parse(text,
+                java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
+        } catch (Exception e) {
+            throw new BizException(ErrorCodes.BAD_REQUEST,
+                "effectiveAt 格式非法，应为 yyyy-MM-dd HH:mm:ss 或 ISO 8601");
+        }
+        if (!parsed.isAfter(java.time.LocalDateTime.now())) {
+            throw new BizException(ErrorCodes.BAD_REQUEST,
+                "effectiveAt 必须晚于当前时间");
+        }
+        return parsed.format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
+    }
+
+    /**
+     * 判断当前操作人是否有权为版本设置排期 / 预览未生效版本。
+     *
+     * <p>一期口径：作者（createdBy/ownerId 命中当前用户）或管理员（StpUtil 带 admin 角色）。
+     * 无登录上下文时视为无权限（fail-closed）。</p>
+     */
+    public boolean canManageSchedule(Long itemId) {
+        KnowledgeItemEntity item = knowledgeItemRepository.findById(itemId);
+        return item != null && canManageSchedule(item, resolveCurrentUserId());
+    }
+
+    private boolean canManageSchedule(KnowledgeItemEntity item, Long currentUserId) {
+        if (currentUserId == null) {
+            return false;
+        }
+        if (item.getCreatedBy() != null && currentUserId.equals(item.getCreatedBy())) {
+            return true;
+        }
+        if (item.getOwnerId() != null && currentUserId.equals(item.getOwnerId())) {
+            return true;
+        }
+        try {
+            return cn.dev33.satoken.stp.StpUtil.hasRole("admin");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
      * 解析当前操作人 userId（无登录上下文时返回 null）。
      */
     private Long resolveCurrentUserId() {
@@ -1580,6 +1967,27 @@ public class KnowledgeItemDomainService {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /**
+     * 取消一个尚未到点的版本排期（scheduled → canceled）。
+     *
+     * <p>已 fired（翻转任务已投递）或已生效的版本不可取消，返回 false。
+     * 取消后该版本 chunk 仍是 is_effective=0，不进入检索；如需重新排期可用新版本上传流程。</p>
+     */
+    public boolean cancelScheduledEffective(Long itemId, String versionNo) {
+        KnowledgeItemEntity item = knowledgeItemRepository.findById(itemId);
+        if (item == null) {
+            throw new BizException(ErrorCodes.RESOURCE_NOT_FOUND, "Knowledge item not found");
+        }
+        if (!canManageSchedule(item, resolveCurrentUserId())) {
+            throw new BizException(ErrorCodes.FORBIDDEN, "仅文档作者或管理员可取消版本排期");
+        }
+        int rows = knowledgeItemRepository.cancelScheduledVersion(itemId, versionNo);
+        if (rows > 0) {
+            LOGGER.info("【版本排期】已取消 | itemId={} | versionNo={}", itemId, versionNo);
+        }
+        return rows > 0;
     }
 
     /**
@@ -1852,16 +2260,21 @@ public class KnowledgeItemDomainService {
 
     // ==================== V1.4 审批判态 ====================
 
-    /** 根据知识库所属团队与上传者角色，计算新条目的初始审批态。 */
+    /** 根据知识库所属团队与上传者角色，计算新条目的初始审批态（不带扫描裁决）。 */
     private String resolveReviewStatus(Long kbId) {
+        return resolveReviewStatus(kbId, ScanVerdict.CLEAN);
+    }
+
+    /** 根据团队、上传者角色与预审扫描裁决，计算新条目的初始审批态（V2）。 */
+    private String resolveReviewStatus(Long kbId, ScanVerdict verdict) {
         Long teamId = null;
         if (kbId != null) {
             com.airag.infrastructure.entity.KnowledgeBaseEntity kb = knowledgeBaseRepository.findById(kbId);
             teamId = kb == null ? null : kb.getTeamId();
         }
-        TeamReviewPolicyService.InitialStatus initial = reviewPolicyService.resolveInitialStatus(teamId);
-        LOGGER.info("【审批判态】新条目 | kbId={} | teamId={} | reviewStatus={} | bypassed={} | role={}",
-                kbId, teamId, initial.reviewStatus(), initial.bypassed(),
+        TeamReviewPolicyService.InitialStatus initial = reviewPolicyService.resolveInitialStatus(teamId, verdict);
+        LOGGER.info("【审批判态】新条目 | kbId={} | teamId={} | verdict={} | reviewStatus={} | bypassed={} | role={}",
+                kbId, teamId, verdict, initial.reviewStatus(), initial.bypassed(),
                 initial.role() == null ? "n/a" : initial.role().getCode());
         return initial.reviewStatus();
     }

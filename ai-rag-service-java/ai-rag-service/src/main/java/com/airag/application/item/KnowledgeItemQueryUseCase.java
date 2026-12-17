@@ -332,6 +332,11 @@ public class KnowledgeItemQueryUseCase {
         if (version == null) {
             throw new BizException(ErrorCodes.RESOURCE_NOT_FOUND, "版本不存在: " + versionNo);
         }
+        // 未生效的排期版本仅管理员/作者可预览，其他用户按"不存在"处理，不泄漏未生效内容。
+        if ("scheduled".equals(version.getEffectiveState())
+                && !knowledgeItemDomainService.canManageSchedule(itemId)) {
+            throw new BizException(ErrorCodes.FORBIDDEN, "未生效版本仅作者或管理员可预览");
+        }
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("versionNo", version.getVersionNo());

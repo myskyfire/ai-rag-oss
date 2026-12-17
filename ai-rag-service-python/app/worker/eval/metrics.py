@@ -7,6 +7,7 @@
 - ndcg@k — Normalized Discounted Cumulative Gain
 - zero_result_rate — 检索零结果率
 - recall_source_contribution — 各路召回贡献率
+- aggregate_answer_metrics — 答案质量聚合（faithfulness/幻觉率/相关度，answer 模式）
 """
 
 import json
@@ -221,3 +222,52 @@ def _percentile(values: list[float], p: float) -> float:
     if f + 1 < len(sorted_vals):
         return sorted_vals[f] + c * (sorted_vals[f + 1] - sorted_vals[f])
     return sorted_vals[f]
+
+
+def aggregate_answer_metrics(per_case_results: list[dict]) -> dict:
+    """聚合答案质量指标（answer 模式）。
+
+    只统计判官成功产出（answer_metrics_json 中 judge_found=true）且未报错的用例，
+    避免把判官失败时的占位 0 值拉低均值。这些指标默认不进门禁阈值，
+    仅作为上报信号（Java EvalGate 未配置对应键 → report_only）。
+    """
+    faith_values: list[float] = []
+    hallucination_values: list[float] = []
+    relevancy_values: list[float] = []
+    judged = 0
+
+    for r in per_case_results:
+        if r.get("error"):
+            continue
+        detail = r.get("answer_metrics_json")
+        obj: dict | None = None
+        if isinstance(detail, str):
+            try:
+                obj = json.loads(detail)
+            except (json.JSONDecodeError, TypeError):
+                obj = None
+        elif isinstance(detail, dict):
+            obj = detail
+        # judge_found 缺失时，退回看数值键是否显式存在（兼容直接传 dict 的调用方）
+        found = (obj or {}).get("judge_found", None)
+        if found is False:
+            continue
+        faith = r.get("faithfulness")
+        rel = r.get("answer_relevancy")
+        if faith is None or rel is None:
+            continue
+        try:
+            f, h, rv = float(faith), float(r.get("hallucination_rate", 0.0)), float(rel)
+        except (TypeError, ValueError):
+            continue
+        faith_values.append(f)
+        hallucination_values.append(h)
+        relevancy_values.append(rv)
+        judged += 1
+
+    return {
+        "faithfulness": round(_safe_mean(faith_values), 6),
+        "hallucination_rate": round(_safe_mean(hallucination_values), 6),
+        "answer_relevancy": round(_safe_mean(relevancy_values), 6),
+        "judged_cases": judged,
+    }

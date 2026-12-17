@@ -12,13 +12,15 @@ python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --log-level info --rel
 
 ## .env 配置
 
-从 `.env.example` 复制一份 `.env`，填入真实 API Key：
+从 `.env.example` 复制一份 `.env`，填入数据库/Redis/对象存储等基础设施连接信息。
 
-```
-EMBEDDING_API_KEY=<真实值>
-RERANK_API_KEY=<真实值>
-LLM_API_KEY=<真实值>
-```
+**模型配置不写 `.env`**：Embedding / Rerank / LLM 的模型端点与密钥统一由 Java Web
+「系统设置 → 模型管理」维护在 `kb_model` 表；Java 在运行时把配置随任务 payload
+或 `model_params` 下发给 Python（当前 rerank/ask 已下发，route/hyde/multihop 待接线）。
+Python 启动不再读取或探活模型端点。
+
+`.env` 中仅保留模型**运行参数**（如 `EMBEDDING_BATCH_SIZE` / `EMBEDDING_TIMEOUT_MS` /
+`RERANK_TOP_N` / `RERANK_TIMEOUT_MS`）和评测判官等独立配置；缺失模型时相关能力保守降级。
 
 ## 功能总览
 

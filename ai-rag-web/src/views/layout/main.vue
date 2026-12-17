@@ -36,6 +36,10 @@
           <link-outlined />
           <span>数据源</span>
         </a-menu-item>
+        <a-menu-item key="/review/pending">
+          <audit-outlined />
+          <span>内容审批</span>
+        </a-menu-item>
         <a-menu-item key="/task/center" v-if="isAdmin">
           <clock-circle-outlined />
           <span>任务中心</span>
@@ -83,6 +87,11 @@
     <a-layout>
       <a-layout-header class="top-header">
         <div class="header-right">
+          <a-badge :count="unreadCount" :overflow-count="99" :offset="[-2, 2]">
+            <button class="bell-btn" title="消息中心" @click="router.push('/notification/list')">
+              <bell-outlined />
+            </button>
+          </a-badge>
           <span class="user-name">{{ userName }}</span>
           <a-button type="link" @click="handleLogout">退出登录</a-button>
         </div>
@@ -98,7 +107,7 @@
 </template>
 
 <script setup>
-import { ref, watch, onMounted } from "vue";
+import { ref, watch, onMounted, onUnmounted } from "vue";
 import { useRouter, useRoute } from "vue-router";
 import API from "@/api/request/platform";
 import { markLoggedOut } from "@/router/index";
@@ -113,8 +122,24 @@ const userName = ref("");
 // 仅管理员可见/可操作：模型配置、API Key、联网搜索、搜索统计、反馈运营、评测体系
 // 默认 false，userinfo 返回后按 role 放开；避免普通用户短暂看到管理菜单
 const isAdmin = ref(false);
+// 未读通知数（顶栏铃铛角标），每 60 秒刷新一次
+const unreadCount = ref(0);
+let unreadTimer = null;
+
+async function loadUnreadCount() {
+  try {
+    const resp = await API.get("/rag/notifications/unread-count");
+    if (resp.data && resp.data.code === "200" && resp.data.data != null) {
+      unreadCount.value = resp.data.data;
+    }
+  } catch {
+    // 静默：角标失败不影响主界面
+  }
+}
 
 onMounted(async () => {
+  loadUnreadCount();
+  unreadTimer = setInterval(loadUnreadCount, 60000);
   try {
     const resp = await API.get("/rag/auth/userinfo");
     if (resp.data.code === "200" && resp.data.data) {
@@ -126,6 +151,10 @@ onMounted(async () => {
     userName.value = "";
     isAdmin.value = false;
   }
+});
+
+onUnmounted(() => {
+  if (unreadTimer) clearInterval(unreadTimer);
 });
 
 async function handleLogout() {
@@ -148,6 +177,8 @@ watch(
       selectedKeys.value = ["/faq/list"];
     } else if (path.startsWith("/datasource")) {
       selectedKeys.value = ["/datasource/list"];
+    } else if (path.startsWith("/review")) {
+      selectedKeys.value = ["/review/pending"];
     } else if (path.startsWith("/task")) {
       selectedKeys.value = ["/task/center"];
     } else if (path.startsWith("/eval/task")) {
@@ -226,5 +257,18 @@ function onMenuClick({ key }) {
 .user-name {
   color: #333;
   font-size: 14px;
+}
+
+.bell-btn {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font-size: 18px;
+  color: #555;
+  padding: 4px 8px;
+  line-height: 1;
+}
+.bell-btn:hover {
+  color: #1677ff;
 }
 </style>

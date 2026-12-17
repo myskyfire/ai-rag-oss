@@ -39,6 +39,9 @@ public class SearchParamsSnapshot {
         params.put("searchIntent", request.getSearchIntent());
         // 查询档位影响候选集合与排序，必须参与缓存键，否则 L0/L2 会互相污染缓存
         params.put("queryMode", request.getQueryMode());
+        // §12 意图档位决定检索来源（chat 跳过 / kb 知识库 / web 联网），
+        // 必须参与缓存键，否则 chat/web 结果会污染 kb 缓存
+        params.put("intent", request.getIntent());
         // 融合策略改变排序结果，必须参与缓存键，否则 weighted/rrf 会互相污染缓存
         params.put("fusionStrategy", request.getFusionStrategy());
         params.put("limit", request.getLimit());

@@ -11,6 +11,8 @@ from app.worker.ingest.parser_registry import (
     ParserRegistry,
     PptParser,
     TextParser,
+    classify_pdf_page,
+    page_image_area_ratio,
 )
 from app.worker.ingest.parser_service import ParserService
 
@@ -263,3 +265,242 @@ def test_pdf_table_disabled_by_default() -> None:
     from app.worker.ingest.parser_registry import PdfParser
 
     assert PdfParser()._enable_table is False
+
+
+def test_pdf_scanned_page_never_returns_binary_garbage_as_text() -> None:
+    """扫描件 PDF 不得把错误提示当正文，必须保留图片占位符供 EMPTY_CONTENT 拦截。
+
+    回归：pdfplumber 空文本 + PyPDF2 未安装时，旧实现返回
+    '[PDF binary content, N bytes...]' 当正文（71 字符），绕过空内容检查入库。
+    """
+    import asyncio
+    from pathlib import Path
+    from unittest.mock import patch
+
+    from app.worker.ingest.parser_registry import PdfParser
+
+    sample = Path(__file__).parent.parent / "scripts" / "parse_ab_samples" / "scanned.pdf"
+    if not sample.exists():
+        import pytest
+        pytest.skip("合成样例未生成，先运行 scripts/parse_ab.py generate")
+
+    parser = PdfParser()
+    result = asyncio.run(parser.parse_bytes(sample.read_bytes(), filename="scanned.pdf"))
+
+    assert result["raw_text"] == "", "扫描页正文必须为空，不能塞错误提示"
+    assert any(img.get("type") == "image" for img in result["images"]), "必须保留图片占位符"
+    assert "embedded_images" in result, "图片字段必须存在（下游按 or [] 消费）"
+    assert "PDF binary content" not in str(result)
+
+
+def test_pdf_no_library_returns_empty_text_with_error_flag() -> None:
+    """无任何 PDF 库时返回空正文 + parse_error 标记，不伪造正文。"""
+    import asyncio
+    from unittest.mock import patch
+
+    from app.worker.ingest.parser_registry import PdfParser
+
+    parser = PdfParser()
+    with patch.dict("sys.modules", {"pdfplumber": None, "PyPDF2": None}):
+        result = asyncio.run(parser.parse_bytes(b"%PDF-1.4 fake", filename="broken.pdf"))
+
+    assert result["raw_text"] == ""
+    assert result.get("parse_error") == "NO_PDF_LIBRARY"
+    assert result["embedded_images"] == []
+
+
+def test_scanned_page_ocr_fills_raw_text_and_page_ranges() -> None:
+    """扫描页 OCR 成功时，文字回填正文并记录页码区间。"""
+    import asyncio
+    from pathlib import Path
+    from unittest.mock import patch
+
+    from app.worker.ingest.parser_registry import PdfParser
+
+    sample = Path(__file__).parent.parent / "scripts" / "parse_ab_samples" / "scanned.pdf"
+    if not sample.exists():
+        import pytest
+        pytest.skip("合成样例未生成，先运行 scripts/parse_ab.py generate")
+
+    parser = PdfParser()
+    parser.apply_multimodal_overrides({
+        "enabled": True, "model": "fake-vlm", "apiUrl": "http://fake/v1", "apiKey": "k",
+    })
+
+    async def fake_ocr(_raw: bytes, page_num: int) -> str:
+        return "第一条扫描内容\n第二条扫描内容"
+
+    with patch.object(parser, "_ocr_scanned_page", side_effect=fake_ocr):
+        result = asyncio.run(parser.parse_bytes(sample.read_bytes(), filename="scanned.pdf"))
+
+    assert "第一条扫描内容" in result["raw_text"]
+    assert result["page_ranges"], "OCR 回填后应有页码区间"
+    assert result["page_ranges"][0]["page"] == 1
+    assert result["images"] == [], "OCR 成功的页不应再留图片占位"
+    assert parser._task_multimodal_config is None, "任务级配置用后应清空"
+
+
+def test_scanned_page_ocr_failure_falls_back_to_placeholder() -> None:
+    """OCR 调用失败时 fail-soft：保留图片占位，不把错误写进正文。"""
+    import asyncio
+    from pathlib import Path
+    from unittest.mock import patch
+
+    from app.worker.ingest.parser_registry import PdfParser
+
+    sample = Path(__file__).parent.parent / "scripts" / "parse_ab_samples" / "scanned.pdf"
+    if not sample.exists():
+        import pytest
+        pytest.skip("合成样例未生成，先运行 scripts/parse_ab.py generate")
+
+    parser = PdfParser()
+    parser.apply_multimodal_overrides({
+        "enabled": True, "model": "fake-vlm", "apiUrl": "http://fake/v1",
+    })
+
+    async def failed_ocr(_raw: bytes, _page_num: int) -> None:
+        return None
+
+    with patch.object(parser, "_ocr_scanned_page", side_effect=failed_ocr):
+        result = asyncio.run(parser.parse_bytes(sample.read_bytes(), filename="scanned.pdf"))
+
+    assert result["raw_text"] == ""
+    assert any(img.get("type") == "image" for img in result["images"])
+
+
+def test_mineru_pdf_parser_forwards_multimodal_overrides() -> None:
+    """包装器必须把多模态配置转发给内置解析器。"""
+    from app.worker.ingest.parser_registry import MineruPdfParser
+
+    parser = MineruPdfParser()
+    cfg = {"enabled": True, "model": "qwen3-omni-flash"}
+    parser.apply_multimodal_overrides(cfg)
+    assert parser._builtin._task_multimodal_config == cfg
+
+
+# ============ 借鉴 WeKnora：图片面积占比扫描页判定 ============
+
+def test_classify_pdf_page_prefers_image_area_over_text_len() -> None:
+    """图片面积占比是主信号：占比高即使文字层很长也判为扫描页。"""
+    assert classify_pdf_page(image_area_ratio=0.95, text_len=500) == "scanned"
+    assert classify_pdf_page(image_area_ratio=0.5, text_len=0) == "scanned"
+    assert classify_pdf_page(image_area_ratio=0.02, text_len=2000) == "text"
+    # 次级信号：文字稀疏 + 有一定图片
+    assert classify_pdf_page(image_area_ratio=0.2, text_len=3) == "scanned"
+    assert classify_pdf_page(image_area_ratio=0.2, text_len=100) == "text"
+    # 空白页：无图片无文字 → text（不放宽到"有图才渲染"之外）
+    assert classify_pdf_page(image_area_ratio=0.0, text_len=0) == "text"
+
+
+def test_page_image_area_ratio_computes_bbox_coverage() -> None:
+    """面积占比按图片 bbox 面积 / 页面面积计算，异常返回 0.0。"""
+    page = MagicMock()
+    page.width = 100.0
+    page.height = 100.0
+    page.images = [
+        {"x0": 0, "x1": 100, "top": 0, "bottom": 100},  # 满页 = 1.0
+    ]
+    assert page_image_area_ratio(page) == pytest.approx(1.0)
+
+    page.images = [
+        {"x0": 0, "x1": 50, "top": 0, "bottom": 50},  # 1/4 页
+    ]
+    assert page_image_area_ratio(page) == pytest.approx(0.25)
+
+    bad = MagicMock()
+    bad.width = 0
+    bad.height = 100
+    bad.images = []
+    assert page_image_area_ratio(bad) == 0.0
+
+
+def test_scanned_pdf_with_garbled_text_layer_uses_ocr(monkeypatch) -> None:
+    """回归核心：扫描件带一层低质量乱码文字层时，必须走 OCR 而非入库乱码。
+
+    构造：满页图片（占比≈1.0）+ 一小段乱码文字层（<10 字符）。
+    旧逻辑只看 page_text 非空 → 把乱码当正文；新逻辑判为扫描页 → OCR。
+    """
+    import asyncio
+    import fitz
+
+    from app.worker.ingest.parser_registry import PdfParser
+
+    doc = fitz.open()
+    page = doc.new_page(width=612, height=792)
+    # 满页白底图片
+    img = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 612, 792), False)
+    img.clear_with(255)
+    page.insert_image(page.rect, pixmap=img)
+    # 低质量乱码文字层（模拟 OCR 文本层）
+    page.insert_text((72, 72), "garbled")
+    buf = doc.tobytes()
+    doc.close()
+
+    parser = PdfParser()
+    parser.apply_multimodal_overrides({
+        "enabled": True, "model": "fake-vlm", "apiUrl": "http://fake/v1",
+    })
+
+    async def fake_ocr(_raw: bytes, _page_num: int) -> str:
+        return "第一条OCR正文\n第二条OCR正文"
+
+    monkeypatch.setattr(parser, "_ocr_scanned_page", fake_ocr)
+    result = asyncio.run(parser.parse_bytes(buf, filename="garbled_scan.pdf"))
+
+    assert "第一条OCR正文" in result["raw_text"], "扫描页应走 OCR 回填"
+    assert "garbled" not in result["raw_text"], "乱码文字层不得入库"
+
+
+def test_native_text_pdf_not_routed_to_ocr(monkeypatch) -> None:
+    """原生文本页（图片占比低、文字充足）必须继续用文字层，不触发 OCR。"""
+    import asyncio
+    import fitz
+
+    from app.worker.ingest.parser_registry import PdfParser
+
+    doc = fitz.open()
+    page = doc.new_page(width=612, height=792)
+    page.insert_text((72, 72), "This is a native digital text page. " * 5)
+    buf = doc.tobytes()
+    doc.close()
+
+    parser = PdfParser()
+    parser.apply_multimodal_overrides({
+        "enabled": True, "model": "fake-vlm", "apiUrl": "http://fake/v1",
+    })
+
+    async def should_not_call(*_a, **_kw):
+        raise AssertionError("原生文本页不应调用 OCR")
+
+    monkeypatch.setattr(parser, "_ocr_scanned_page", should_not_call)
+    result = asyncio.run(parser.parse_bytes(buf, filename="native.pdf"))
+
+    assert "native digital text page" in result["raw_text"]
+
+
+# ============ WeKnora 式 "No text content" 契约 ============
+
+def test_ocr_prompt_has_no_text_contract_and_structure_rules() -> None:
+    """OCR prompt 是系统私有：含无文字契约与版面规则，且不含业务自定义指令占位。"""
+    from app.worker.ingest.vision_ocr import OCR_PROMPT
+
+    assert "No text content" in OCR_PROMPT
+    assert "表格" in OCR_PROMPT and "LaTeX" in OCR_PROMPT
+    assert "页眉" in OCR_PROMPT
+    # 不得把知识库自定义指令字段拼进 prompt
+    assert "custom" not in OCR_PROMPT.lower()
+
+
+def test_normalize_vision_text_collapses_no_text_variants() -> None:
+    """'无文字'的多种写法统一归一为 None。"""
+    from app.worker.ingest.vision_ocr import normalize_vision_text
+
+    for raw in [
+        "No text content.", "无文字内容", "没有文字", "未识别到文字",
+        "```markdown\nNo text content.\n```", "<p>无文字内容</p>",
+    ]:
+        assert normalize_vision_text(raw) is None, f"应归一为空: {raw!r}"
+
+    assert normalize_vision_text("第一章 概述") == "第一章 概述"
+    assert normalize_vision_text(None) is None
+    assert normalize_vision_text("   ") is None

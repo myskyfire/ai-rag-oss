@@ -110,6 +110,15 @@ public class KnowledgeItemRepository {
         item.setReviewStatus(reviewStatus == null || reviewStatus.isBlank()
                 ? "published" : reviewStatus);
         item.setParentId((Long) itemRecord.get("parentId"));
+        // V2 可溯源：谁上传的必须落库（createdBy=上传者，ownerId=内容责任人默认同上传者）
+        Object uploaderId = itemRecord.get("createdBy");
+        if (uploaderId instanceof Number) {
+            Long uid = ((Number) uploaderId).longValue();
+            item.setCreatedBy(uid);
+            if (item.getOwnerId() == null) {
+                item.setOwnerId(uid);
+            }
+        }
         // 存储文档级 ext_attrs（presetTemplate 等）
         String extAttrs = (String) itemRecord.get("extAttrs");
         if (extAttrs != null && !extAttrs.isBlank()) {
@@ -359,6 +368,61 @@ public class KnowledgeItemRepository {
     }
 
     /**
+     * 待审条目分页查询（审批工作台）。
+     *
+     * @param teamId 团队 ID（非空则只看本团队；null 表示不过滤，供平台超管查全部）
+     * @param kbId   知识库 ID（可选）
+     * @param keyword 标题关键字（可选）
+     */
+    public Page<KnowledgeItemEntity> selectPendingReviewPage(Long teamId, Long kbId,
+                                                              String keyword, int pageNo, int pageSize) {
+        return selectByReviewStatus("in_review", teamId, kbId, keyword, pageNo, pageSize);
+    }
+
+    /** 按审批态分页查询（审批工作台复用：in_review 待审 / pending_delete 待删除审批）。 */
+    public Page<KnowledgeItemEntity> selectByReviewStatus(String reviewStatus, Long teamId, Long kbId,
+                                                           String keyword, int pageNo, int pageSize) {
+        LambdaQueryWrapper<KnowledgeItemEntity> wrapper = new LambdaQueryWrapper<KnowledgeItemEntity>()
+            .eq(KnowledgeItemEntity::getIsDeleted, Integer.valueOf(0))
+            .eq(KnowledgeItemEntity::getReviewStatus, reviewStatus)
+            // 直接写审批态时 submitted_at 可能为空，雪花 ID 天然按时间递增，排序更稳定
+            .orderByDesc(KnowledgeItemEntity::getId);
+        if (teamId != null) {
+            wrapper.eq(KnowledgeItemEntity::getTeamId, teamId);
+        }
+        if (kbId != null) {
+            wrapper.eq(KnowledgeItemEntity::getKbId, kbId);
+        }
+        if (keyword != null && !keyword.isEmpty()) {
+            wrapper.like(KnowledgeItemEntity::getTitle, keyword);
+        }
+        return knowledgeItemMapper.selectPage(new Page<>(pageNo, pageSize), wrapper);
+    }
+
+    /**
+     * 游标分页：查 is_deleted=0 且 id > cursor 的条目，按 id 升序，用于全量重建/巡检扫描。
+     *
+     * <p>不依赖 MyBatis-Plus 分页插件（本项目未注册 PaginationInnerInterceptor，
+     * selectPage 的 total 恒为 0），改用 id 游标，稳定且无深分页代价。
+     * 可选按 kbId / reviewStatus 过滤。</p>
+     */
+    public List<KnowledgeItemEntity> selectByIdCursor(Long kbId, String reviewStatus,
+                                                        long cursorId, int limit) {
+        LambdaQueryWrapper<KnowledgeItemEntity> wrapper = new LambdaQueryWrapper<KnowledgeItemEntity>()
+            .eq(KnowledgeItemEntity::getIsDeleted, Integer.valueOf(0))
+            .gt(KnowledgeItemEntity::getId, cursorId)
+            .orderByAsc(KnowledgeItemEntity::getId)
+            .last("LIMIT " + limit);
+        if (kbId != null) {
+            wrapper.eq(KnowledgeItemEntity::getKbId, kbId);
+        }
+        if (reviewStatus != null && !reviewStatus.isEmpty()) {
+            wrapper.eq(KnowledgeItemEntity::getReviewStatus, reviewStatus);
+        }
+        return knowledgeItemMapper.selectList(wrapper);
+    }
+
+    /**
      * 按知识库 ID 统计未删除数量。
      */
     public int countByKbId(Long kbId) {
@@ -538,6 +602,93 @@ public class KnowledgeItemRepository {
         entity.setChangeDesc(changeDesc);
         itemVersionMapper.insert(entity);
         return entity;
+    }
+
+    /**
+     * 保存带生效排期的版本记录（configJson 内部转指纹），对齐 saveVersion 的便捷重载。
+     */
+    public ItemVersionEntity saveVersionScheduled(Long itemId, String versionNo, Long fileId,
+                                                   String changeDesc, String rawHash, String configJson,
+                                                   String effectiveAt, String effectiveState) {
+        return saveVersionScheduled(itemId, versionNo, fileId, changeDesc, rawHash,
+            VersionFingerprints.configFingerprint(configJson),
+            VersionFingerprints.embeddingModel(configJson), effectiveAt, effectiveState);
+    }
+
+    /**
+     * 保存带生效排期的版本记录。
+     *
+     * @param effectiveAt    计划生效时间（可解析的日期时间字符串，或 null=立即生效）
+     * @param effectiveState active / scheduled / fired；null 时按 effectiveAt 推导
+     */
+    public ItemVersionEntity saveVersionScheduled(Long itemId, String versionNo, Long fileId,
+                                                   String changeDesc, String rawHash, String configFingerprint,
+                                                   String embeddingModel, String effectiveAt,
+                                                   String effectiveState) {
+        ItemVersionEntity entity = new ItemVersionEntity();
+        entity.setItemId(itemId);
+        entity.setVersionNo(versionNo);
+        entity.setVersionSeq(parseVersionSeq(versionNo));
+        entity.setFileId(fileId);
+        entity.setRawHash(rawHash);
+        entity.setConfigFingerprint(configFingerprint);
+        entity.setEmbeddingModel(embeddingModel);
+        entity.setChangeDesc(changeDesc);
+        entity.setEffectiveAt(effectiveAt);
+        entity.setEffectiveState(effectiveState != null ? effectiveState
+                : (effectiveAt != null ? "scheduled" : "active"));
+        itemVersionMapper.insert(entity);
+        return entity;
+    }
+
+    /**
+     * 扫描已到点且待触发的版本（effective_state='scheduled' AND effective_at &lt;= now）。
+     * 用数据库服务器时间比较，避免应用多实例时钟漂移；按生效时间升序，limit 防全表扫。
+     */
+    public List<ItemVersionEntity> findDueScheduledVersions(int limit) {
+        String now = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss")
+                .format(new java.util.Date());
+        return itemVersionMapper.selectList(
+            new LambdaQueryWrapper<ItemVersionEntity>()
+                .eq(ItemVersionEntity::getEffectiveState, "scheduled")
+                .isNotNull(ItemVersionEntity::getEffectiveAt)
+                .le(ItemVersionEntity::getEffectiveAt, now)
+                .orderByAsc(ItemVersionEntity::getEffectiveAt)
+                .last("limit " + Math.max(1, limit)));
+    }
+
+    /**
+     * CAS 触发排期版本：仅当仍为 scheduled 时置为 fired，返回影响行数。
+     * 返回 0 表示已被其它实例/操作抢先处理，调度器据此跳过，保证幂等。
+     */
+    public int fireScheduledVersion(Long versionRowId) {
+        return itemVersionMapper.update(null,
+            new LambdaUpdateWrapper<ItemVersionEntity>()
+                .eq(ItemVersionEntity::getId, versionRowId)
+                .eq(ItemVersionEntity::getEffectiveState, "scheduled")
+                .set(ItemVersionEntity::getEffectiveState, "fired"));
+    }
+
+    /**
+     * 投递任务失败后回滚抢占：fired → scheduled，使下一轮扫描可重试。
+     * 仅回滚本轮 CAS 抢占的那一行，避免误伤已成功投递的版本。
+     */
+    public int requeueFiredVersion(Long versionRowId) {
+        return itemVersionMapper.update(null,
+            new LambdaUpdateWrapper<ItemVersionEntity>()
+                .eq(ItemVersionEntity::getId, versionRowId)
+                .eq(ItemVersionEntity::getEffectiveState, "fired")
+                .set(ItemVersionEntity::getEffectiveState, "scheduled"));
+    }
+
+    /** 取消排期：scheduled → canceled，返回影响行数（非 scheduled 时不动）。 */
+    public int cancelScheduledVersion(Long itemId, String versionNo) {
+        return itemVersionMapper.update(null,
+            new LambdaUpdateWrapper<ItemVersionEntity>()
+                .eq(ItemVersionEntity::getItemId, itemId)
+                .eq(ItemVersionEntity::getVersionNo, versionNo)
+                .eq(ItemVersionEntity::getEffectiveState, "scheduled")
+                .set(ItemVersionEntity::getEffectiveState, "canceled"));
     }
 
     private static int parseVersionSeq(String versionNo) {

@@ -39,35 +39,52 @@ MCP（Model Context Protocol）是 Anthropic 发布的开放协议，定义了 A
 
 ### 2.4 鉴权与权限
 
+> **接入契约原则（谁接入、谁适配）**：知识中台是接入契约的唯一所有者。凭证的格式与语义——JWT 签名算法（HS256）、claim 字段名 / 类型 / 枚举 / 必填性、`kb:<id>` scope 规则、隔离键计算、fail-closed 行为——由本平台定义并固定。任何接入方（业务系统、数字员工管理平台、Agent 平台）必须按本契约换取和使用凭证；中台不解析接入方的私有身份格式，也不因某个接入方而修改契约或放宽校验。**适配责任在接入方一侧，不在中台。**
+
 #### 2.4.1 Token 传递
 
-RAG 平台采用 **Sa-Token 会话认证** + **跨系统 Token 映射** 双层认证机制。
+MCP 端点为 `POST /ai-rag-service-java/mcp`。**推荐且当前生效的方式是 Bearer JWT（HS256 短效服务 Token）**，由 `CrossSystemAuthInterceptor` 验签解析；`systemId` 必须命中平台白名单。
 
-**场景一：同一套用户体系**
+**获取 Token**：用 client 凭据调用 `POST /rag/auth/service-token/exchange`（默认关闭，需管理员启用），服务端根据外部身份映射权威解析 `internalUserId` 并签发短效 token（默认 5 分钟），调用方拿不到签名密钥。
 
-调用方与 RAG 平台共用同一套用户库，用户已在 RAG 平台登录并持有 Sa-Token 会话 Cookie。MCP 请求直接携带该 Cookie，平台自动从会话中识别用户身份，**无需额外的 Authorization Header**。
+**Token claims（JWT payload）**：
 
-**场景二：不同用户体系**
+| claim | 类型 | 必填 | 说明 | 示例 |
+|---|---|---|---|---|
+| `systemId` | string | 是 | 调用方系统标识，需在白名单 | `aiops` |
+| `externalUserId` | string | 是 | **subject**：平台传入的具体终端用户 ID（问答隔离以此为准） | `zhangsan` |
+| `internalUserId` | long | 是 | 由平台映射的内部用户 ID（权限判定锚点） | `2` |
+| `scopes` | string | 否 | 权限范围，支持 `kb:<id>` 应用侧范围收窄 | `kb:1,kb:2` |
+| `actorType` | string | 否 | **actor 类型**：`human`（缺省）/`service`/`agent` | `agent` |
+| `actorId` | string | 否 | **执行者标识**：agent=agentId，service=systemId | `agent-cs-01` |
+| `delegationMode` | string | 否 | 委托模式：`direct`（缺省）/`delegated`/`autonomous` | `delegated` |
+| `keyId` | long | 否 | 绑定的 API Key 记录 ID（平台签发时写入）；验签时校验该 key 未撤销/未过期 | `88` |
+| `tokenType` | string | 是 | 平台固定写入 `svc-short`，用于审计识别短效服务 Token；调用方无需提供 | `svc-short` |
+| `iat`/`nbf`/`exp` | long | exp 必填 | 时效声明，含时钟偏差容忍 | — |
 
-调用方有自己的用户体系，需在 HTTP Header 中传递跨系统 Token 进行身份映射：
+> **双主体设计（subject + actor）**：`externalUserId` 回答"为谁调用"，`actorType/actorId` 回答"谁在执行"。对标 Microsoft Entra Agent ID（`sub=用户, actor=agent`）与 IBM Agent Identity 的 subject/actor 分离，用于支持数字员工（Agent）作为第三类调用主体。三个 actor claim 均可省略——省略即按 `human/direct` 处理，**存量 token 行为完全不变**。
+
+**数字员工/平台代调用示例**（subject 是被服务的人，actor 是执行 Agent）：
 
 ```
-Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>
+Authorization: Bearer <JWT: systemId=cs-platform, externalUserId=zhangsan,
+                          internalUserId=2, actorType=agent, actorId=agent-cs-01,
+                          delegationMode=delegated>
 ```
 
-| 字段 | 类型 | 说明 | 示例 |
-|---|---|---|---|
-| `systemId` | string | 调用方系统标识，由平台分配 | `aiops` |
-| `externalUserId` | string | 调用方系统中的用户 ID | `zhangsan` |
-| `internalUserId` | long | 在 RAG 平台中对应的内部用户 ID | `2` |
+**场景一：同一套用户体系（内部登录）**
 
-**示例**：
+内部登录用户走 Sa-Token 会话，身份来源 `login`，`externalUserId` 为空，问答隔离键为空——行为与存量一致，不受用户级隔离影响。
 
-```
-Authorization: Bearer aiops:zhangsan:2
-```
+> **兼容说明**：简单三段格式 `<systemId>:<externalUserId>:<internalUserId>` 已默认关闭（`rag.cross-system.legacy-simple-token-enabled=false`），且仅允许映射 admin(0)，不推荐新接入使用。旧文档示例中的 `internalUserId=2` 在该模式下会被拒绝。
 
-> `CrossSystemAuthInterceptor` 会解析 Token 中的三段信息，创建 `UnifiedIdentity` 并注入到当前请求上下文，后续所有权限检查均基于 `internalUserId`。Token 格式 `systemId:externalUserId:internalUserId` 为当前阶段简化格式，后续版本将升级为 JWT。
+> **鉴权强度（当前版本）**：`/mcp/**` 已启用 **fail-closed**（`rag.cross-system.mcp-auth-required=true`，默认开启）——无有效身份或 Token 解析失败时拦截器直接返回 **401**，不再依赖"数据过滤为空"兜底。合法身份来源为有效 Bearer JWT 或内部登录会话；OPTIONS 预检与 `/health` 不受影响。灰度回退可显式设 `mcp-auth-required=false`，但不符安全基线。
+
+> **actor 来源（防伪造）**：`actorType/actorId/delegationMode` 不接受调用方在换取 token 时传入，而是由平台侧 `rag.cross-system.systems[n].externalIdentities[m]` 对每个外部用户**权威声明**——即"哪个具体用户可以以哪个数字员工身份执行"由平台配置决定，调用方即便持有 client 凭据也无法自报 agent 身份。委托关系的服务端强校验（OBO token exchange）仍是后续版本能力。
+
+> **身份权威来源（边界）**：数字员工的身份（`actorId`/`actorType`/委托关系）由独立的**数字员工管理平台**（身份源 / IdP）颁发与治理，本平台**不自建 agent 注册表、不管理数字员工身份生命周期**。本平台只定义"身份如何进入中台"的契约：接入方须按本契约把数字员工身份填入 `actorType/actorId/delegationMode` 三个 claim，经 `externalIdentities` 权威映射后换取 token——**格式、字段、枚举由中台定，接入方适配**，中台不为任何接入方新增私有 claim 或身份解析分支。本平台对 actor 的处理止于"消费一个符合契约的可信 claim"——参与问答隔离键与审计归因（`subject` = 为谁调用，`actor` = 谁在执行），检索隔离与审计代码无需改动。若未来支持外部 IdP 直签 token，也由 IdP 按本契约签发（字段 / 枚举 / audience 对齐），而非中台去适配各家 IdP 的私有声明。OBO 委托链的服务端强校验仍列为后续版本能力。
+
+> **统一 key 生命周期（P1）**：在 `rag.cross-system.systems[n].api-key-id` 绑定一条 API Key 记录 ID 后，签出的 JWT 携带 `keyId`；每次验签都会查库校验该 key 是否 `active` 且未过期。**撤销该 key = 同时切断 API 推送（`X-API-Key`）与该系统的全部跨系统问答/MCP token**。未配置 `api-key-id` 时保持存量行为（不做 key 校验）。
 
 #### 2.4.2 权限控制
 
@@ -80,9 +97,19 @@ RAG 平台基于 `internalUserId` 进行权限过滤，调用方只能检索到�
 
 #### 2.4.3 获取 Token
 
-联系平台管理员申请，需提供：
-- 调用方系统名称
-- 需要访问的用户 ID（内部用户 ID）
+端点默认关闭（`rag.cross-system.service-token-exchange-enabled=false`），需管理员显式开启并配置 client 凭据、外部身份映射与验签密钥后，由接入方自助换取。换取时**只能提供外部用户 ID**，内部用户 ID 由平台依据外部身份映射权威解析，调用方不可自报。
+
+**请求**：`POST /rag/auth/service-token/exchange`（JSON body）
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `clientId` | 是 | 接入方系统标识，须命中平台配置的 `systems[n].systemId` |
+| `clientSecret` | 是 | 该系统配置的凭据 |
+| `externalUserId` | 是 | 外部用户 ID，须在该系统的 `externalIdentities` 中完成映射 |
+
+**响应**：成功返回 `accessToken`、`tokenType`（`svc-short`）、`expiresIn`（默认 300 秒）、`systemId`、`internalUserId`（平台解析结果）；失败按错误码返回——`401` 凭据错误、`403` 端点未启用或外部身份未映射、`500` 未配置验签密钥。
+
+> 换取端点位于 `/rag/auth/**`，由安全配置放行登录校验，端点自身用 client 凭据鉴权。接入方拿不到签名密钥与长期 Token，只持有短效 Token。
 
 ### 2.5 快速接入（Claude Desktop）
 

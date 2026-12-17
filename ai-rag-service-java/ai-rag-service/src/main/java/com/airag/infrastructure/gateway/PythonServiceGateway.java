@@ -39,6 +39,7 @@ public class PythonServiceGateway {
     private static final String HYDE_PATH = "/internal/search/hyde";
     private static final String MULTIHOP_PATH = "/internal/search/multihop";
     private static final String MULTI_RECALL_PATH = "/internal/search/multi_recall";
+    private static final String SIMILARITY_CHECK_PATH = "/internal/search/similarity-check";
     private static final String TASK_TRIGGER_PATH = "/internal/tasks/trigger";
     private static final String TASK_RECOVER_PATH = "/internal/tasks/recover";
     private static final String TASK_NOTIFY_PATH = "/internal/tasks/notify";
@@ -72,6 +73,23 @@ public class PythonServiceGateway {
 
     private final PythonHttpInvoker pythonHttpInvoker;
     private final PythonServiceProperties properties;
+
+    /**
+     * 任务驱动通道：http（默认，原有 HTTP notify）或 rabbitmq。
+     * 用 @Value + setter 可选注入，保持现有构造函数签名不变（单测无需 mock MQ）。
+     */
+    @Value("${rag.task.driver:http}")
+    private String taskDriver = "http";
+
+    @Value("${rag.mq.ttl-ms:600000}")
+    private String mqTtlMs = "600000";
+
+    private com.airag.infrastructure.gateway.config.RabbitTaskPublisher rabbitTaskPublisher;
+
+    @Autowired(required = false)
+    public void setRabbitTaskPublisher(com.airag.infrastructure.gateway.config.RabbitTaskPublisher rabbitTaskPublisher) {
+        this.rabbitTaskPublisher = rabbitTaskPublisher;
+    }
 
     /**
      * 仅供单测使用：不接 MeterRegistry，埋点走 no-op，行为与改造前一致。
@@ -166,6 +184,53 @@ public class PythonServiceGateway {
     }
 
     /**
+     * 统一意图路由（§12）：调用 Python 三分类接口 chat/kb/web。
+     *
+     * <p>沿用同一个 {@code /internal/search/route} 网关接口，只传 {@code mode=intent}；
+     * 不新建第二套网关。显式档位（调用方已指定）时原样回显并跳过 LLM 判定。</p>
+     *
+     * @param query            用户原始查询
+     * @param explicitIntent   调用方显式指定的档位（chat/kb/web），可为 null
+     * @return 意图结果；Python 未返回合法档位时保守回 kb（走原有知识库链路）
+     */
+    public IntentRouteResult routeIntent(String query, String explicitIntent) {
+        Map<String, Object> request = buildBasePayload();
+        request.put("query", query);
+        request.put("mode", "intent");
+        if (explicitIntent != null && !explicitIntent.isBlank()) {
+            request.put("intent", explicitIntent);
+        }
+        Map<String, Object> response = post(ROUTE_PATH, request);
+        Object intent = response == null ? null : response.get("intent");
+        Object reason = response == null ? null : response.get("reason");
+        com.airag.domain.search.vo.SearchIntent parsed =
+            com.airag.domain.search.vo.SearchIntent.parse(intent == null ? null : intent.toString());
+        // 保守回退：非法值/缺字段一律回 kb，绝不让判定失败变成空结果或误入联网档
+        com.airag.domain.search.vo.SearchIntent safe = parsed == null
+            ? com.airag.domain.search.vo.SearchIntent.KB : parsed;
+        return new IntentRouteResult(safe, reason == null ? "" : String.valueOf(reason), parsed != null);
+    }
+
+    /** 统一意图路由结果。 */
+    public static class IntentRouteResult {
+        private final com.airag.domain.search.vo.SearchIntent intent;
+        private final String reason;
+        private final boolean classified;
+
+        public IntentRouteResult(com.airag.domain.search.vo.SearchIntent intent,
+                                 String reason, boolean classified) {
+            this.intent = intent;
+            this.reason = reason;
+            this.classified = classified;
+        }
+
+        public com.airag.domain.search.vo.SearchIntent getIntent() { return intent; }
+        public String getReason() { return reason; }
+        /** true=Python 给出了合法档位；false=保守回退 kb。 */
+        public boolean isClassified() { return classified; }
+    }
+
+    /**
      * 调用 Python HyDE 接口：LLM 生成假设答案文档，用于替代 query 做向量检索。
      *
      * @param query 用户原始查询
@@ -227,6 +292,38 @@ public class PythonServiceGateway {
             throw new BizException(ErrorCodes.SYSTEM_EXECUTION_ERROR, "Python rerank response invalid");
         }
         return mapCandidates((List<?>) rerankCandidates);
+    }
+
+    /**
+     * L3 影子模式：文档相似度预检（只报告不拦截）。
+     *
+     * <p>任何异常都降级为空结果：影子模式绝不能因为 Python 不可用而阻断上传主流程。
+     * 返回 map{matches:[{itemId,title,chunkId,score}], degraded:bool}。</p>
+     */
+    public Map<String, Object> similarityCheck(String text, String kbId, String excludeItemId,
+                                               double threshold, int topK,
+                                               Map<String, Object> embeddingConfig) {
+        Map<String, Object> result = new LinkedHashMap<String, Object>();
+        result.put("matches", Collections.emptyList());
+        result.put("degraded", Boolean.TRUE);
+        try {
+            Map<String, Object> request = buildBasePayload();
+            request.put("text", text == null ? "" : text);
+            request.put("kb_id", kbId);
+            if (excludeItemId != null) request.put("exclude_item_id", excludeItemId);
+            request.put("threshold", threshold);
+            request.put("top_k", topK);
+            if (embeddingConfig != null && !embeddingConfig.isEmpty()) {
+                request.put("embedding_config", embeddingConfig);
+            }
+            Map<String, Object> response = post(SIMILARITY_CHECK_PATH, request);
+            Object matches = response.get("matches");
+            result.put("matches", matches instanceof List ? new ArrayList<Map<String, Object>>((List<Map<String, Object>>) matches) : Collections.emptyList());
+            result.put("degraded", Boolean.TRUE.equals(response.get("degraded")));
+        } catch (RuntimeException e) {
+            LOGGER.warn("【L3影子比对】调用降级，不影响上传 | kbId={} | reason={}", kbId, e.getMessage());
+        }
+        return result;
     }
 
     public TaskTriggerResult triggerTask(Map<String, Object> directTaskPayload) {
@@ -516,6 +613,17 @@ public class PythonServiceGateway {
      * @param taskCode 任务编码
      */
     public void notifyTask(String taskCode) {
+        // 通道分流：driver=rabbitmq 且模板就绪时走 MQ（只投递 task_code，Python consumer 自行查 kb_task 消费）；
+        // 任何异常都降级到原 HTTP 路径，HTTP 再失败则由 TaskCompensationScheduler 兜底——双保险。
+        if ("rabbitmq".equalsIgnoreCase(taskDriver) && rabbitTaskPublisher != null) {
+            try {
+                rabbitTaskPublisher.publish(taskCode, mqTtlMs);
+                LOGGER.info("Task notify via MQ | taskCode={}", taskCode);
+                return;
+            } catch (Exception e) {
+                LOGGER.warn("MQ notify failed, fallback to HTTP. taskCode={}", taskCode, e);
+            }
+        }
         Map<String, Object> request = buildBasePayload();
         request.put("task_code", taskCode);
         try {

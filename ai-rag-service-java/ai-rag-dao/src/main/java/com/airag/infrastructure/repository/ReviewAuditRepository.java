@@ -24,9 +24,21 @@ public class ReviewAuditRepository {
         mapper.insert(entity);
     }
 
+    /** 文档审批历史（resource_type=item）。 */
     public List<ReviewAuditEntity> findByItemId(Long itemId) {
+        return findByResource(ReviewAuditEntity.RESOURCE_ITEM, itemId);
+    }
+
+    /** FAQ 审批历史（resource_type=faq）。 */
+    public List<ReviewAuditEntity> findByFaqId(Long faqId) {
+        return findByResource(ReviewAuditEntity.RESOURCE_FAQ, faqId);
+    }
+
+    /** 按实体类型 + 资源 ID 查询审批历史。 */
+    public List<ReviewAuditEntity> findByResource(String resourceType, Long resourceId) {
         return mapper.selectList(new LambdaQueryWrapper<ReviewAuditEntity>()
-            .eq(ReviewAuditEntity::getItemId, itemId)
+            .eq(ReviewAuditEntity::getResourceType, resourceType)
+            .eq(ReviewAuditEntity::getItemId, resourceId)
             .orderByDesc(ReviewAuditEntity::getCreatedAt));
     }
 }

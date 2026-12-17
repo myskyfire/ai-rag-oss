@@ -184,11 +184,15 @@
 import { ref, reactive, computed, watch, onMounted } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { createManualItem, getPresets, getKbDetail } from '@/api/index';
+import { useModelConfigGuard } from '@/composables/useModelConfigGuard';
 import { message } from 'ant-design-vue';
 
 const router = useRouter();
 const route = useRoute();
 const kbId = computed(() => route.params.kbId);
+
+// 创建文档前强制校验模型配置（Embedding + LLM 必须已配置密钥）
+const { checkModelReadiness, handleMissing } = useModelConfigGuard();
 
 const formRef = ref(null);
 const submitting = ref(false);
@@ -268,6 +272,10 @@ async function loadKbName() {
 }
 
 async function onSubmit() {
+  if (!(await checkModelReadiness())) {
+    await handleMissing(router, kbId.value, { from: 'manual' });
+    return;
+  }
   try {
     await formRef.value.validate();
   } catch {

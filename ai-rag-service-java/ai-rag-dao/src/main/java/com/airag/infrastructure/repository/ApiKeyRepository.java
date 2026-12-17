@@ -106,6 +106,18 @@ public class ApiKeyRepository {
         return create(name, userId, DEFAULT_VALIDITY_DAYS, DEFAULT_SCOPES);
     }
 
+    /**
+     * 按 ID 查 API Key（P1 统一 key 生命周期：JWT keyId 绑定校验用）。
+     * 不在此处判过期/状态，由调用方结合 {@link #isExpired} 与 status 判定，
+     * 以便区分"记录不存在 / 已撤销 / 已过期"各自语义。
+     */
+    public ApiKeyEntity findById(Long id) {
+        if (id == null) {
+            return null;
+        }
+        return apiKeyMapper.selectById(id);
+    }
+
     /** 按关联用户查所有 API Key（离职回收用）。 */
     public List<ApiKeyEntity> findByUserId(Long userId) {
         return apiKeyMapper.selectList(

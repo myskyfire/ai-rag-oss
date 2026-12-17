@@ -136,6 +136,10 @@ public class AskUseCase {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.airag.application.review.AnswerReviewUseCase answerReviewUseCase;
 
+    /** §12 统一意图路由：field 注入，缺失时跳过，保持既有构造签名与单测兼容。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private IntentRoutingService intentRoutingService;
+
     /** 审批发布态过滤（P1-7）：可选注入，缺失时跳过，保持向后兼容。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private SearchItemReviewFilter itemReviewFilter;
@@ -191,13 +195,40 @@ public class AskUseCase {
         // 3. 知识库访问授权：收敛到当前用户可见范围（public + member + owned - sensitive）
         applyAuthorizationFilter(searchRequest);
 
+        // 3.5 §12 意图路由：判档在检索之前；chat 跳过召回、web 走联网、kb 原链路。
+        //     服务缺失/开关关闭时 applied=false，行为与既有完全一致。
+        IntentRoutingService.Decision intentDecision = intentRoutingService != null
+            ? intentRoutingService.resolve(searchRequest) : null;
+        boolean intentApplied = intentDecision != null && intentDecision.isApplied();
+        boolean chatMode = intentApplied
+            && intentDecision.getIntent() == com.airag.domain.search.vo.SearchIntent.CHAT;
+        boolean webMode = intentApplied
+            && intentDecision.getIntent() == com.airag.domain.search.vo.SearchIntent.WEB;
+
         // 4. Run search chain (rewrite + retrieve + rerank)
-        List<SearchHitVO> hits = searchDomainService.search(searchRequest).getHits();
+        List<SearchHitVO> hits;
+        if (chatMode) {
+            // 纯聊天：不做任何检索，LLM 用通用知识回答
+            hits = Collections.emptyList();
+        } else if (webMode) {
+            java.util.List<SearchHitVO> webHits = intentRoutingService.searchWeb(command.getQuery());
+            if (webHits.isEmpty()) {
+                LOGGER.warn("【意图路由】web 档无结果，回退 kb 档 | query={}", command.getQuery());
+                searchRequest.setIntent(com.airag.domain.search.vo.SearchIntent.KB.value());
+                hits = searchDomainService.search(searchRequest).getHits();
+                webMode = false;
+            } else {
+                hits = webHits;
+            }
+        } else {
+            hits = searchDomainService.search(searchRequest).getHits();
+        }
         imageUrlBackfillService.backfill(hits);
         if (hits == null) {
             hits = Collections.emptyList();
         }
         // 4.5 资源级 ACL：显式 deny 的文档不得进入 LLM 上下文、引用与证据链
+        //     web 命中 itemId 为 web:N（无法解析为资源 ID），过滤器按既有口径保留
         hits = applyItemAcl(hits);
 
         // 5. If needSearchOnly, return without LLM
@@ -268,7 +299,7 @@ public class AskUseCase {
                 if (historyText == null) {
                     historyText = ""; // 归属不符：不注入，继续单轮（写入也会被服务拒绝）
                 }
-                String fallbackPrompt = buildAskPrompt(command.getQuery(), contextHits, graphText, historyText);
+                String fallbackPrompt = buildAskPrompt(command.getQuery(), contextHits, graphText, historyText, chatMode);
                 String prompt = fallbackPrompt;
                 if (promptLifecycleEnabled && command.getKbIds() != null && !command.getKbIds().isEmpty()) {
                     java.util.Map<String, String> variables = new java.util.LinkedHashMap<>();
@@ -354,6 +385,15 @@ public class AskUseCase {
             : contextHits;
 
         AskResponse response = new AskResponse(answer, references, hits);
+        // §12 意图回显：便于 A/B 与线上定位；chat 档标记 answerSource
+        if (intentApplied && intentDecision != null) {
+            response.setIntent(intentDecision.getIntent().value());
+            if (chatMode) {
+                response.setAnswerSource("chat");
+            } else if (webMode) {
+                response.setAnswerSource("web");
+            }
+        }
         // v2.2: 显式回传 LLM 生成状态，避免"答案空但界面无提示"被误认为检索模式。
         response.setLlmSuccess(llmError == null);
         response.setErrorMessage(llmError);
@@ -456,7 +496,30 @@ public class AskUseCase {
             applySearchOverrides(searchRequest, command.getSearchOverrides());
             applyAuthorizationFilter(searchRequest);
 
-            List<SearchHitVO> hits = searchDomainService.search(searchRequest).getHits();
+            // §12 意图路由（与 ask() 同口径）
+            IntentRoutingService.Decision intentDecision = intentRoutingService != null
+                ? intentRoutingService.resolve(searchRequest) : null;
+            boolean intentApplied = intentDecision != null && intentDecision.isApplied();
+            boolean chatMode = intentApplied
+                && intentDecision.getIntent() == com.airag.domain.search.vo.SearchIntent.CHAT;
+            boolean webMode = intentApplied
+                && intentDecision.getIntent() == com.airag.domain.search.vo.SearchIntent.WEB;
+
+            List<SearchHitVO> hits;
+            if (chatMode) {
+                hits = Collections.emptyList();
+            } else if (webMode) {
+                java.util.List<SearchHitVO> webHits = intentRoutingService.searchWeb(command.getQuery());
+                if (webHits.isEmpty()) {
+                    searchRequest.setIntent(com.airag.domain.search.vo.SearchIntent.KB.value());
+                    hits = searchDomainService.search(searchRequest).getHits();
+                    webMode = false;
+                } else {
+                    hits = webHits;
+                }
+            } else {
+                hits = searchDomainService.search(searchRequest).getHits();
+            }
             imageUrlBackfillService.backfill(hits);
             if (hits == null) {
                 hits = Collections.emptyList();
@@ -502,7 +565,7 @@ public class AskUseCase {
             if (historyText == null) {
                 historyText = "";
             }
-            String prompt = buildAskPrompt(command.getQuery(), contextHits, graphText, historyText);
+            String prompt = buildAskPrompt(command.getQuery(), contextHits, graphText, historyText, chatMode);
             if (promptLifecycleEnabled && command.getKbIds() != null && !command.getKbIds().isEmpty()) {
                 java.util.Map<String, String> variables = new java.util.LinkedHashMap<>();
                 variables.put("query", command.getQuery() == null ? "" : command.getQuery());
@@ -605,6 +668,10 @@ public class AskUseCase {
                         appendHistory(command, command.getQuery(), fullAnswer.toString());
                         java.util.Map<String, Object> done = new java.util.LinkedHashMap<>();
                         done.put("queryLogId", queryLogId);
+                        // §12 意图回显
+                        if (intentApplied && intentDecision != null) {
+                            done.put("intent", intentDecision.getIntent().value());
+                        }
                         // v2.3: 模型名与 usage 解耦，无 usage 时也要告知前端实际使用的模型
                         if (modelCodeRef != null) {
                             done.put("llmModel", modelCodeRef);
@@ -872,6 +939,21 @@ public class AskUseCase {
         return buildAskPrompt(query, contextHits, graphText, null);
     }
 
+    /** 带多轮历史的 prompt 构建；chatMode=true 时使用通用聊天提示，不注入「证据不足」约束。 */
+    private String buildAskPrompt(String query, List<SearchHitVO> contextHits, String graphText,
+                                  String historyText, boolean chatMode) {
+        if (chatMode) {
+            StringBuilder sb = new StringBuilder();
+            sb.append("You are a helpful conversational assistant. Answer the user's message naturally.\n");
+            if (historyText != null && !historyText.isBlank()) {
+                sb.append("Conversation history (most recent last):\n").append(historyText).append("\n\n");
+            }
+            sb.append("User: ").append(query).append("\nAssistant:");
+            return sb.toString();
+        }
+        return buildAskPrompt(query, contextHits, graphText, historyText);
+    }
+
     /** 带多轮历史的 prompt 构建：历史置于证据之后、问题之前，明确标注为历史对话。 */
     private String buildAskPrompt(String query, List<SearchHitVO> contextHits, String graphText, String historyText) {
         StringBuilder sb = new StringBuilder();
@@ -966,6 +1048,7 @@ public class AskUseCase {
             citation.setSourceRef(hit.getSourceRef());
             citation.setSourceUrl(hit.getSourceUrl());
             citation.setSourcePage(hit.getSourcePage());
+            citation.setCellRef(extractCellRef(hit.getSnippet()));
             citation.setRank(index);
             citation.setScore(hit.getScore());
             citation.setValid(true);
@@ -1235,6 +1318,7 @@ public class AskUseCase {
                 descriptor.put("sourceType", citation.getSourceType());
                 descriptor.put("sourceRef", citation.getSourceRef());
                 descriptor.put("sourcePage", citation.getSourcePage());
+                descriptor.put("cellRef", citation.getCellRef());
                 descriptor.put("snippet", truncate(citation.getSnippet(), 500));
                 source.setSourceDescriptorJson(JSONUtil.toJsonStr(descriptor));
                 sources.add(source);
@@ -1266,6 +1350,14 @@ public class AskUseCase {
     private static Long parseLong(String value) {
         try { return value == null || value.isBlank() ? null : Long.valueOf(value); }
         catch (NumberFormatException ignored) { return null; }
+    }
+
+    /** 从表格 chunk 文本中提取单元格级引用标记 `[ref:Sheet!A1]`。 */
+    static String extractCellRef(String snippet) {
+        if (snippet == null || snippet.isBlank()) return null;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+            .compile("\\[ref:([^\\]]{1,120})\\]").matcher(snippet);
+        return m.find() ? m.group(1) : null;
     }
 
     private static String truncate(String value, int maxChars) {
@@ -1481,6 +1573,9 @@ public class AskUseCase {
         }
         if (overrides.getQueryMode() != null) {
             request.setQueryMode(overrides.getQueryMode());
+        }
+        if (overrides.getIntent() != null) {
+            request.setIntent(overrides.getIntent());
         }
         if (overrides.getFreshnessPreset() != null) {
             request.setFreshnessPreset(overrides.getFreshnessPreset());

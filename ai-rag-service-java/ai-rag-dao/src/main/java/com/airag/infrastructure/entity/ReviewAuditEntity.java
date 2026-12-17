@@ -9,9 +9,15 @@ import java.time.LocalDateTime;
 @TableName("kb_review_audit")
 public class ReviewAuditEntity {
 
+    /** 审批实体类型：item=知识条目（默认），faq=FAQ。 */
+    public static final String RESOURCE_ITEM = "item";
+    public static final String RESOURCE_FAQ = "faq";
+
     @TableId(value = "id", type = IdType.ASSIGN_ID)
     private Long id;
     private Long itemId;
+    /** 实体类型，默认 item，兼容存量文档留痕。 */
+    private String resourceType = RESOURCE_ITEM;
     private String fromStatus;
     private String toStatus;
     private String actor;
@@ -23,6 +29,8 @@ public class ReviewAuditEntity {
     public void setId(Long id) { this.id = id; }
     public Long getItemId() { return itemId; }
     public void setItemId(Long itemId) { this.itemId = itemId; }
+    public String getResourceType() { return resourceType; }
+    public void setResourceType(String resourceType) { this.resourceType = resourceType; }
     public String getFromStatus() { return fromStatus; }
     public void setFromStatus(String fromStatus) { this.fromStatus = fromStatus; }
     public String getToStatus() { return toStatus; }

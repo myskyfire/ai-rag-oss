@@ -6,6 +6,7 @@
 
 | 你想做什么 | 文档 |
 |---|---|
+| **不通过 Web UI、纯 API 接入平台**（先看这个） | [对外 API 总览](external-api.md) |
 | 部署、配置环境变量、改一个开关 | [配置分层与操作指南](configuration.md) |
 | 接外部 S3 存储（MinIO / RustFS / SeaweedFS / AWS） | [对象存储替换](object-storage.md) |
 | 环境准备、上线检查、故障排查、备份回滚 | [环境配置与运维手册](deployment-and-operations.md) |
@@ -15,9 +16,11 @@
 | 把外部 PRD 数据同步进来 | [结构化 PRD 来源 HTTP 接入](prd-source-http.md) |
 | 查接口字段含义、错误码 | [接口字段字典与错误码](api-fields-and-errors.md) |
 | 想扩展平台（不直接改源码） | [二开扩展体系](extension-guide.md) |
+| 跑检索/答案评测、配判官、看质量指标 | [RAG 评测指南](evaluation-guide.md) |
 
 ## 文档清单
 
+- **external-api.md** — **对外 API 总览（接入方唯一入口）**：能力全景、三种鉴权方式、全量端点速查表、分册导航。不通过 Web UI 的调用方从这里开始。
 - **configuration.md** — 配置分三层（`.env` 部署期 / DB 运行期 / 代码默认值），新增配置的准入三件套，用户操作示例。
 - **object-storage.md** — `ObjectStorage` 抽象、S3 兼容后端切换、环境变量与 Docker override。
 - **deployment-and-operations.md** — 环境层级、生产配置建议、部署前检查、上线流程、日常运维、故障排查、备份恢复。
@@ -29,5 +32,6 @@
 - **prd-source-http.md** — 外部系统通过受限 HTTP 发布结构化 PRD 数据的协议。
 - **api-fields-and-errors.md** — 接口字段字典与错误码规范。
 - **extension-guide.md** — 四级扩展阶梯（配置 → 扩展点 → 侧载 → 改源码），MCP Client 与 Webhook 等侧载能力。
+- **evaluation-guide.md** — 三种评测模式（id/anchor/answer）、answer 模式判官配置与忠实度/幻觉率/相关度、门禁只上报不阻断的定位。
 
 > 设计决策、方案评审与内部开发文档不随开源仓库发布；如需了解实现细节，以源码为准。

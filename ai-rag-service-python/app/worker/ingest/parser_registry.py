@@ -12,6 +12,62 @@ logger = logging.getLogger(__name__)
 DEFAULT_EXTENSIONS_DIR = "extensions/parsers"
 
 
+# ============ PDF 扫描页判定（借鉴 WeKnora pdf_parser.py）============
+# 核心：判定"是不是扫描页"的主信号是**图片覆盖面积占比**，不是字符数。
+# 扫描件常带一层低质量/OCR 生成的嵌入文字层；只看 extract_text() 是否为空
+# 会把乱码文字层当正文入库。原生数字页图片占比 ~0.0-0.05，扫描页 ~1.0，
+# 0.5 留出足够安全边界。逐页独立判定，天然支持混合 PDF。
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, "").strip() or default)
+    except (ValueError, TypeError):
+        return default
+
+
+SCAN_IMAGE_AREA_RATIO = _env_float("RAG_PDF_SCAN_IMAGE_RATIO", 0.5)
+SCAN_MIN_CHARS_PER_PAGE = 10
+LOW_TEXT_IMAGE_RATIO = 0.1
+
+
+def page_image_area_ratio(page) -> float:
+    """页面中被图片对象覆盖的面积占比（pdfplumber page）。
+
+    重叠图片可能让占比 > 1.0；调用方只与阈值比较，无碍。
+    任何异常都按 0.0 处理（判为文本页），绝不因判定失败阻断解析。
+    """
+    try:
+        page_area = float(page.width) * float(page.height)
+        if page_area <= 0:
+            return 0.0
+        image_area = 0.0
+        for im in (getattr(page, "images", None) or []):
+            try:
+                x0 = float(im.get("x0", 0) or 0)
+                x1 = float(im.get("x1", 0) or 0)
+                top = float(im.get("top", 0) or 0)
+                bottom = float(im.get("bottom", 0) or 0)
+                image_area += abs((x1 - x0) * (bottom - top))
+            except Exception:  # noqa: BLE001 - 单张图片几何异常跳过
+                continue
+        return image_area / page_area
+    except Exception:  # noqa: BLE001 - 判定失败保守判为文本页
+        return 0.0
+
+
+def classify_pdf_page(image_area_ratio: float, text_len: int) -> str:
+    """把单个 PDF 页判为 "scanned" 或 "text"。
+
+    - 图片面积占比 >= SCAN_IMAGE_AREA_RATIO  → scanned（主信号）
+    - 文字层稀疏(< SCAN_MIN_CHARS_PER_PAGE) 且有一定图片(>= LOW_TEXT_IMAGE_RATIO) → scanned
+    - 其余 → text
+    """
+    if image_area_ratio >= SCAN_IMAGE_AREA_RATIO:
+        return "scanned"
+    if text_len < SCAN_MIN_CHARS_PER_PAGE and image_area_ratio >= LOW_TEXT_IMAGE_RATIO:
+        return "scanned"
+    return "text"
+
+
 class BaseParser:
     async def parse(self, raw_text: str) -> dict:
         raise NotImplementedError
@@ -80,9 +136,45 @@ class PdfParser(BaseParser):
     def __init__(self, config=None) -> None:
         # P2-11: PDF 表格结构化开关，默认关闭；从 pipeline config 读取。
         self._enable_table = False
+        self._config = config
+        self._task_multimodal_config: dict | None = None
         pipeline = getattr(config, "pipeline", None) if config is not None else None
         if pipeline is not None:
             self._enable_table = bool(getattr(pipeline, "enable_pdf_table", False))
+
+    def apply_multimodal_overrides(self, multimodal_config: dict | None) -> None:
+        """注入任务级多模态配置（供扫描页 OCR 使用），单次任务后立即清空。"""
+        self._task_multimodal_config = multimodal_config or {}
+
+    async def _ocr_scanned_page(self, raw_bytes: bytes, page_num: int) -> str | None:
+        """把扫描页渲染成图片并调用多模态模型 OCR；未配置或失败返回 None。"""
+        from app.worker.ingest.vision_ocr import (
+            OCR_PROMPT, call_vision, resolve_vision_config,
+        )
+
+        cfg = resolve_vision_config(self._task_multimodal_config, getattr(self._config, "pipeline", None))
+        if not cfg["enabled"]:
+            return None
+
+        try:
+            import fitz
+
+            pdf = fitz.open(stream=raw_bytes, filetype="pdf")
+            try:
+                page = pdf[page_num - 1]
+                pix = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5))
+                image_bytes = pix.tobytes("png")
+            finally:
+                pdf.close()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("【解析】扫描页渲染失败，跳过OCR | page=%s | 原因=%s", page_num, exc)
+            return None
+
+        return await call_vision(
+            image_bytes, f"page-{page_num}.png",
+            api_url=cfg["api_url"], model=cfg["model"], api_key=cfg["api_key"],
+            timeout=cfg["timeout"], prompt=OCR_PROMPT, max_tokens=2048,
+        )
 
     async def parse(self, raw_text: str) -> dict:
         return await self._build_document(raw_text, "Imported PDF")
@@ -91,6 +183,14 @@ class PdfParser(BaseParser):
         try:
             import pdfplumber
             from io import BytesIO
+
+            # 只在多模态 OCR 真启用时，才让"面积占比"信号覆盖文字层判定。
+            # 未配置多模态的部署行为完全不变（继续用 extract_text），避免回归。
+            from app.worker.ingest.vision_ocr import resolve_vision_config
+            vision_cfg = resolve_vision_config(
+                self._task_multimodal_config, getattr(self._config, "pipeline", None),
+            )
+            ocr_enabled = bool(vision_cfg["enabled"])
 
             text_parts: list[str] = []
             page_ranges: list[dict] = []  # [{page_num, start_char, end_char}]
@@ -102,7 +202,16 @@ class PdfParser(BaseParser):
                 for page in pdf.pages:
                     page_num = page.page_number
                     page_text = page.extract_text()
-                    if page_text:
+                    text_len = len(page_text.strip()) if page_text else 0
+
+                    # 借鉴 WeKnora：图片面积占比为主信号判定扫描页。
+                    # 关键收益：扫描件若带一层低质量嵌入文字层（乱码），
+                    # 旧逻辑只看 page_text 非空就当正文；现在识别为扫描页走 OCR。
+                    area_ratio = page_image_area_ratio(page)
+                    page_kind = classify_pdf_page(area_ratio, text_len)
+                    is_scanned = bool(ocr_enabled and page_kind == "scanned")
+
+                    if page_text and not is_scanned:
                         text_parts.append(page_text)
                         page_ranges.append({
                             "page": page_num,
@@ -110,8 +219,36 @@ class PdfParser(BaseParser):
                             "end": char_offset + len(page_text),
                         })
                         char_offset += len(page_text) + 2  # +2 for "\n\n" join
+                    elif is_scanned:
+                        # 扫描页（含"有乱码文字层"的扫描件）：走多模态 OCR。
+                        # OCR 成功后用识别结果替换文字层；失败/未配置时保留占位符，
+                        # 走下游 EMPTY_CONTENT / OCR 链路。
+                        logger.info(
+                            "【解析】判定为扫描页 | page=%s | 图片面积占比=%.3f | 文字层字符数=%d",
+                            page_num, area_ratio, text_len,
+                        )
+                        ocr_text = await self._ocr_scanned_page(raw_bytes, page_num)
+                        if ocr_text and ocr_text.strip():
+                            ocr_text = ocr_text.strip()
+                            text_parts.append(ocr_text)
+                            page_ranges.append({
+                                "page": page_num,
+                                "start": char_offset,
+                                "end": char_offset + len(ocr_text),
+                            })
+                            char_offset += len(ocr_text) + 2
+                            logger.info(
+                                "【解析】扫描页 OCR 回填成功 | page=%s | 字符数=%d",
+                                page_num, len(ocr_text),
+                            )
+                        else:
+                            image_placeholders.append({
+                                "page": page_num,
+                                "type": "image",
+                                "description": f"[Image on page {page_num}]",
+                            })
                     else:
-                        # 空页面 → 可能为纯图片页；记录占位符
+                        # 无文字层、且非扫描页（如纯空白页）→ 占位符
                         image_placeholders.append({
                             "page": page_num,
                             "type": "image",
@@ -135,8 +272,22 @@ class PdfParser(BaseParser):
                         except Exception as exc:  # noqa: BLE001 - 表格抽取失败降级纯文本
                             logger.warning("PDF 表格抽取失败，本页跳过 | page=%s | file=%s | err=%s", page_num, filename, exc)
 
+            # 任务级多模态配置用后即清，防止泄漏到下一个任务
+            self._task_multimodal_config = None
+
             full_text = "\n\n".join(text_parts)
             if not full_text.strip():
+                # 扫描件/纯图片 PDF：pdfplumber 抽不到文本是正常的，不代表解析失败。
+                # 只有确实没有任何图片线索时才尝试 PyPDF2 兜底；否则直接保留
+                # 占位符返回空正文，让下游 EMPTY_CONTENT 规则正确拦截并提示 OCR。
+                if image_placeholders:
+                    logger.info(
+                        "【解析】扫描件/图片 PDF，文本层为空，保留图片占位符 | 页数=%d | 文件=%s",
+                        len(image_placeholders), filename,
+                    )
+                    doc = await self._build_document("", self._title_of(filename), [], image_placeholders)
+                    doc["embedded_images"] = self._safe_extract_images(raw_bytes)
+                    return doc
                 logger.warning("pdfplumber extracted empty text, trying PyPDF2 fallback")
                 return await self._parse_pypdf2(raw_bytes, filename)
 
@@ -145,15 +296,23 @@ class PdfParser(BaseParser):
                                              structured_tables)
             # 抽取内嵌图片的真实字节，供下游落盘 + 生成 image chunk。
             # 抽图失败不阻断文本链路。
-            try:
-                doc["embedded_images"] = self._extract_images(raw_bytes)
-            except Exception as exc:
-                logger.warning("PDF 内嵌图片抽取失败，跳过图片 | file=%s | err=%s", filename, exc)
-                doc["embedded_images"] = []
+            doc["embedded_images"] = self._safe_extract_images(raw_bytes)
             return doc
         except ImportError:
             logger.warning("pdfplumber not installed, falling back to PyPDF2")
             return await self._parse_pypdf2(raw_bytes, filename)
+
+    @staticmethod
+    def _title_of(filename: str) -> str:
+        return filename.rsplit(".", 1)[0] if filename else "Imported PDF"
+
+    def _safe_extract_images(self, raw_bytes: bytes) -> list[dict]:
+        """抽图失败不影响解析，统一返回空列表（保证字段存在）。"""
+        try:
+            return self._extract_images(raw_bytes)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("PDF 内嵌图片抽取失败，跳过图片 | err=%s", exc)
+            return []
 
     @staticmethod
     def _extract_images(raw_bytes: bytes) -> list[dict]:
@@ -301,15 +460,19 @@ class PdfParser(BaseParser):
                     image_placeholders.append({"page": i, "type": "image", "description": f"[Image on page {i}]"})
 
             full_text = "\n\n".join(text_parts)
-            title = filename.rsplit(".", 1)[0] if filename else "Imported PDF"
-            return await self._build_document(full_text, title, page_ranges, image_placeholders)
+            title = self._title_of(filename)
+            doc = await self._build_document(full_text, title, page_ranges, image_placeholders)
+            doc["embedded_images"] = self._safe_extract_images(raw_bytes)
+            return doc
         except ImportError:
-            logger.error("No PDF library available (pdfplumber or PyPDF2)")
-            title = filename.rsplit(".", 1)[0] if filename else "Imported PDF"
-            return await self._build_document(
-                f"[PDF binary content, {len(raw_bytes)} bytes — install pdfplumber for extraction]",
-                title,
-            )
+            # 绝不把错误提示当正文入库——这会绕过 EMPTY_CONTENT 检查，
+            # 把 "[PDF binary content...]" 当成知识存进去。返回空正文 + 明确标记。
+            logger.error("No PDF library available (pdfplumber or PyPDF2), 返回空正文 | 文件=%s", filename)
+            title = self._title_of(filename)
+            doc = await self._build_document("", title)
+            doc["parse_error"] = "NO_PDF_LIBRARY"
+            doc["embedded_images"] = []
+            return doc
 
     @staticmethod
     def _extract_sections(text: str) -> list[dict]:
@@ -560,18 +723,27 @@ class ExcelParser(BaseParser):
 
             # read_only=False：合并单元格信息（merged_cells.ranges）只在普通模式可用
             wb = load_workbook(BytesIO(raw_bytes), read_only=False, data_only=True)
+            # 第二份工作簿保留公式表达式；失败时降级为无 raw 公式，仅保留缓存值
+            try:
+                wb_formula = load_workbook(BytesIO(raw_bytes), read_only=False, data_only=False)
+            except Exception:  # noqa: BLE001 - 公式视图是增强项，不能阻断入库
+                logger.warning("Excel 公式视图加载失败，降级为仅显示值")
+                wb_formula = None
             all_sheets_text: list[str] = []
             all_tables: list[dict] = []
 
             for sheet_name in wb.sheetnames:
                 ws = wb[sheet_name]
-                table = structure_sheet(ws)
+                ws_formula = wb_formula[sheet_name] if wb_formula is not None and sheet_name in wb_formula.sheetnames else None
+                table = structure_sheet(ws, formula_ws=ws_formula)
                 view = render_text_view(table)
                 if view.strip():
                     all_sheets_text.append(view)
                 all_tables.append(table.to_dict())
 
             wb.close()
+            if wb_formula is not None:
+                wb_formula.close()
             full_text = "\n\n".join(all_sheets_text)
             title = filename.rsplit(".", 1)[0] if filename else "Imported Excel"
             doc = await self._build_document(full_text, title)
@@ -1013,6 +1185,10 @@ class MineruPdfParser(BaseParser):
             except Exception as exc:  # noqa: BLE001
                 logger.warning("【解析】MinerU 客户端初始化失败，回退内置: %s", exc)
                 self._client = None
+
+    def apply_multimodal_overrides(self, multimodal_config: dict | None) -> None:
+        """转发给内置解析器，供 MinerU 失败降级后的扫描页 OCR 使用。"""
+        self._builtin.apply_multimodal_overrides(multimodal_config)
 
     async def parse(self, raw_text: str) -> dict:
         return await self._builtin.parse(raw_text)

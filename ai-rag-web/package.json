@@ -16,6 +16,7 @@
     "axios": "^0.21.1",
     "less": "^4.1.1",
     "nprogress": "^0.2.0",
+    "spark-md5": "^3.0.2",
     "vis-data": "^8.0.5",
     "vis-network": "^10.1.0",
     "vue": "^3.2.37",
@@ -26,10 +27,12 @@
     "@vitejs/plugin-vue": "^3.0.0",
     "@vue/compiler-sfc": "^3.0.4",
     "@vue/eslint-config-prettier": "^6.0.0",
+    "@vue/test-utils": "^2.4.6",
     "eslint": "^6.7.2",
     "eslint-plugin-prettier": "^3.1.3",
     "eslint-plugin-vue": "^7.18.0",
     "js-cookies": "^1.0.4",
+    "jsdom": "^22.1.0",
     "less-loader": "^10.0.1",
     "prettier": "^2.3.2",
     "sass": "^1.42.1",
@@ -38,8 +41,6 @@
     "vite-plugin-compression": "^0.3.6",
     "vite-plugin-html": "3.2.0",
     "vite-plugin-style-import": "^1.2.1",
-    "@vue/test-utils": "^2.4.6",
-    "jsdom": "^22.1.0",
     "vitest": "^0.34.6"
   }
 }

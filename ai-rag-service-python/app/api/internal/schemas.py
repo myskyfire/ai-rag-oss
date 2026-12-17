@@ -24,18 +24,28 @@ class RewriteResponse(BaseModel):
 
 
 class RouteRequest(InternalBaseRequest):
-    """查询路由请求：LLM 分类 query 是否需要检索。"""
+    """查询路由请求。
+
+    - mode=binary（默认）：LLM 二分类 direct/rag，兼容既有调用方。
+    - mode=intent：LLM 三分类 chat/kb/web（统一意图路由层）。
+    - intent：调用方显式指定的意图档位；提供时跳过 LLM 判定，原样回显。
+    """
     query: str = Field(..., description="用户原始问题")
+    mode: Literal["binary", "intent"] = Field(default="binary", description="分类模式：binary=二分类；intent=三分类")
+    intent: Literal["chat", "kb", "web"] | None = Field(default=None, description="调用方显式指定意图档位，优先于 LLM 判定")
+    model_params: dict | None = Field(default=None, description="LLM model config from kb_model (model_name, api_url, api_key, max_tokens, ext_config)；未传时保守降级")
 
 
 class RouteResponse(BaseModel):
-    route: Literal["direct", "rag"] = Field(..., description="direct=无需检索直接回答；rag=走知识库检索")
+    route: Literal["direct", "rag"] = Field(..., description="兼容字段：direct=无需检索；rag=走检索（含 web 档）")
+    intent: Literal["chat", "kb", "web"] | None = Field(default=None, description="统一意图档位；binary 模式为 None")
     reason: str = Field(default="", description="分类依据或降级原因")
 
 
 class HydeRequest(InternalBaseRequest):
     """HyDE 假设文档请求：LLM 根据 query 生成假设答案文档。"""
     query: str = Field(..., description="用户原始问题")
+    model_params: dict | None = Field(default=None, description="LLM model config from kb_model；未传时保守降级")
 
 
 class HydeResponse(BaseModel):
@@ -45,11 +55,33 @@ class HydeResponse(BaseModel):
 class MultiHopRequest(InternalBaseRequest):
     """多跳问题识别请求：LLM 判断问题是否需要综合多篇文档/实体关系。"""
     query: str = Field(..., description="用户原始问题")
+    model_params: dict | None = Field(default=None, description="LLM model config from kb_model；未传时保守降级")
 
 
 class MultiHopResponse(BaseModel):
     is_multihop: bool = Field(default=False, description="True=多跳问题，优先走子图检索；False=普通问题")
     reason: str = Field(default="", description="分类依据或降级原因")
+
+
+class SimilarityCheckRequest(InternalBaseRequest):
+    """L3 影子模式：文档相似度预检。
+
+    用待入库文档的文本生成向量，检索同 KB 已有 chunk，返回高相似命中。
+    仅报告、不拦截、不写库——是否采纳由 Java 侧预审流程决定（默认影子关闭）。
+    """
+    text: str = Field(..., description="待入库文档文本（截取片段即可）")
+    kb_id: str = Field(..., description="同 KB 内比对，避免跨库噪声")
+    exclude_item_id: str | None = Field(default=None, description="排除自身（重入库场景）")
+    threshold: float = Field(default=0.92, ge=0.0, le=1.0, description="相似度阈值")
+    top_k: int = Field(default=3, ge=1, le=20, description="最多返回命中数")
+    embedding_config: dict | None = Field(default=None, description="Embedding model config from kb_model (api_url, api_key, model, batch_size)；未传时用默认")
+
+
+class SimilarityCheckResponse(BaseModel):
+    matches: list[dict] = Field(default_factory=list, description="[{item_id,title,chunk_id,score}]")
+    total: int = 0
+    degraded: bool = Field(default=False, description="是否降级（embedding/Qdrant 不可用）")
+    reason: str = Field(default="", description="降级原因")
 
 
 class RerankRequest(InternalBaseRequest):
@@ -516,9 +548,9 @@ class EvalCaseItem(BaseModel):
     question: str = Field(..., description="评测问题")
     expected_doc_ids: str | None = Field(default=None, description="预期召回文档 ID（JSON 数组字符串）")
     expected_chunk_ids: str | None = Field(default=None, description="预期召回分块 ID（JSON 数组字符串）")
-    expected_answer: str | None = Field(default=None, description="预期答案（预留）")
+    expected_answer: str | None = Field(default=None, description="预期答案（answer 模式判官参考）")
     case_key: str | None = Field(default=None, description="用例业务键（gold 里的 case id，如 simple-001）")
-    eval_mode: str | None = Field(default=None, description="用例评测模式：id / anchor")
+    eval_mode: str | None = Field(default=None, description="用例评测模式：id / anchor / answer")
     anchor_json: str | dict | None = Field(default=None, description="anchor 模式的 {expected,forbidden,scope,cat}（JSON 字符串或对象）")
 
 

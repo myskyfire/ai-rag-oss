@@ -23,6 +23,10 @@ public class ItemVersionVO {
     private String changeDesc;
     private Long publishedBy;
     private String publishedAt;
+    /** 计划生效时间；null 表示立即生效 */
+    private String effectiveAt;
+    /** 生效排期状态：active / scheduled / fired */
+    private String effectiveState;
     private String createdAt;
 
     public Long getId() { return id; }
@@ -47,6 +51,10 @@ public class ItemVersionVO {
     public void setPublishedBy(Long publishedBy) { this.publishedBy = publishedBy; }
     public String getPublishedAt() { return publishedAt; }
     public void setPublishedAt(String publishedAt) { this.publishedAt = publishedAt; }
+    public String getEffectiveAt() { return effectiveAt; }
+    public void setEffectiveAt(String effectiveAt) { this.effectiveAt = effectiveAt; }
+    public String getEffectiveState() { return effectiveState; }
+    public void setEffectiveState(String effectiveState) { this.effectiveState = effectiveState; }
     public String getCreatedAt() { return createdAt; }
     public void setCreatedAt(String createdAt) { this.createdAt = createdAt; }
 }

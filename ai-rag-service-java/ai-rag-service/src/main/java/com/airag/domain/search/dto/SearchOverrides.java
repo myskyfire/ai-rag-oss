@@ -76,6 +76,9 @@ public class SearchOverrides {
     /** 查询分档：AUTO / L0 / L1 / L2 / EXPERT（L3 专家模式，默认关，供 ASK 调用方显式选路） */
     private String queryMode;
 
+    /** §12 统一意图档位：chat / kb / web，显式指定优先于自动判定。 */
+    private String intent;
+
     // ---- getters & setters ----
 
     public String getSearchMode() { return searchMode; }
@@ -140,4 +143,7 @@ public class SearchOverrides {
 
     public String getQueryMode() { return queryMode; }
     public void setQueryMode(String queryMode) { this.queryMode = queryMode; }
+
+    public String getIntent() { return intent; }
+    public void setIntent(String intent) { this.intent = intent; }
 }

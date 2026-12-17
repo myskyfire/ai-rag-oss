@@ -66,4 +66,59 @@ def test_no_merge_still_works():
     table = structure_sheet(ws)
     assert len(table.rows) == 2
     assert table.rows[0]["任务"] == "发布A"
-    assert render_text_view(table).count("负责人=") == 2
+
+
+def test_multi_level_header_stitching_and_complexity():
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["2025年", "2025年", "2026年"])
+    ws.append(["销售额", "一季度", "销售额"])
+    ws.append(["系统", "负责人", "国别"])
+    ws.append(["商品中心", "王英杰", "印尼"])
+    ws.merge_cells("A1:B1")
+    table = structure_sheet(ws)
+    assert table.header_row == 3
+    assert table.headers[0] == "2025年_销售额_系统"
+    assert table.headers[1] == "2025年_一季度_负责人"
+    assert table.headers[2] == "2026年_销售额_国别"
+    assert table.complexity["mode"] == "structured"
+    assert table.complexity["score"] >= 3
+
+
+def test_formula_raw_display_and_unit():
+    data_wb = Workbook()
+    data_ws = data_wb.active
+    data_ws.title = "预算"
+    data_ws.append(["科目", "金额（万元）"])
+    data_ws.append(["研发", 12])
+
+    formula_wb = Workbook()
+    formula_ws = formula_wb.active
+    formula_ws.title = "预算"
+    formula_ws.append(["科目", "金额（万元）"])
+    formula_ws.append(["研发", "=SUM(6,6)"])
+
+    table = structure_sheet(data_ws, formula_ws=formula_ws)
+    cell = table.rows[0]["_cells"]["金额（万元）"]
+    assert cell["raw"] == "=SUM(6,6)"
+    assert cell["display"] == "12"
+    assert cell["type"] == "formula"
+    assert cell["unit"] == "万元"
+    assert cell["ref"] == "预算!B2"
+
+
+def test_row_type_and_cell_ref_in_text_view():
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "清单"
+    ws.append(["任务", "负责人"])
+    ws.append(["发布A", "张三"])
+    ws.append(["小计", "1"])
+    ws.append(["备注", "下周复评"])
+    table = structure_sheet(ws)
+    assert [r["_row_type"] for r in table.rows] == ["data", "subtotal", "note"]
+    text = render_text_view(table)
+    assert "[ref:清单!A2]" in text
+    assert "[subtotal]" in text
+    assert "[note]" in text
+    assert render_text_view(table).count("负责人=") == 3

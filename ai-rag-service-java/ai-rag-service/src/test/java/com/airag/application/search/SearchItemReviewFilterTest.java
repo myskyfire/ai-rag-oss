@@ -53,6 +53,16 @@ class SearchItemReviewFilterTest {
     }
 
     @Test
+    @DisplayName("approved_pending_index 已批准待入库也不得检索")
+    void approvedPendingIndexNotKept() {
+        when(itemRepository.findByIds(anyList())).thenReturn(List.of(
+                item(1L, "approved_pending_index"), item(2L, "published")));
+        List<SearchHitVO> result = filter.filter(List.of(hit("1"), hit("2")));
+        assertEquals(1, result.size());
+        assertEquals("2", result.get(0).getItemId());
+    }
+
+    @Test
     @DisplayName("FAQ 命中（faq- 前缀）不被过滤")
     void faqHitKept() {
         when(itemRepository.findByIds(anyList())).thenReturn(List.of());

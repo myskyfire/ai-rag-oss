@@ -61,6 +61,12 @@ public class QuestionContext {
         private String systemId;
         private String externalUserId;
         private String internalUserId;
+        /** 行为主体类型：human | service | agent（缺省 human） */
+        private String actorType;
+        /** 行为主体标识：真人可空；service=systemId；agent=agentId */
+        private String actorId;
+        /** 委托模式：direct | delegated | autonomous（缺省 direct） */
+        private String delegationMode;
 
         public String getSystemId() { return systemId; }
         public void setSystemId(String systemId) { this.systemId = systemId; }
@@ -68,6 +74,29 @@ public class QuestionContext {
         public void setExternalUserId(String externalUserId) { this.externalUserId = externalUserId; }
         public String getInternalUserId() { return internalUserId; }
         public void setInternalUserId(String internalUserId) { this.internalUserId = internalUserId; }
+        public String getActorType() { return actorType; }
+        public void setActorType(String actorType) { this.actorType = actorType; }
+        public String getActorId() { return actorId; }
+        public void setActorId(String actorId) { this.actorId = actorId; }
+        public String getDelegationMode() { return delegationMode; }
+        public void setDelegationMode(String delegationMode) { this.delegationMode = delegationMode; }
+
+        /**
+         * 会话/回复的隔离键：subject（externalUserId）+ actor（actorType:actorId）。
+         *
+         * <p>同一平台的不同终端用户必须隔离；数字员工场景下，同一用户由不同 Agent 发起的
+         * 问答也应隔离（各自有独立记忆）。缺省 actor 时不改变存量隔离语义（仅 subject）。</p>
+         */
+        public String isolationKey() {
+            String subject = externalUserId == null ? "" : externalUserId;
+            String type = actorType == null || actorType.isBlank() ? "human" : actorType;
+            String id = actorId == null ? "" : actorId;
+            // human/direct 且无显式 actorId：保持存量隔离键，仅 subject
+            if ("human".equals(type) && id.isEmpty()) {
+                return subject;
+            }
+            return subject + "|" + type + ":" + id;
+        }
     }
 
     public static class Reply {

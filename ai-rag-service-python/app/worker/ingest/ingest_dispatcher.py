@@ -34,6 +34,15 @@ from app.worker.ingest.graph_extract_worker import GraphExtractWorker
 logger = logging.getLogger(__name__)
 
 
+def is_deferred_effective(payload: dict) -> bool:
+    """是否为「排期待生效」版本。
+
+    仅当 payload 显式携带布尔 true 时才延迟生效；字符串 "true"/1 等一律按立即生效处理，
+    避免调用方类型错位导致新版本悄悄不上线（fail-safe 到存量行为）。
+    """
+    return payload.get("deferEffective") is True
+
+
 def build_stable_chunk_id(
     item_id: object,
     seq: int,
@@ -338,9 +347,21 @@ class IngestDispatcher:
         }
         raw_extra = {k: v for k, v in config_snapshot.items() if k not in _known_keys}
 
+        # 文本 Embedding 完整配置由 Java 从 kb_model 解析后随 payload 下发（不再读配置文件）。
+        embedding_config = payload.get("embeddingConfig") or {}
+        embedding_model = (
+            embedding_config.get("model")
+            or config_snapshot.get("embeddingModel")
+            or self._settings.model_services.embedding_model
+        )
+        embedding_api_url = embedding_config.get("apiUrl") or None
+        embedding_api_key = embedding_config.get("apiKey") or None
+
         return KnowledgeBaseRuntimeConfig(
             effective_config_version=effective_version,
-            embedding_model=config_snapshot.get("embeddingModel", self._settings.model_services.embedding_model),
+            embedding_model=embedding_model,
+            embedding_api_url=embedding_api_url,
+            embedding_api_key=embedding_api_key,
             embedding_dimension=int(config_snapshot.get("embeddingDimension", self._settings.qdrant.vector_size)),
             reranker_model=config_snapshot.get("rerankerModel", self._settings.model_services.rerank_model),
             file_processing_model=config_snapshot.get("fileProcessingModel"),
@@ -563,6 +584,12 @@ class IngestDispatcher:
         if content_version < 1:
             content_version = 1
 
+        # 定时生效排期（deferEffective=true）：新版本 chunk 以 is_effective=0 入库，
+        # 且跳过第 7.5 步的生效翻转——旧版本保持生效，直到 Java 定时调度器到点投递
+        # ROLLBACK 翻转任务。缺省 False 保持存量入库「写完即生效」行为完全不变。
+        defer_effective = is_deferred_effective(payload)
+        scheduled_effective_at = payload.get("effectiveAt")
+
         # 切片编辑触发的 re-embed：直接从 MySQL 读 chunk 文本，跳过解析/清洗/分块
         if payload.get("fromChunks") and item_id and mysql_client:
             return await self._reembed_from_chunks(task, mysql_client)
@@ -656,14 +683,15 @@ class IngestDispatcher:
 
         # ===== 第2步: 文档解析 =====
         # 从 task payload 注入多模态配置（来自 Java 端已解析的 API Key）
+        # pdf 模式同样需要：扫描件 PDF 无文本层时，用多模态模型逐页 OCR 回填正文。
         multimodal_config = payload.get("multimodalConfig")
-        if multimodal_config and parse_mode in ("mixed", "ocr"):
+        if multimodal_config and parse_mode in ("mixed", "ocr", "pdf"):
             parser = self._parser_service._registry.get_parser(parse_mode)
             if hasattr(parser, "apply_multimodal_overrides"):
                 parser.apply_multimodal_overrides(multimodal_config)
                 logger.info(
-                    "【文档处理】注入多模态配置 | task_code=%s | enabled=%s",
-                    task_code, multimodal_config.get("enabled", False),
+                    "【文档处理】注入多模态配置 | task_code=%s | parse_mode=%s | enabled=%s",
+                    task_code, parse_mode, multimodal_config.get("enabled", False),
                 )
 
         logger.info(
@@ -813,8 +841,9 @@ class IngestDispatcher:
             chunk["embedding_model"] = runtime_config.embedding_model
             chunk["embedding_version"] = runtime_config.effective_config_version
             chunk["version_no"] = content_version
-            # 新写入的版本即为生效版本；旧版本在写库前由 deactivate 流程标记 0。
-            chunk["is_effective"] = 1
+            # 新写入的版本默认即为生效版本；旧版本在写库前由 deactivate 流程标记 0。
+            # 排期版本（deferEffective）写 is_effective=0，到点由 ROLLBACK 翻转任务切成 1。
+            chunk["is_effective"] = 0 if defer_effective else 1
             if source_type:
                 chunk["source_type"] = source_type
             if source_ref:
@@ -1127,7 +1156,8 @@ class IngestDispatcher:
         # 这里把该 item 其余版本标记为非生效，保证检索只召回当前版本。
         # 仅在线集合执行：version_suffix 是蓝绿重建的临时集合，不参与在线生效切换。
         # 存量 content_version=1 的任务执行本步骤是幂等的（v1 仍为生效），零行为变化。
-        if item_id and not version_suffix:
+        # 排期版本跳过：新版本 chunk 已写 is_effective=0，翻转留到到点的 ROLLBACK 任务执行。
+        if item_id and not version_suffix and not defer_effective:
             logger.info(
                 "【版本切换】翻转生效版本 | task_code=%s | item_id=%s | version=%d",
                 task_code, item_id, content_version,

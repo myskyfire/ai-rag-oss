@@ -81,6 +81,10 @@ public class SearchUseCase {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private SearchItemClassificationFilter classificationFilter;
 
+    /** §12 统一意图路由：field 注入，缺失时跳过，保持既有构造签名与单测兼容。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private IntentRoutingService intentRoutingService;
+
     public SearchUseCase(SearchDomainService searchDomainService,
                          QueryLogRepository queryLogRepository,
                          KnowledgeBaseRepository knowledgeBaseRepository,
@@ -118,11 +122,27 @@ public class SearchUseCase {
         applyAuthorizationFilter(request);
         normalizeItemScope(request);
 
+        // §12 意图路由：判档必须在缓存键之前，档位才能进入缓存键，防止 chat/web 污染 kb 缓存。
+        // 服务缺失（旧单测/未装配）时跳过，保持既有行为。
+        IntentRoutingService.Decision intentDecision = intentRoutingService != null
+            ? intentRoutingService.resolve(request) : null;
+        boolean intentApplied = intentDecision != null && intentDecision.isApplied();
+
+        // chat 档：纯聊天无需检索，短路返回空结果（跳过缓存与召回），回显意图。
+        if (intentApplied && intentDecision.getIntent() == com.airag.domain.search.vo.SearchIntent.CHAT) {
+            SearchResponse chat = new SearchResponse(request.getQuery(), 0, new ArrayList<>());
+            intentRoutingService.echo(chat, intentDecision);
+            LOGGER.info("【意图路由】chat 档跳过检索 | query={}", request.getQuery());
+            return chat;
+        }
+
         // 缓存键必须在 knowledgeBaseIds / itemIds 归一化之后计算，否则同一逻辑请求会算出不同键。
         // L3 专家模式不写/不读缓存（证据追链含定向召回，非确定性结果不应固化；设计文档 §6）。
+        // web 档结果具有强时效性且不走 kb 召回，同样不进缓存。
         String cacheKey = resolveCacheKey(request);
         boolean expertMode = "EXPERT".equalsIgnoreCase(request.getQueryMode());
-        boolean cacheUsed = cacheKey != null && !expertMode;
+        boolean webMode = intentApplied && intentDecision.getIntent() == com.airag.domain.search.vo.SearchIntent.WEB;
+        boolean cacheUsed = cacheKey != null && !expertMode && !webMode;
 
         if (cacheUsed) {
             SearchResponse cached = cacheGateway.get(cacheKey, SearchResponse.class);
@@ -142,8 +162,31 @@ public class SearchUseCase {
         }
 
         long startMs = System.currentTimeMillis();
-        SearchResponse response = searchDomainService.search(request);
+        SearchResponse response;
+        if (webMode) {
+            // §12 web 档：复用 WebSearchFacade 联网命中，不走知识库召回/重排。
+            // 联网无结果时回退 kb 档原链路，避免联网失败变成空结果。
+            java.util.List<com.airag.domain.search.vo.SearchHitVO> webHits =
+                intentRoutingService.searchWeb(request.getQuery());
+            if (webHits.isEmpty()) {
+                LOGGER.warn("【意图路由】web 档无结果，回退 kb 档原链路 | query={}", request.getQuery());
+                request.setIntent(com.airag.domain.search.vo.SearchIntent.KB.value());
+                response = searchDomainService.search(request);
+                webMode = false;
+                // 缓存键是在 intent=web 时算的，回退后不复用该键，避免污染 kb 缓存
+                cacheUsed = false;
+            } else {
+                response = new SearchResponse(request.getQuery(), webHits.size(), webHits);
+            }
+        } else {
+            response = searchDomainService.search(request);
+        }
         int latencyMs = (int) (System.currentTimeMillis() - startMs);
+
+        // 意图回显：web 档即使回退 kb，仍标注原判定来源供 A/B 定位
+        if (intentApplied) {
+            intentRoutingService.echo(response, intentDecision);
+        }
 
         decorateHits(request, response);
 

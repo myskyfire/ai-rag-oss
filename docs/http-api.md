@@ -5,10 +5,13 @@
 | 项目 | 内容 |
 |---|---|
 | 文档名称 | RAG平台 HTTP 接口文档（对外） |
-| 版本 | V1.8 |
-| 日期 | 2026-08-07 |
-| 适用范围 | 第三方系统通过 HTTP REST 接口调用 RAG 平台（检索、问答、知识库/知识对象管理） |
-| 配套文档 | [MCP API 参考](mcp-api.md)、[MCP 客户端接入指南](mcp-client-guide.md) |
+| 版本 | V1.9 |
+| 日期 | 2026-12-17 |
+| 适用范围 | 第三方系统通过 HTTP REST 接口调用 RAG 平台（检索、问答、知识库/知识对象管理、结构化推送、定时生效、评测、Webhook 等） |
+| 总览 | [对外 API 总览](external-api.md)（接入方唯一入口，能力全景与鉴权说明） |
+| 配套文档 | [MCP API 参考](mcp-api.md)、[MCP 客户端接入指南](mcp-client-guide.md)、[PRD 接入说明](prd-source-http.md)、[FAQ API](faq-api.md) |
+
+> **接入提示**：想快速了解平台对外提供了哪些能力、如何鉴权、该用哪份文档，请先看 [对外 API 总览](external-api.md)。本文是 HTTP REST 接口的完整参考。
 
 ---
 
@@ -1450,6 +1453,146 @@ GET    /ai-rag-service-java/rag/faqs/{faqId}    → 详情
 PUT    /ai-rag-service-java/rag/faqs/{faqId}    → 更新
 DELETE /ai-rag-service-java/rag/faqs/{faqId}    → 删除
 ```
+
+---
+
+### 3.19 结构化数据推送（API Key 鉴权）
+
+供 CRM / 工单等外部业务系统将结构化知识推送到 `api_push` 类型数据源。**该路径不走用户会话与跨系统 Token**，由控制器独立完成 API Key 校验与限流。
+
+```
+POST /ai-rag-service-java/rag/api-push/{sourceId}/items
+X-API-Key: <key>            # 需 api:push scope
+Content-Type: application/json
+```
+
+- 鉴权头：`X-API-Key`；要求 scope `api:push`。
+- 限流：单 Key 每 60 秒窗口最多 60 次推送。
+- 已从 `SaTokenConfig` / `CrossSystemAuthInterceptor` 放行清单排除。
+
+PRD 结构化数据发布走另一条路径（跨系统 Token + KB 发布授权），见 [PRD 接入说明](prd-source-http.md)。
+
+### 3.20 Service Token 换取与身份
+
+跨系统调用需先用 client 凭据换取短期 JWT，再以 Bearer 方式调用普通接口。
+
+```
+POST /ai-rag-service-java/rag/auth/service-token/exchange
+Content-Type: application/json
+
+{
+  "clientId": "<平台分配>",
+  "clientSecret": "<平台分配>",
+  "externalUserId": "<接入方的具体用户ID>"
+}
+```
+
+| 字段 | 必填 | 说明 |
+|------|------|------|
+| clientId | 是 | 平台分配的接入系统标识 |
+| clientSecret | 是 | 平台分配的密钥 |
+| externalUserId | 是 | 接入方侧的具体用户 ID；`internalUserId` 由平台**权威解析**，调用方不可自报 |
+
+- 默认关闭，需 `rag.cross-system.service-token-exchange-enabled=true` 开启；默认有效期 300 秒。
+- token claims：`subject` / `actor`（`actorType` / `actorId` / `delegationMode`）/ `scope`（`kb:<id>`）/ `keyId` / `tokenType=svc-short` / `iat/nbf/exp`。
+- 调用普通接口：`Authorization: Bearer <token>`。
+- 撤销绑定 key：`DELETE /ai-rag-service-java/rag/api-keys/{keyId}`——撤销后依赖该 key 的 token 立即失效。
+- 当前身份：`GET /ai-rag-service-java/rag/auth/userinfo`。
+
+> **数字员工 / 双主体**：`actorType/actorId/delegationMode` 由接入方按中台契约在平台侧 `externalIdentities` 配置中权威声明，调用方换 token 时**不能自报** actor。中台只消费该声明做问答隔离键与审计归因。详见 [MCP API §2.4](mcp-api.md)。
+
+### 3.21 新版本定时生效（排期发布）
+
+文档新版本可提前上传、到指定时刻自动切换生效。仅作用于**已存在文档的新版本**（初次上传不支持）。
+
+**设置排期**：在以下两个更新接口携带 `effectiveAt`：
+
+```
+PUT /ai-rag-service-java/rag/items/{itemId}          # multipart 文件替换
+POST /ai-rag-service-java/rag/items                   # API 文本更新（命中已存在 sourceRef 时）
+effectiveAt = "yyyy-MM-dd HH:mm:ss"，必须严格晚于当前时刻
+```
+
+- 仅作者 / 管理员可设置；格式错误返回 `BAD_REQUEST`，非授权返回 `FORBIDDEN`，不静默降级为立即生效。
+- 设置后：`current_version` 前进、`effective_version` 保持旧值；新版本 chunk 写 `is_effective=0`，到点前旧版本继续对外服务。
+- 到点由 `ScheduledVersionEffectiveScheduler` 每 30s 扫描，CAS 投递 ROLLBACK 翻转三处索引的 `is_effective`，并失效旧检索缓存。
+- 未生效版本仅作者 / 管理员可通过 `GET /rag/items/{itemId}/versions/{versionNo}/raw-content` 预览。
+
+**相关端点**：
+
+```
+GET  /ai-rag-service-java/rag/items/{itemId}/versions        # 版本列表（含 effectiveAt/effectiveState）
+POST /ai-rag-service-java/rag/items/{itemId}/versions/{versionNo}/cancel-schedule   # 取消未到点排期
+POST /ai-rag-service-java/rag/items/{itemId}/rollback        # 回滚到历史版本
+```
+
+`effectiveState`：`scheduled`（待生效）/ `fired`（已生效）/ `canceled`（已取消）/ 空（立即生效）。
+
+### 3.22 知识导出
+
+```
+GET /ai-rag-service-java/rag/export
+```
+
+将知识库内容导出（用于备份 / 迁移 / 离线分析）。参数与导出格式以 KB 配置为准。
+
+### 3.23 元数据与系统能力
+
+```
+GET /ai-rag-service-java/rag/metadata/capabilities    # 平台能力声明：可配置元数据字段、枚举、约束
+GET /ai-rag-service-java/rag/system/models            # 模型注册表
+GET /ai-rag-service-java/rag/system/presets           # 分块/清洗预设
+GET /ai-rag-service-java/rag/system/search-stats      # 检索统计
+GET /ai-rag-service-java/rag/system/search-quality    # 检索质量指标
+```
+
+接入方在写入自定义元数据前，应先查 `capabilities` 了解平台允许的字段与类型。
+
+### 3.24 评测接口
+
+评测闭环：从问答日志生成候选 → 建数据集 → 跑任务 → 看结果 / 门禁结论。评测有 `id` / `anchor` / `answer` 三种模式，answer 模式用独立 judge 评估忠实度 / 相关度。
+
+```
+GET  /ai-rag-service-java/rag/eval/datasets                       # 评测集列表
+POST /ai-rag-service-java/rag/eval/datasets                       # 创建评测集
+GET  /ai-rag-service-java/rag/eval/datasets/{id}/cases            # 用例列表
+GET  /ai-rag-service-java/rag/eval/tasks                          # 任务列表
+POST /ai-rag-service-java/rag/eval/tasks                          # 创建任务
+GET  /ai-rag-service-java/rag/eval/tasks/{id}/results             # 结果
+GET  /ai-rag-service-java/rag/eval/tasks/{id}/compare-baseline    # 与基线对比
+GET  /ai-rag-service-java/rag/eval/tasks/{taskId}/gate-verdict    # 门禁结论（只上报不阻断）
+```
+
+详见 [评测指南](evaluation-guide.md)。
+
+### 3.25 Webhook 订阅
+
+平台向接入方主动推送事件（入库完成、审核结果、任务失败等），接入方需提供可公网访问的 HTTPS 端点并实现签名校验。
+
+```
+GET    /ai-rag-service-java/rag/webhook/subscriptions                  # 订阅列表
+POST   /ai-rag-service-java/rag/webhook/subscriptions                  # 创建订阅
+PUT    /ai-rag-service-java/rag/webhook/subscriptions/{subscriptionId} # 更新
+DELETE /ai-rag-service-java/rag/webhook/subscriptions/{subscriptionId} # 删除
+POST   /ai-rag-service-java/rag/webhook/subscriptions/{subscriptionId}/test  # 测试投递
+GET    /ai-rag-service-java/rag/webhook/dead-letters                   # 死信队列
+GET    /ai-rag-service-java/rag/webhook/event-types                    # 事件类型清单
+```
+
+详见 [扩展体系](extension-guide.md)。
+
+### 3.26 异步任务与进度
+
+知识入库 / 重建索引 / 回滚等均为异步任务，通过以下接口跟踪状态：
+
+```
+GET  /ai-rag-service-java/rag/tasks/{taskCode}                    # 任务详情
+GET  /ai-rag-service-java/rag/tasks/{taskCode}/stages             # 阶段明细
+GET  /ai-rag-service-java/rag/tasks/documents/{itemId}/progress   # 文档处理进度
+POST /ai-rag-service-java/rag/tasks/{taskCode}/retry             # 重试失败任务
+```
+
+> **非对外端点**：`/internal/rag/**` 为平台内部回调（Python Worker、组织用户同步、离职处理等），不对外开放；管理后台的审核 / 团队 / 模型配置 / 通知等 UI 端点接入方一般无需调用，完整清单见 [对外 API 总览 §3.10](external-api.md)。
 
 ---
 

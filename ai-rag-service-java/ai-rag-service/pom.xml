@@ -19,6 +19,20 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-web</artifactId>
         </dependency>
+        <!-- 审批通知邮件通道：默认关闭，配置 spring.mail.host 后才启用（见 NotificationProperties） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-mail</artifactId>
+        </dependency>
+        <!-- 任务驱动 MQ 通道（可选）：默认 rag.task.driver=http 走原有 HTTP。
+             直接用 RabbitMQ 官方 amqp-client（AMQP 0-9-1），刻意不用 spring-boot-starter-amqp：
+             Boot 4.2 的 starter 底层换成 qpid protonj2（AMQP 1.0），与 Python aio-pika（0-9-1）协议不兼容。
+             版本显式声明（Boot BOM 不管理 amqp-client）。 -->
+        <dependency>
+            <groupId>com.rabbitmq</groupId>
+            <artifactId>amqp-client</artifactId>
+            <version>5.12.0</version>
+        </dependency>
         <!-- Spring AI MCP Server (@Tool annotations) -->
         <dependency>
             <groupId>org.springframework.ai</groupId>

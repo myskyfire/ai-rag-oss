@@ -182,6 +182,12 @@
       </a-descriptions>
 
       <a-divider style="margin: 12px 0">回答</a-divider>
+      <div v-if="answerQuality && answerQuality.found" class="answer-quality-bar">
+        <a-tag color="green">忠实度 {{ (answerQuality.faithfulness * 100).toFixed(0) }}%</a-tag>
+        <a-tag color="red">幻觉率 {{ (answerQuality.hallucinationRate * 100).toFixed(0) }}%</a-tag>
+        <a-tag color="blue">相关度 {{ (answerQuality.relevancy * 100).toFixed(0) }}%</a-tag>
+        <a-tag v-if="answerQuality.selfBias" color="orange" title="判官与生成模型相同，存在自评偏差">自评偏差</a-tag>
+      </div>
       <div class="answer-pane">{{ drilldown?.answerText || '（无回答）' }}</div>
 
       <a-divider style="margin: 12px 0">引用（citations）</a-divider>
@@ -432,6 +438,26 @@ const citationList = computed(() => {
   }
 });
 
+const answerQuality = computed(() => {
+  if (!drilldown.value?.answerMetricsJson) return null;
+  try {
+    const raw = typeof drilldown.value.answerMetricsJson === "string"
+      ? JSON.parse(drilldown.value.answerMetricsJson)
+      : drilldown.value.answerMetricsJson;
+    if (!raw || typeof raw !== "object") return null;
+    return {
+      faithfulness: raw.faithfulness ?? null,
+      hallucinationRate: raw.hallucination_rate ?? null,
+      relevancy: raw.answer_relevancy ?? null,
+      selfBias: raw.judge_self_bias === true,
+      found: raw.judge_found !== false,
+      judgeModel: raw.judge_model || "",
+    };
+  } catch {
+    return null;
+  }
+});
+
 function openDrilldown(record) {
   drilldown.value = record;
   drilldownVisible.value = true;
@@ -540,6 +566,13 @@ onMounted(() => {
     font-size: 24px;
     font-weight: bold;
   }
+}
+
+.answer-quality-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
 }
 
 .answer-pane {

@@ -270,6 +270,14 @@ def test_internal_task_trigger_direct_mode() -> None:
     assert payload["results"][0]["taskCode"] == "task-direct-1"
 
 
+# 模拟 Java 从 kb_model 解析后下发的 LLM 模型配置
+_TEST_MODEL_PARAMS = {
+    "model_name": "test-llm",
+    "api_url": "http://test-llm/v1/chat/completions",
+    "api_key": "test-key",
+}
+
+
 def _make_fake_llm(answer: str):
     """构造一个返回固定答案的 LLMClient 替身，供路由/多跳解析单测使用。"""
 
@@ -297,14 +305,76 @@ def _make_fake_llm(answer: str):
     ],
 )
 def test_internal_route_strict_parse(monkeypatch, answer: str, expected: str) -> None:
-    monkeypatch.setenv("LLM_MODEL", "test-llm")
-    monkeypatch.setenv("LLM_API_URL", "http://test-llm")
+    # LLM 配置由调用方经 model_params 注入（页面模型管理 → Java 下发）
     monkeypatch.setattr("app.infra.model_clients.LLMClient", _make_fake_llm(answer))
 
-    response = client.post(f"{SERVICE_PREFIX}/internal/search/route", json={"query": "hi"})
+    response = client.post(
+        f"{SERVICE_PREFIX}/internal/search/route",
+        json={"query": "hi", "model_params": _TEST_MODEL_PARAMS},
+    )
 
     assert response.status_code == 200
     assert response.json()["route"] == expected
+    # binary 模式兼容：不返回 intent 字段
+    assert response.json().get("intent") is None
+
+
+# ── 统一意图路由（§12）：三分类 chat/kb/web ──
+
+@pytest.mark.parametrize(
+    "answer,expected_intent,expected_route",
+    [
+        ("chat", "chat", "direct"),
+        ("kb", "kb", "rag"),
+        ("web", "web", "rag"),
+        ("**WEB**", "web", "rag"),          # Markdown 包装
+        ("kb — not web", "kb", "rag"),       # 首词严格白名单
+        ("web, because it is live", "web", "rag"),
+        ("maybe", "kb", "rag"),             # 未知答案保守回 kb
+        ("hello there", "kb", "rag"),       # 非白名单词保守回 kb
+    ],
+)
+def test_internal_route_intent_strict_parse(
+    monkeypatch, answer: str, expected_intent: str, expected_route: str
+) -> None:
+    monkeypatch.setattr("app.infra.model_clients.LLMClient", _make_fake_llm(answer))
+
+    response = client.post(
+        f"{SERVICE_PREFIX}/internal/search/route",
+        json={"query": "今天天气怎么样", "mode": "intent", "model_params": _TEST_MODEL_PARAMS},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["intent"] == expected_intent
+    assert response.json()["route"] == expected_route
+
+
+def test_internal_route_explicit_intent_skips_llm(monkeypatch) -> None:
+    """显式指定 intent 时跳过 LLM：即便 LLM 返回相反答案也以显式值为准。"""
+    monkeypatch.setattr("app.infra.model_clients.LLMClient", _make_fake_llm("web"))
+
+    response = client.post(
+        f"{SERVICE_PREFIX}/internal/search/route",
+        json={"query": "我们公司的报销标准", "mode": "intent", "intent": "kb", "model_params": _TEST_MODEL_PARAMS},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["intent"] == "kb"
+    assert response.json()["route"] == "rag"
+    assert response.json()["reason"] == "explicit"
+
+
+def test_internal_route_intent_llm_unavailable_falls_back_kb(monkeypatch) -> None:
+    """LLM 未配置（调用方未传 model_params）时，三分类保守回 kb，不产生空结果也不误入联网档。"""
+    response = client.post(
+        f"{SERVICE_PREFIX}/internal/search/route",
+        json={"query": "今天天气怎么样", "mode": "intent"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["intent"] == "kb"
+    assert response.json()["route"] == "rag"
+    assert response.json()["reason"] == "llm_unavailable"
 
 
 @pytest.mark.parametrize(
@@ -318,11 +388,12 @@ def test_internal_route_strict_parse(monkeypatch, answer: str, expected: str) ->
     ],
 )
 def test_internal_multihop_strict_parse(monkeypatch, answer: str, expected: bool) -> None:
-    monkeypatch.setenv("LLM_MODEL", "test-llm")
-    monkeypatch.setenv("LLM_API_URL", "http://test-llm")
     monkeypatch.setattr("app.infra.model_clients.LLMClient", _make_fake_llm(answer))
 
-    response = client.post(f"{SERVICE_PREFIX}/internal/search/multihop", json={"query": "hi"})
+    response = client.post(
+        f"{SERVICE_PREFIX}/internal/search/multihop",
+        json={"query": "hi", "model_params": _TEST_MODEL_PARAMS},
+    )
 
     assert response.status_code == 200
     assert response.json()["is_multihop"] is expected

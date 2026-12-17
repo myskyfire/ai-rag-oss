@@ -40,6 +40,10 @@ public class SystemController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private DynamicConfigService dynamicConfigService;
 
+    /** 全量重建：field 注入避免改动构造签名。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.airag.application.ops.ReindexAllUseCase reindexAllUseCase;
+
     public SystemController(SystemUseCase systemUseCase,
                             PresetRegistry presetRegistry,
                             SearchQualityUseCase searchQualityUseCase,
@@ -123,6 +127,36 @@ public class SystemController {
             @RequestParam(value = "teamId", required = false) Long teamId) {
         LOGGER.info("【系统】获取配额用量 | kbId={} | teamId={}", kbId, teamId);
         return ApiResponse.success(quotaUseCase.describeUsage(kbId, teamId), TraceIdHolder.getOrCreate());
+    }
+
+    /**
+     * 全量重建索引（运维接口，以 MySQL 为权威源）。
+     *
+     * <p>必须 confirm=true 才执行；分批游标扫描，maxItems 硬上限 2000；
+     * 每条走既有单条 reindex 链路（异步任务，MQ/HTTP 通道自动跟随）。
+     * 用于向量库/全文索引数据漂移后的全量恢复，配合 deploy/backup 与一致性巡检。</p>
+     *
+     * @param confirm      安全闸：true 才执行
+     * @param kbId         可选：限定知识库
+     * @param reviewStatus 可选：限定审批态（如 published）
+     * @param lastId       游标，0 从头
+     * @param maxItems     本批最大条数（默认 500）
+     */
+    @PostMapping("/reindex-all")
+    public ApiResponse<Map<String, Object>> reindexAll(
+            @RequestParam(value = "confirm", defaultValue = "false") boolean confirm,
+            @RequestParam(value = "kbId", required = false) Long kbId,
+            @RequestParam(value = "reviewStatus", required = false) String reviewStatus,
+            @RequestParam(value = "lastId", defaultValue = "0") long lastId,
+            @RequestParam(value = "maxItems", defaultValue = "500") int maxItems) {
+        LOGGER.info("【系统】全量重建请求 | confirm={} | kbId={} | lastId={} | maxItems={}",
+                confirm, kbId, lastId, maxItems);
+        if (reindexAllUseCase == null) {
+            return ApiResponse.fail("5001", "全量重建能力不可用", TraceIdHolder.getOrCreate());
+        }
+        return ApiResponse.success(
+                reindexAllUseCase.reindexAll(confirm, kbId, reviewStatus, lastId, maxItems),
+                TraceIdHolder.getOrCreate());
     }
 
     /**

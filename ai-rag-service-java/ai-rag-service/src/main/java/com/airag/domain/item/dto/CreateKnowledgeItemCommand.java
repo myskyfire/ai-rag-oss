@@ -56,6 +56,13 @@ public class CreateKnowledgeItemCommand {
     /** 用户手动覆盖参数 JSON，在模版基础上微调（最高优先级） */
     private String presetOverrides;
 
+    /**
+     * 定时生效时间（可选，新版本排期）。格式 yyyy-MM-dd'T'HH:mm:ss 或 yyyy-MM-dd HH:mm:ss。
+     * null/空表示立即生效（存量行为）；未来时间表示「先入库、到点再切换生效版本」。
+     * 仅当 sourceRef 命中已存在条目（即更新已有文档的新版本）时生效；新建条目忽略此字段。
+     */
+    private String effectiveAt;
+
     // ---- v1.6 知识新鲜度衰减参数 ----
     /** 衰减函数模型，默认 EXP。可选：EXP / GAUSS / LOGISTIC / LINEAR / NONE */
     private String decayModel;
@@ -121,6 +128,9 @@ public class CreateKnowledgeItemCommand {
 
     public String getPresetOverrides() { return presetOverrides; }
     public void setPresetOverrides(String presetOverrides) { this.presetOverrides = presetOverrides; }
+
+    public String getEffectiveAt() { return effectiveAt; }
+    public void setEffectiveAt(String effectiveAt) { this.effectiveAt = effectiveAt; }
 
     public String getDecayModel() { return decayModel; }
     public void setDecayModel(String decayModel) { this.decayModel = decayModel; }

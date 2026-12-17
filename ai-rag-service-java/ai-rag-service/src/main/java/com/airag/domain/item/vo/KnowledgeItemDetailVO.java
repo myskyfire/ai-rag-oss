@@ -28,6 +28,8 @@ public class KnowledgeItemDetailVO {
     private String parseStatus;
     private String vectorStatus;
     private String indexStatus;
+    /** 审批发布态：draft/in_review/published/deprecated/archived，缺省 published */
+    private String reviewStatus;
     /** Python ingest 完成后回写的实际分块数，用于自愈判定 */
     private Integer actualChunks;
     /** 父目录 ID */
@@ -158,6 +160,8 @@ public class KnowledgeItemDetailVO {
 
     public String getIndexStatus() { return indexStatus; }
     public void setIndexStatus(String indexStatus) { this.indexStatus = indexStatus; }
+    public String getReviewStatus() { return reviewStatus; }
+    public void setReviewStatus(String reviewStatus) { this.reviewStatus = reviewStatus; }
     public Integer getActualChunks() { return actualChunks; }
     public void setActualChunks(Integer actualChunks) { this.actualChunks = actualChunks; }
     public Long getParentId() { return parentId; }

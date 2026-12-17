@@ -36,6 +36,13 @@ public class UpdateKnowledgeItemCommand {
     private String fileName;
     private byte[] fileBytes;
 
+    /**
+     * 定时生效时间（可选，新版本排期）。格式 yyyy-MM-dd'T'HH:mm:ss 或 yyyy-MM-dd HH:mm:ss。
+     * null/空表示立即生效（存量行为）；未来时间表示「先入库、到点再切换生效版本」。
+     * 服务端会校验必须晚于当前时间，且仅管理员/作者可预览未生效版本。
+     */
+    private String effectiveAt;
+
     // ---- v1.6 知识新鲜度衰减参数 ----
     /** 衰减函数模型。可选：EXP / GAUSS / LOGISTIC / LINEAR / NONE */
     private String decayModel;
@@ -78,6 +85,9 @@ public class UpdateKnowledgeItemCommand {
 
     public byte[] getFileBytes() { return fileBytes; }
     public void setFileBytes(byte[] fileBytes) { this.fileBytes = fileBytes; }
+
+    public String getEffectiveAt() { return effectiveAt; }
+    public void setEffectiveAt(String effectiveAt) { this.effectiveAt = effectiveAt; }
 
     public String getDecayModel() { return decayModel; }
     public void setDecayModel(String decayModel) { this.decayModel = decayModel; }

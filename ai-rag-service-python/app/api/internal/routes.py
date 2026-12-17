@@ -58,6 +58,8 @@ from app.api.internal.schemas import (
     RecoverTasksResponse,
     RerankRequest,
     RerankResponse,
+    SimilarityCheckRequest,
+    SimilarityCheckResponse,
     RewriteRequest,
     RewriteResponse,
     RouteRequest,
@@ -79,6 +81,7 @@ from app.worker.ingest.import_preview_service import ImportPreviewService
 from app.worker.llm.llm_worker import LlmWorker
 from app.worker.search_enhance.multi_recall_worker import MultiRecallWorker
 from app.worker.search_enhance.rerank_worker import RerankWorker
+from app.worker.search_enhance.similarity_check_worker import SimilarityCheckWorker
 from app.worker.search_enhance.query_enhancer import get_query_enhancer
 from app.worker.search_enhance.rewrite_worker import RewriteWorker
 
@@ -100,6 +103,34 @@ def _first_llm_token(answer: str) -> str:
     text = text.strip("*_`#~>|[]()<>\"' ")
     parts = re.split(r"[\s,，。;；:：\-—/\\]+", text, maxsplit=1)
     return parts[0].strip("*_`#~>|[]()<>\"'. ") if parts else ""
+
+
+def _resolve_llm_config(model_params: dict | None) -> dict | None:
+    """解析内部增强接口(route/hyde/multihop)的 LLM 配置。
+
+    LLM 模型统一由 Web「系统管理→模型管理」页面配置（kb_model 表），Java 调用时
+    通过 model_params 传入（model_name/api_url/api_key/max_tokens）。配置文件不再
+    提供 LLM 端点，因此这里只认 model_params；缺失即返回 None，由调用方保守降级。
+
+    Returns:
+        dict(api_url, model, api_key, timeout_ms, max_tokens)；未配置返回 None。
+    """
+    from app.core.config import load_settings
+
+    params = model_params or {}
+    model = (params.get("model_name") or "").strip()
+    api_url = (params.get("api_url") or "").strip()
+    if not model or model.startswith("placeholder-") or not api_url:
+        return None
+    ms = load_settings().model_services
+    max_tokens = params.get("max_tokens") or 64
+    return {
+        "api_url": api_url,
+        "model": model,
+        "api_key": params.get("api_key") or None,
+        "timeout_ms": ms.llm_timeout_ms,
+        "max_tokens": int(max_tokens),
+    }
 
 
 # ================================================================
@@ -133,46 +164,111 @@ async def rewrite_query(request: RewriteRequest) -> RewriteResponse:
     return RewriteResponse(rewritten_query=rewritten_query, enhanced_query=enhanced_query)
 
 
+# 统一意图路由（§12）：三分类 chat/kb/web 的白名单与保守回退档。
+# 保守档固定为 kb（映射兼容字段 route=rag）：判定失败绝不能变成空结果，
+# 也不应凭失败顺着联网档引入外部请求——回 kb 走原有知识库链路最安全。
+_INTENT_TIERS = ("chat", "kb", "web")
+_INTENT_FALLBACK = "kb"
+
+_INTENT_PROMPT = (
+    "把用户问题归入且仅归入一个意图档位，只输出一个词：\n"
+    "- chat：闲聊、寒暄、情绪表达、指令性闲谈、无需任何外部事实的常识问答；"
+    "不需要检索知识库，也不需要联网\n"
+    "- kb：询问组织内部/私有知识，如内部制度、流程、产品文档、项目资料、"
+    "“我们公司/本部门/我们系统”的专属信息；需要从知识库检索\n"
+    "- web：询问外部实时/时效信息，如今天的新闻、当前天气、最新政策、"
+    "股价汇率、近期事件、公开网页内容；知识库不可能覆盖，需要联网搜索\n"
+    "判定规则：\n"
+    "1. 内部私有信息优先 kb，即使措辞像问事实（“我们的报销标准是多少”→kb）。\n"
+    "2. 明确依赖“当前/今天/最新/实时”的外部事实才选 web；"
+    "一般性常识（“水的沸点”）选 chat。\n"
+    "3. 拿不准时选 kb，不要选 web 或 chat。\n"
+)
+
+
+def _intent_to_route(intent: str | None) -> str:
+    """把三档意图映射到兼容的二分类 route 字段。
+
+    chat→direct（跳过检索）；kb/web→rag（都进入检索编排，由 Java 侧区分来源）。
+    """
+    return "direct" if intent == "chat" else "rag"
+
+
 @router.post("/search/route", response_model=RouteResponse)
 async def route_query(request: RouteRequest) -> RouteResponse:
-    """查询路由：LLM 分类 query 是否需要检索。
+    """查询路由：二分类 direct/rag（默认）或统一意图三分类 chat/kb/web。
 
-    direct=闲聊/常识，无需检索；rag=需要走知识库检索。
-    分类失败或 LLM 未配置时保守返回 rag，保证不影响现有检索链路。
+    - 调用方显式传 intent 时直接回显，跳过 LLM（显式指定优先）。
+    - 分类失败或 LLM 未配置时保守返回 kb（兼容字段 route=rag），不影响现有链路。
     """
     from app.core.config import load_settings
     from app.infra.model_clients import LLMClient
 
-    settings = load_settings()
-    llm_model = settings.model_services.llm_model or ""
-    if not llm_model or llm_model.startswith("placeholder-") or not settings.model_services.llm_api_url:
-        logger.info("【查询路由】LLM 未配置，保守返回 rag | trace_id=%s", request.trace_id)
+    # 显式指定优先：不消耗一次 LLM 调用，也不受 LLM 配置状态影响
+    if request.intent in _INTENT_TIERS:
+        logger.info(
+            "【查询路由】显式意图 | trace_id=%s | intent=%s | query=%.60s",
+            request.trace_id, request.intent, request.query[:60],
+        )
+        return RouteResponse(
+            route=_intent_to_route(request.intent),
+            intent=request.intent,
+            reason="explicit",
+        )
+
+    llm_cfg = _resolve_llm_config(request.model_params)
+    if llm_cfg is None:
+        logger.info("【查询路由】LLM 未配置(未传 model_params)，保守返回 kb | trace_id=%s", request.trace_id)
+        if request.mode == "intent":
+            return RouteResponse(route="rag", intent=_INTENT_FALLBACK, reason="llm_unavailable")
         return RouteResponse(route="rag", reason="llm_unavailable")
 
-    prompt = (
-        "判断用户问题是否需要从知识库检索专业知识，只输出一个词：\n"
-        "- direct：闲聊、寒暄、常识性问题，不需要检索知识库\n"
-        "- rag：需要从知识库检索专业知识才能准确回答\n"
-        f"问题：{request.query}\n"
-        "输出（direct 或 rag）："
-    )
+    if request.mode == "intent":
+        prompt = (
+            _INTENT_PROMPT
+            + f"问题：{request.query}\n"
+            + "输出（chat、kb 或 web）："
+        )
+    else:
+        prompt = (
+            "判断用户问题是否需要从知识库检索专业知识，只输出一个词：\n"
+            "- direct：闲聊、寒暄、常识性问题，不需要检索知识库\n"
+            "- rag：需要从知识库检索专业知识才能准确回答\n"
+            f"问题：{request.query}\n"
+            "输出（direct 或 rag）："
+        )
     client = LLMClient(
-        api_url=settings.model_services.llm_api_url,
-        model=llm_model,
-        timeout_ms=settings.model_services.llm_timeout_ms,
-        max_tokens=64,
+        api_url=llm_cfg["api_url"],
+        model=llm_cfg["model"],
+        api_key=llm_cfg["api_key"],
+        timeout_ms=llm_cfg["timeout_ms"],
+        max_tokens=llm_cfg["max_tokens"],
     )
     try:
         result = await client.generate(prompt)
         answer = (result.get("answer") or "").strip().lower()
-        route = "direct" if _first_llm_token(answer) == "direct" else "rag"
+        token = _first_llm_token(answer)
+        if request.mode == "intent":
+            intent = token if token in _INTENT_TIERS else _INTENT_FALLBACK
+            logger.info(
+                "【查询路由】意图分类完成 | trace_id=%s | intent=%s | query=%.60s",
+                request.trace_id, intent, request.query[:60],
+            )
+            return RouteResponse(
+                route=_intent_to_route(intent),
+                intent=intent,
+                reason=answer[:200],
+            )
+        route = "direct" if token == "direct" else "rag"
         logger.info(
             "【查询路由】分类完成 | trace_id=%s | route=%s | query=%.60s",
             request.trace_id, route, request.query[:60],
         )
         return RouteResponse(route=route, reason=answer[:200])
     except Exception as e:
-        logger.warning("【查询路由】分类失败，保守返回 rag | trace_id=%s | %s", request.trace_id, e)
+        logger.warning("【查询路由】分类失败，保守返回 kb | trace_id=%s | %s", request.trace_id, e)
+        if request.mode == "intent":
+            return RouteResponse(route="rag", intent=_INTENT_FALLBACK, reason="classification_failed")
         return RouteResponse(route="rag", reason="classification_failed")
     finally:
         await client.close()
@@ -187,10 +283,9 @@ async def hyde(request: HydeRequest) -> HydeResponse:
     from app.core.config import load_settings
     from app.infra.model_clients import LLMClient
 
-    settings = load_settings()
-    llm_model = settings.model_services.llm_model or ""
-    if not llm_model or llm_model.startswith("placeholder-") or not settings.model_services.llm_api_url:
-        logger.info("【HyDE】LLM 未配置，跳过 | trace_id=%s", request.trace_id)
+    llm_cfg = _resolve_llm_config(request.model_params)
+    if llm_cfg is None:
+        logger.info("【HyDE】LLM 未配置(未传 model_params)，跳过 | trace_id=%s", request.trace_id)
         return HydeResponse(hypothetical_doc="")
 
     prompt = (
@@ -200,10 +295,11 @@ async def hyde(request: HydeRequest) -> HydeResponse:
         "假设文档："
     )
     client = LLMClient(
-        api_url=settings.model_services.llm_api_url,
-        model=llm_model,
-        timeout_ms=settings.model_services.llm_timeout_ms,
-        max_tokens=256,
+        api_url=llm_cfg["api_url"],
+        model=llm_cfg["model"],
+        api_key=llm_cfg["api_key"],
+        timeout_ms=llm_cfg["timeout_ms"],
+        max_tokens=llm_cfg["max_tokens"],
     )
     try:
         result = await client.generate(prompt)
@@ -229,10 +325,9 @@ async def multihop(request: MultiHopRequest) -> MultiHopResponse:
     from app.core.config import load_settings
     from app.infra.model_clients import LLMClient
 
-    settings = load_settings()
-    llm_model = settings.model_services.llm_model or ""
-    if not llm_model or llm_model.startswith("placeholder-") or not settings.model_services.llm_api_url:
-        logger.info("【多跳识别】LLM 未配置，保守返回 False | trace_id=%s", request.trace_id)
+    llm_cfg = _resolve_llm_config(request.model_params)
+    if llm_cfg is None:
+        logger.info("【多跳识别】LLM 未配置(未传 model_params)，保守返回 False | trace_id=%s", request.trace_id)
         return MultiHopResponse(is_multihop=False, reason="llm_unavailable")
 
     prompt = (
@@ -243,10 +338,11 @@ async def multihop(request: MultiHopRequest) -> MultiHopResponse:
         "输出（yes 或 no）："
     )
     client = LLMClient(
-        api_url=settings.model_services.llm_api_url,
-        model=llm_model,
-        timeout_ms=settings.model_services.llm_timeout_ms,
-        max_tokens=32,
+        api_url=llm_cfg["api_url"],
+        model=llm_cfg["model"],
+        api_key=llm_cfg["api_key"],
+        timeout_ms=llm_cfg["timeout_ms"],
+        max_tokens=llm_cfg["max_tokens"],
     )
     try:
         result = await client.generate(prompt)
@@ -296,6 +392,34 @@ async def rerank(request: RerankRequest) -> RerankResponse:
         request.trace_id, len(candidates),
     )
     return RerankResponse(total=len(candidates), candidates=candidates)
+
+
+@router.post("/search/similarity-check", response_model=SimilarityCheckResponse)
+async def similarity_check(request: SimilarityCheckRequest) -> SimilarityCheckResponse:
+    """L3 影子模式：文档相似度预检（只报告、不拦截、不写库）。
+
+    失败/降级一律返回 degraded=true + 空 matches，绝不抛错阻断上传主流程。
+    """
+    logger.info(
+        "【L3影子比对】开始 | trace_id=%s | kb_id=%s | threshold=%.2f | text_len=%d",
+        request.trace_id, request.kb_id, request.threshold, len(request.text or ""),
+    )
+    worker = SimilarityCheckWorker()
+    result = await worker.check(
+        text=request.text,
+        kb_id=request.kb_id,
+        exclude_item_id=request.exclude_item_id,
+        threshold=request.threshold,
+        top_k=request.top_k,
+        embedding_config=request.embedding_config,
+        trace_id=request.trace_id,
+    )
+    return SimilarityCheckResponse(
+        matches=result.get("matches") or [],
+        total=int(result.get("total") or 0),
+        degraded=bool(result.get("degraded")),
+        reason=result.get("reason") or "",
+    )
 
 
 # ================================================================

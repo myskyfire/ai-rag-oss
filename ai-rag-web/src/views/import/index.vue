@@ -10,6 +10,31 @@
       <a-breadcrumb-item>文档导入</a-breadcrumb-item>
     </a-breadcrumb>
 
+    <!-- 模型配置前置校验：未配置 Embedding / LLM 时禁止导入文档 -->
+    <a-alert
+      v-if="!modelReady"
+      type="warning"
+      show-icon
+      style="margin-bottom: 16px"
+    >
+      <template #message>{{ readinessMessage }}</template>
+      <template #description>
+        <span>{{ readinessDescription }}</span>
+        <a-button
+          size="small"
+          style="margin-left: 8px"
+          :loading="modelReadinessLoading"
+          @click="checkModelReadiness"
+        >重新检查</a-button>
+        <a-button
+          v-if="isAdmin"
+          type="link"
+          size="small"
+          @click="goModelConfig"
+        >前往模型配置</a-button>
+      </template>
+    </a-alert>
+
     <!-- 步骤条 -->
     <a-steps :current="step" style="margin-bottom: 24px; max-width: 800px">
       <a-step title="选择文件" description="上传待处理的文档" />
@@ -39,6 +64,7 @@
         </a-form>
         <a-upload-dragger
           v-if="importMode === 'file'"
+          :disabled="!modelReady"
           v-model:fileList="fileList"
           name="file"
           :multiple="true"
@@ -73,7 +99,7 @@
         <a-button @click="router.back()">取消</a-button>
         <a-button
           type="primary"
-          :disabled="importMode === 'file' ? !fileList.length : !urlForm.url.trim()"
+          :disabled="!modelReady || (importMode === 'file' ? !fileList.length : !urlForm.url.trim())"
           @click="step = 1"
         >
           下一步：处理设置 ({{ importMode === 'file' ? fileList.length + ' 个文件' : 'URL' }})
@@ -426,7 +452,7 @@
 
       <div class="step-footer">
         <a-button @click="step = 0">上一步</a-button>
-        <a-button type="primary" :loading="previewLoading" @click="runPreview">
+        <a-button type="primary" :loading="previewLoading" :disabled="!modelReady" @click="runPreview">
           {{ previewLoading ? '正在解析预览…' : '下一步：确认导入' }}
         </a-button>
       </div>
@@ -530,7 +556,7 @@
         <a-button
           type="primary"
           :loading="confirmLoading"
-          :disabled="previewDecision === 'block'"
+          :disabled="!modelReady || previewDecision === 'block'"
           @click="handleConfirm"
         >
           {{ previewDecision === 'block' ? '预览被阻断，需管理员授权' : `开始导入 (${importMode === 'file' ? fileList.length + ' 个文件' : 'URL'})` }}
@@ -540,6 +566,16 @@
 
     <!-- 上传任务面板：实时展示各文档的解析阶段进度 -->
     <UploadProgressPanel ref="progressPanelRef" :item-ids="uploadedItemIds" />
+
+    <!-- 方案乙：上传后预审确认卡（命中扫描问题时弹出） -->
+    <ScanConfirmModal
+      :visible="scanConfirmVisible"
+      :report="scanConfirmReport"
+      :file-name="scanConfirmFileName"
+      :loading="scanConfirmLoading"
+      @confirm="onScanContinue"
+      @cancel="onScanCancel"
+    />
   </div>
 </template>
 
@@ -548,7 +584,10 @@ import { ref, reactive, computed, watch, onMounted } from "vue";
 import UploadProgressPanel from "@/components/UploadProgressPanel.vue";
 import { useRoute, useRouter } from "vue-router";
 import { message } from "ant-design-vue";
-import { uploadFile, getPresets, importUrlItem, previewFile, previewUrl, previewText, commitImportPreview } from "@/api";
+import SparkMD5 from "spark-md5";
+import ScanConfirmModal from "@/components/ScanConfirmModal.vue";
+import { uploadFile, getPresets, importUrlItem, previewFile, previewUrl, previewText, commitImportPreview, checkDuplicate, confirmScan } from "@/api";
+import { useModelConfigGuard } from "@/composables/useModelConfigGuard";
 
 const route = useRoute();
 const router = useRouter();
@@ -563,6 +602,94 @@ const fileList = ref([]);
 const confirmLoading = ref(false);
 const progressPanelRef = ref(null);
 const uploadedItemIds = ref([]);
+
+// ===== 方案乙：上传后预审确认卡状态 =====
+const scanConfirmVisible = ref(false);
+const scanConfirmReport = ref(null);
+const scanConfirmFileName = ref("");
+const scanConfirmLoading = ref(false);
+
+/** 计算文件 MD5（与后端 contentHash 对齐），用于上传前重复硬卡。 */
+function computeFileMd5(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      try { resolve(SparkMD5.hashBinary(e.target.result)); }
+      catch (err) { reject(err); }
+    };
+    reader.onerror = reject;
+    reader.readAsBinaryString(file);
+  });
+}
+
+/** 确认卡「继续」：调后端 confirmScan(continue)，落库条目按角色进入入库或审批。 */
+async function onScanContinue() {
+  const itemId = scanConfirmReport.value?.itemId;
+  if (!itemId) { scanConfirmVisible.value = false; return; }
+  scanConfirmLoading.value = true;
+  try {
+    await confirmScan(itemId, "continue");
+    message.success("已确认继续，文档将按流程处理");
+    uploadedItemIds.value.push(Number(itemId));
+    progressPanelRef.value?.open();
+    scanConfirmVisible.value = false;
+  } catch (error) {
+    message.error("确认失败：" + (error.response?.data?.message || error.message));
+  } finally {
+    scanConfirmLoading.value = false;
+  }
+}
+
+/** 确认卡「取消上传」：调后端 confirmScan(cancel)，退回草稿并清理对象。 */
+async function onScanCancel() {
+  const itemId = scanConfirmReport.value?.itemId;
+  if (!itemId) { scanConfirmVisible.value = false; return; }
+  scanConfirmLoading.value = true;
+  try {
+    await confirmScan(itemId, "cancel");
+    message.info("已取消，文档退回草稿并清理已上传文件");
+    scanConfirmVisible.value = false;
+  } catch (error) {
+    message.error("取消失败：" + (error.response?.data?.message || error.message));
+  } finally {
+    scanConfirmLoading.value = false;
+  }
+}
+
+// 模型配置前置校验：导入文档前必须已配置 Embedding 与 LLM 模型
+const {
+  loading: modelReadinessLoading,
+  checked: modelReadinessChecked,
+  checkError: modelReadinessError,
+  missingLabels: modelMissingLabels,
+  ready: modelReady,
+  checkModelReadiness,
+  isAdmin,
+  handleMissing,
+  checkAndHandle,
+} = useModelConfigGuard();
+
+function goModelConfig() {
+  handleMissing(router, kbId, { from: "import" });
+}
+
+const readinessMessage = computed(() => {
+  if (modelReadinessLoading.value && !modelReadinessChecked.value) return "正在检查模型配置…";
+  return "模型配置未完成，暂不能导入文档";
+});
+
+const readinessDescription = computed(() => {
+  if (modelReadinessError.value) {
+    return `模型配置读取失败：${modelReadinessError.value}。请确认后端服务正常后重试。`;
+  }
+  if (!modelReadinessChecked.value) return "正在从系统设置读取模型状态，请稍候…";
+  const missing = modelMissingLabels.value;
+  if (!missing) return "";
+  const tip = isAdmin.value
+    ? "请在「系统设置 → 模型配置」中完成配置后再导入。"
+    : "请联系管理员在「系统设置 → 模型配置」中完成配置后再导入。";
+  return `缺少已配置密钥的模型：${missing}。${tip}`;
+});
 
 // 真实解析预览状态
 const previewLoading = ref(false);
@@ -870,6 +997,12 @@ function buildConfigSnapshot() {
 }
 
 async function handleConfirm() {
+  // 提交前再次校验，避免页面停留期间模型配置被禁用或删除
+  const readyNow = await checkModelReadiness();
+  if (!readyNow) {
+    await handleMissing(router, kbId, { from: "import" });
+    return;
+  }
   confirmLoading.value = true;
   // 存在真实预览草稿时，走 preview → commit 链路
   if (preview.value && preview.value.id && preview.value.status !== "blocked") {
@@ -913,11 +1046,27 @@ async function handleConfirm() {
     return;
   }
   let successCount = 0;
+  let duplicateCount = 0;
+  const pendingConfirmations = [];
   for (const item of fileList.value) {
     const file = item.originFileObj;
     if (!file) { item.status = "error"; continue; }
     item.status = "uploading";
     try {
+      // 方案乙前置硬卡：先算 MD5 查重，命中则不传文件（fail-open：查重失败照常上传）。
+      try {
+        const md5 = await computeFileMd5(file);
+        const dupRes = await checkDuplicate(Number(kbId), md5);
+        if (dupRes?.data?.data?.duplicate) {
+          item.status = "error";
+          duplicateCount++;
+          message.warning(`${file.name} 已存在相同文档，已跳过上传`);
+          continue;
+        }
+      } catch (dupErr) {
+        // 查重是体验优化，失败不阻断上传
+      }
+
       const formData = new FormData();
       formData.append("file", file);
       formData.append("kbId", String(kbId));
@@ -941,6 +1090,15 @@ async function handleConfirm() {
       // 上传受理成功 ≠ 解析完成。取 resourceId(itemId) 加入进度面板追踪真实阶段进度。
       const payload = uploadRes?.data?.data;
       const newItemId = payload?.resourceId || payload?.task?.taskId;
+      const scan = payload?.scanReport;
+      if (scan?.needsConfirm && scan?.itemId) {
+        // 命中预审问题：先不进进度面板（此时未入库），弹确认卡由用户决定。
+        pendingConfirmations.push({ report: scan, fileName: file.name });
+        item.status = "done";
+        item.percent = 100;
+        successCount++;
+        continue;
+      }
       if (newItemId) {
         uploadedItemIds.value.push(Number(newItemId));
       }
@@ -954,17 +1112,28 @@ async function handleConfirm() {
   }
   confirmLoading.value = false;
 
-  if (successCount > 0) {
-    // 打开实时进度面板，让用户看到解析/分块/向量化/索引各阶段
+  if (pendingConfirmations.length > 0) {
+    const first = pendingConfirmations[0];
+    scanConfirmReport.value = first.report;
+    scanConfirmFileName.value = first.fileName;
+    scanConfirmVisible.value = true;
+    // 其余命中问题项提示：确认卡一次处理一个，用户可在文档列表继续处理
+    if (pendingConfirmations.length > 1) {
+      message.info(`另有 ${pendingConfirmations.length - 1} 个文档存在预审问题，请在文档列表确认`);
+    }
+  } else if (successCount > 0) {
     progressPanelRef.value?.open();
     message.success(`${successCount} 个文件已提交，正在后台处理，可在进度面板查看实时状态`);
-  } else {
+  }
+  if (successCount === 0 && duplicateCount === 0) {
     message.error("全部导入失败");
   }
 }
 
 onMounted(() => {
   loadPresets();
+  // 未配置模型时：管理员/KB owner 跳转配置页，其他用户弹框提示联系管理员
+  checkAndHandle(router, kbId, { from: "import" });
 });
 </script>
 

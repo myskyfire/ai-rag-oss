@@ -83,6 +83,19 @@ public class KnowledgeItemController {
     private static final long MAX_FILE_SIZE_BYTES = 50L * 1024 * 1024;
 
     /**
+     * 上传前置重复预检（方案乙）：前端算文件 MD5 后调用，只传 hash 不传文件。
+     * 命中返回 duplicate=true 及既有条目信息，前端可直接拦截，省去文件传输。
+     * 真正的幂等仍由上传入口二次校验，本接口仅为体验优化，不作为安全边界。
+     */
+    @PostMapping("/check-duplicate")
+    public ApiResponse<Map<String, Object>> checkDuplicate(
+            @RequestParam("kbId") Long kbId,
+            @RequestParam("md5") String md5) {
+        return ApiResponse.success(knowledgeItemWriteUseCase.checkDuplicate(kbId, md5),
+                TraceIdHolder.getOrCreate());
+    }
+
+    /**
      * 创建知识对象（上传文件）
      *
      * @param request 创建请求（表单参数）
@@ -225,7 +238,8 @@ public class KnowledgeItemController {
     @PutMapping(path = "/{itemId}", consumes = "multipart/form-data")
     public ApiResponse<KnowledgeItemDetailVO> updateFile(
         @PathVariable("itemId") Long itemId,
-        @RequestParam("file") MultipartFile file
+        @RequestParam("file") MultipartFile file,
+        @RequestParam(value = "effectiveAt", required = false) String effectiveAt
     ) {
         if (file != null && file.getSize() > MAX_FILE_SIZE_BYTES) {
             throw new BizException(ErrorCodes.FILE_TOO_LARGE,
@@ -238,10 +252,10 @@ public class KnowledgeItemController {
                 throw new BizException(ErrorCodes.SYSTEM_EXECUTION_ERROR, "Read upload file failed");
             }
         }
-        UpdateKnowledgeItemRequest req = new UpdateKnowledgeItemRequest();
         UpdateKnowledgeItemCommand cmd = new UpdateKnowledgeItemCommand();
         cmd.setFileName(file.getOriginalFilename());
         cmd.setContentType(file.getContentType());
+        cmd.setEffectiveAt(effectiveAt);
         try {
             cmd.setFileBytes(file.getBytes());
         } catch (IOException exception) {
@@ -331,6 +345,18 @@ public class KnowledgeItemController {
      * @param payload 请求体，包含 versionNo 字段
      * @return 异步操作结果
      */
+    /**
+     * 取消尚未到点的版本排期（作者/管理员）。
+     */
+    @PostMapping("/{itemId}/versions/{versionNo}/cancel-schedule")
+    public ApiResponse<Boolean> cancelSchedule(
+        @PathVariable("itemId") Long itemId,
+        @PathVariable("versionNo") String versionNo
+    ) {
+        return ApiResponse.success(
+                knowledgeItemWriteUseCase.cancelSchedule(itemId, versionNo), TraceIdHolder.getOrCreate());
+    }
+
     @PostMapping("/{itemId}/rollback")
     public ApiResponse<AsyncOperationResultVO> rollback(
         @PathVariable("itemId") Long itemId,

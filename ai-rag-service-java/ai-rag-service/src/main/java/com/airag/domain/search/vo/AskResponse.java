@@ -33,6 +33,9 @@ public class AskResponse {
     private String errorMessage;
     /** 答案来源：llm（默认）/ faq_direct（FAQ 标准口径直接回答）。 */
     private String answerSource;
+
+    /** §12 统一意图档位回显：chat / kb / web。 */
+    private String intent;
     /** 答案级可信度（0-1，证据支撑度启发式估计，不等于事实验证）；未开启评分时为 null。 */
     private Double answerConfidence;
     /** 可信度等级：high / medium / low；未开启评分时为 null。 */
@@ -79,6 +82,8 @@ public class AskResponse {
     public void setErrorMessage(String errorMessage) { this.errorMessage = errorMessage; }
     public String getAnswerSource() { return answerSource; }
     public void setAnswerSource(String answerSource) { this.answerSource = answerSource; }
+    public String getIntent() { return intent; }
+    public void setIntent(String intent) { this.intent = intent; }
     public Double getAnswerConfidence() { return answerConfidence; }
     public void setAnswerConfidence(Double answerConfidence) { this.answerConfidence = answerConfidence; }
     public String getAnswerConfidenceLevel() { return answerConfidenceLevel; }

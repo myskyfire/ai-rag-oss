@@ -3,6 +3,7 @@ import routes from './router';
 import NProgress from 'nprogress';
 import 'nprogress/nprogress.css';
 import API from '@/api/request/platform';
+import { canAccessModelConfig } from '@/composables/modelConfigPermission';
 
 NProgress.configure({ showSpinner: false });
 
@@ -15,6 +16,11 @@ const router = createRouter({
 let loginChecked = false;
 let isLoggedIn = false;
 let currentRole = null;
+
+/** 平台管理员：与后端对齐，认 admin / super_admin */
+function isPlatformAdminRole() {
+  return currentRole === 'admin' || currentRole === 'super_admin';
+}
 
 /** 登录成功后由登录页调用，重置缓存 */
 export function markLoggedIn() {
@@ -39,6 +45,15 @@ function needsAdmin(to) {
   return to.matched.some((r) => r.meta && r.meta.requiresAdmin);
 }
 
+/**
+ * 判断当前用户是否有权访问模型配置页（平台管理员，或该 KB 所属团队 admin/owner）。
+ * 用于让被引导至配置页的用户能够访问该页；平台管理员另由 role 分支放行。
+ */
+async function canAccessConfigQuery(to) {
+  const kbId = to.query && to.query.kbId;
+  return canAccessModelConfig(kbId);
+}
+
 router.beforeEach(async (to, from, next) => {
   NProgress.start();
 
@@ -50,7 +65,12 @@ router.beforeEach(async (to, from, next) => {
 
   // 2. 已校验过且已登录：仅对管理员路由做角色拦截
   if (loginChecked && isLoggedIn) {
-    if (needsAdmin(to) && currentRole !== 'admin') {
+    if (needsAdmin(to) && !isPlatformAdminRole()) {
+      // 模型配置页：允许被引导而来的平台管理员/团队 admin+ 访问
+      if (to.name === 'modelConfig' && (await canAccessConfigQuery(to))) {
+        next();
+        return;
+      }
       next({ path: '/admin/dashboard' });
       return;
     }
@@ -65,7 +85,12 @@ router.beforeEach(async (to, from, next) => {
       loginChecked = true;
       isLoggedIn = true;
       currentRole = resp.data.data ? resp.data.data.role : null;
-      if (needsAdmin(to) && currentRole !== 'admin') {
+      if (needsAdmin(to) && !isPlatformAdminRole()) {
+        // 模型配置页：允许被引导而来的平台管理员/团队 admin+ 访问
+        if (to.name === 'modelConfig' && (await canAccessConfigQuery(to))) {
+          next();
+          return;
+        }
         next({ path: '/admin/dashboard' });
         return;
       }

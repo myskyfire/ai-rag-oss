@@ -122,6 +122,30 @@ const routes = [
     ],
   },
   {
+    path: "/review",
+    component: () => import("@/views/layout/main.vue"),
+    children: [
+      {
+        path: "pending",
+        name: "reviewPending",
+        meta: { title: "待审工作台" },
+        component: () => import("@/views/review/pending.vue"),
+      },
+    ],
+  },
+  {
+    path: "/notification",
+    component: () => import("@/views/layout/main.vue"),
+    children: [
+      {
+        path: "list",
+        name: "notificationList",
+        meta: { title: "消息中心" },
+        component: () => import("@/views/notification/list.vue"),
+      },
+    ],
+  },
+  {
     path: "/task",
     component: () => import("@/views/layout/main.vue"),
     children: [

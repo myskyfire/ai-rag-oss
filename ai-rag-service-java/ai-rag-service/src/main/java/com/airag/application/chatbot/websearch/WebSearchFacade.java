@@ -78,6 +78,44 @@ public class WebSearchFacade {
         }
     }
 
+    /**
+     * 统一意图路由 web 档入口：返回结构化联网结果，供检索/问答链路转成上下文命中。
+     *
+     * <p>完全复用上面的 Provider 注册表与用户级配置（Tavily/Bing/Google/SearXng/DuckDuckGo/智谱），
+     * 不新建联网客户端。全链路不抛异常：未配置/失败均返回空列表，由调用方按 kb 档回退。</p>
+     */
+    public java.util.List<WebSearchResult> searchStructured(String userId, String query) {
+        if (query == null || query.isBlank()) {
+            return java.util.List.of();
+        }
+        WebSearchProviderEntity entity = repository.findDefault(userId);
+        if (entity == null) {
+            log.warn("【联网搜索·意图路由】未配置默认 Provider | userId={}", userId);
+            return java.util.List.of();
+        }
+        WebSearchProvider provider = registry.get(entity.getProviderType());
+        if (provider == null) {
+            return java.util.List.of();
+        }
+        WebSearchProvider.WebSearchConfig config = toConfig(entity);
+        if (provider.requiresApiKey() && (config.apiKey() == null || config.apiKey().isBlank())) {
+            return java.util.List.of();
+        }
+        int maxResults = entity.getMaxResults() != null
+            ? Math.max(1, Math.min(entity.getMaxResults(), 10)) : 5;
+        try {
+            List<WebSearchResult> results = provider.search(config, query, maxResults);
+            if (results == null || results.isEmpty()) {
+                return java.util.List.of();
+            }
+            return results.stream().filter(WebSearchResult::isValid).toList();
+        } catch (Exception e) {
+            log.warn("【联网搜索·意图路由】失败 | userId={} provider={} msg={}",
+                userId, entity.getProviderId(), e.getMessage());
+            return java.util.List.of();
+        }
+    }
+
     /** 测试指定实例的连通性（管理页用）。 */
     public boolean test(String userId, String providerId) {
         WebSearchProviderEntity entity = repository.findByProviderId(userId, providerId);

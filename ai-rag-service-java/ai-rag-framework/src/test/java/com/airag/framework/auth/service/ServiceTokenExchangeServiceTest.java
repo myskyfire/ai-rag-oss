@@ -86,4 +86,37 @@ class ServiceTokenExchangeServiceTest {
         assertEquals(List.of("kb:1", "kb:2"),
                 ServiceTokenExchangeService.parseScopes(" kb:1 , kb:2 "));
     }
+
+    @Test
+    void P2_配置声明的actor与keyId写入token且调用方无法伪造() {
+        CrossSystemProperties p = props(true);
+        CrossSystemProperties.SystemConfig sys = p.getSystems().get(0);
+        sys.setApiKeyId(88L);
+        CrossSystemProperties.ExternalIdentity e = sys.getExternalIdentities().get(0);
+        e.setActorType("agent");
+        e.setActorId("agent-cs-01");
+        e.setDelegationMode("delegated");
+
+        ServiceTokenExchangeService svc = new ServiceTokenExchangeService(p);
+        ServiceTokenExchangeService.ExchangeResult r =
+                svc.exchange("aiops-client", "s3cr3t", "zhangsan");
+        ServiceJwtVerifier.VerificationResult v = ServiceJwtVerifier.verify(r.accessToken(), SECRET, 60);
+        assertTrue(v.valid(), v.reason());
+        assertEquals("zhangsan", v.claimString("externalUserId"), "subject 仍是平台传入的具体用户");
+        assertEquals("agent", v.claimString("actorType"), "actor 来自平台配置，非请求体");
+        assertEquals("agent-cs-01", v.claimString("actorId"));
+        assertEquals("delegated", v.claimString("delegationMode"));
+        assertEquals(88L, v.claimLong("keyId"), "keyId 来自系统配置绑定");
+    }
+
+    @Test
+    void P2_未声明actor的存量配置token不含actor与keyId() {
+        ServiceTokenExchangeService svc = new ServiceTokenExchangeService(props(true));
+        ServiceTokenExchangeService.ExchangeResult r =
+                svc.exchange("aiops-client", "s3cr3t", "zhangsan");
+        ServiceJwtVerifier.VerificationResult v = ServiceJwtVerifier.verify(r.accessToken(), SECRET, 60);
+        assertTrue(v.valid(), v.reason());
+        assertNull(v.claimString("actorType"), "存量配置未声明 actor 时不写 claim");
+        assertNull(v.claimLong("keyId"), "存量配置未绑定 key 时不写 claim");
+    }
 }

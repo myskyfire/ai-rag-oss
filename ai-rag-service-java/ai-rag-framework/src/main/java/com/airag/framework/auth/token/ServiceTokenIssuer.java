@@ -40,6 +40,41 @@ public final class ServiceTokenIssuer {
      */
     public static String issue(String systemId, String externalUserId, Long internalUserId,
                                Iterable<String> scopes, long ttlSeconds, String secret) {
+        return issue(systemId, externalUserId, internalUserId, scopes,
+                null, null, null, ttlSeconds, secret);
+    }
+
+    /**
+     * 签发带双主体（subject + actor）的 HS256 JWT。
+     *
+     * <p>{@code externalUserId} 是 subject（被服务对象），新增的 {@code actorType/actorId/delegationMode}
+     * 描述真正执行调用的实体（真人/平台/数字员工）。对标 Entra Agent ID 的 {@code sub=用户, actor=agent}
+     * 与 IBM Agent Identity 的 subject/actor 分离。三参数均可为 null——此时不写入 claim，
+     * 验证侧缺省按 human/direct 处理，存量行为不变。</p>
+     *
+     * @param actorType       human | service | agent（可空）
+     * @param actorId         执行者标识（可空；agent=agentId，service=systemId）
+     * @param delegationMode  direct | delegated | autonomous（可空）
+     */
+    public static String issue(String systemId, String externalUserId, Long internalUserId,
+                               Iterable<String> scopes,
+                               String actorType, String actorId, String delegationMode,
+                               long ttlSeconds, String secret) {
+        return issue(systemId, externalUserId, internalUserId, scopes,
+                actorType, actorId, delegationMode, null, ttlSeconds, secret);
+    }
+
+    /**
+     * 签发带 keyId 的 HS256 JWT（P1 统一 key 生命周期）。
+     *
+     * <p>{@code keyId} 绑定平台侧一条 API Key 记录：验签时据此校验该 key 是否撤销/过期，
+     * 实现"撤销一把 key 同时切断 API 推送与跨系统问答/MCP"。为空时不写入 claim，
+     * 存量行为不变。</p>
+     */
+    public static String issue(String systemId, String externalUserId, Long internalUserId,
+                               Iterable<String> scopes,
+                               String actorType, String actorId, String delegationMode,
+                               Long keyId, long ttlSeconds, String secret) {
         if (secret == null || secret.isBlank()) {
             throw new IllegalArgumentException("jwt secret is required to issue service token");
         }
@@ -60,6 +95,19 @@ public final class ServiceTokenIssuer {
         payload.put("externalUserId", externalUserId);
         payload.put("internalUserId", internalUserId);
         payload.put("tokenType", TOKEN_TYPE);
+        // 双主体：仅当显式声明时才写入，缺省保持存量 token 形状
+        if (actorType != null && !actorType.isBlank()) {
+            payload.put("actorType", actorType);
+        }
+        if (actorId != null && !actorId.isBlank()) {
+            payload.put("actorId", actorId);
+        }
+        if (delegationMode != null && !delegationMode.isBlank()) {
+            payload.put("delegationMode", delegationMode);
+        }
+        if (keyId != null) {
+            payload.put("keyId", keyId);
+        }
         if (scopes != null) {
             StringBuilder sb = new StringBuilder();
             for (String s : scopes) {

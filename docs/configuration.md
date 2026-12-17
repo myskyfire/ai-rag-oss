@@ -35,7 +35,6 @@ Python 有 config.py、compose 里又传一遍环境变量、`.env` 里还有一
 
 - **宿主机端口映射**：`WEB_PORT` / `JAVA_SERVICE_PORT` / `MYSQL_PORT` 等
 - **中间件连接与凭据**：MySQL / Redis / Qdrant / OpenSearch / S3 / Neo4j 的密码、bucket、密钥
-- **外部模型端点**：Embedding / LLM / Rerank 的 API URL 与 Key（默认端点）
 - **安全与账号**：管理员初始密码、API Key 加密密钥、跨系统准入密钥
 - **全局功能开关**：审批流开关、密级过滤、问答护栏、缓存、熔断、重试参数等 `RAG_*`
 
@@ -100,8 +99,11 @@ S3 之所以特殊，是因为要支持替换为外部 MinIO/RustFS/SeaweedFS/AW
 | FAQ 审批词表、标签字典 | 数据库 | FAQ / 标签管理页 |
 | Prompt 版本 | 数据库 | 提示词管理 |
 
-> 注意区分「默认端点」和「模型注册表」：`.env` 里的 `EMBEDDING_API_URL` / `LLM_API_URL`
-> 是**全局默认端点**（兜底用），而用户在界面里可以为不同知识库配置不同模型，后者在数据库。
+> 模型配置没有「`.env` 默认端点」这一层：Embedding / Rerank / LLM 的注册表、模型名、
+> API URL 与密钥只存 `kb_model`，由 Web「系统设置 → 模型管理」维护。Java 运行时解析后
+> 随任务 `payload.embeddingConfig` 或接口 `model_params` 下发给 Python（当前 rerank/ask 已下发，
+> route/hyde/multihop 待接线）；Python 启动不读取、也不探活模型端点。上传文档前，
+> 前端会校验是否已启用并配置至少 1 个 Embedding 和 1 个 LLM。
 
 ---
 
@@ -133,8 +135,8 @@ rag.search.routing.enabled=${RAG_SEARCH_ROUTING_ENABLED:true}
 ```bash
 cp .env.example .env
 # 编辑 .env：至少改密码类（MYSQL_PASSWORD / RAG_ADMIN_PASSWORD / RAG_SECRETS_ENCRYPTION_KEY）
-# 和模型端点类（EMBEDDING_API_URL / EMBEDDING_API_KEY / LLM_API_URL / LLM_API_KEY）
 docker compose up -d
+# 启动后进 Web「系统设置 → 模型管理」，启用并配置至少 1 个 Embedding 和 1 个 LLM（含 API Key）
 ```
 
 ### 5.2 想改一个全局开关

@@ -16,14 +16,17 @@ import java.time.LocalDateTime;
 /**
  * 知识生命周期审批状态机（P1-7，单级审批）。
  *
- * <p>状态机（与方案 §6.1 一致）：
+ * <p>状态机（V2：审批与入库解耦，approved 为待入库中间态）：
  * <pre>
- *   draft --submit--> in_review --approve--> published --deprecate--> deprecated --archive--> archived
- *     ^                   |                                              |
- *     |                   | reject(带意见)                          restore
- *     +-------------------+                                              |
- *     +------------------------------- restore ---------------------------+
+ *   draft --submit--> in_review --approve--> approved_pending_index --[入库成功]--> published --deprecate--> deprecated --archive--> archived
+ *     ^                   |                           |                                              |
+ *     |                   | reject(带意见)            | [入库失败] 停在待入库态，补偿重试              | restore
+ *     +-------------------+                                                                          |
+ *     +--------------------------------- restore -----------------------------------------------------+
  * </pre>
+ * <p><b>关键不变量</b>：只有 {@code published} 可检索。审批通过只到 {@code approved_pending_index}，
+ * 必须由入库回调（{@link #markIngestSucceeded}）推进到 {@code published}，
+ * 从而保证「未审内容不烧 token、已批未入库内容不可检索」。
  *
  * <p>设计取舍：
  * <ul>
@@ -56,7 +59,11 @@ public class LifecycleReviewService {
 
     public boolean isEnabled() { return enabled; }
 
-    public enum Action { SUBMIT, APPROVE, REJECT, DEPRECATE, ARCHIVE, RESTORE }
+    public enum Action { SUBMIT, APPROVE, REJECT, DEPRECATE, ARCHIVE, RESTORE,
+        /** 申请删除：published → pending_delete，待管理员裁决；审批前条目保留（仅退出检索）。 */
+        REQUEST_DELETE,
+        /** 驳回删除申请：pending_delete → published，恢复可见。批准删除不走本动作，直接物理删除入口。 */
+        CANCEL_DELETE }
 
     /** 跃迁结果。 */
     public record TransitionResult(boolean ok, String from, String to, String message) {
@@ -110,23 +117,45 @@ public class LifecycleReviewService {
         if (action == null) return null;
         return switch (action) {
             case SUBMIT -> current == ReviewStatus.DRAFT ? ReviewStatus.IN_REVIEW : null;
-            case APPROVE -> current == ReviewStatus.IN_REVIEW ? ReviewStatus.PUBLISHED : null;
+            // 审批通过先落 approved_pending_index（待入库），由入库回调推进到 published。
+            case APPROVE -> current == ReviewStatus.IN_REVIEW ? ReviewStatus.APPROVED_PENDING_INDEX : null;
             case REJECT -> current == ReviewStatus.IN_REVIEW ? ReviewStatus.DRAFT : null;
             case DEPRECATE -> current == ReviewStatus.PUBLISHED ? ReviewStatus.DEPRECATED : null;
             case ARCHIVE -> current == ReviewStatus.DEPRECATED ? ReviewStatus.ARCHIVED : null;
             // restore: 弃用/归档都直接回到已发布（single-level 审批流，不回 intermediate 态）
             case RESTORE -> current == ReviewStatus.DEPRECATED || current == ReviewStatus.ARCHIVED
                     ? ReviewStatus.PUBLISHED : null;
+            // 删除审批：申请删除仅在已发布态可发起；驳回删除申请回到已发布
+            case REQUEST_DELETE -> current == ReviewStatus.PUBLISHED ? ReviewStatus.PENDING_DELETE : null;
+            case CANCEL_DELETE -> current == ReviewStatus.PENDING_DELETE ? ReviewStatus.PUBLISHED : null;
         };
     }
 
-    /** 审核通过（进入 published）出站 Webhook；fail-open，不影响状态跃迁。 */
+    /**
+     * 入库成功后将 approved_pending_index 推进到 published（CAS：仅当前为待入库态才生效）。
+     *
+     * <p>由任务回调（success 终态）或补偿任务调用。这是「已审批待入库 → 可检索」的唯一正规入口，
+     * 保证 published 恒等于「已审批且已入库」。返回 true 表示本次调用完成了跃迁。</p>
+     */
+    public boolean markIngestSucceeded(Long itemId) {
+        int rows = itemRepository.updateReviewStatus(
+            itemId, ReviewStatus.APPROVED_PENDING_INDEX.getCode(), ReviewStatus.PUBLISHED.getCode(),
+            null, null, null);
+        if (rows > 0) {
+            LOGGER.info("【生命周期审批】入库成功，approved_pending_index -> published | itemId={}", itemId);
+        }
+        return rows > 0;
+    }
+
+    /** 审核通过（APPROVE 动作）出站 Webhook；fail-open，不影响状态跃迁。 */
     private void publishApprovedEvent(KnowledgeItemEntity item, Action action,
                                       ReviewStatus target, String actor) {
         if (action != Action.APPROVE && action != Action.RESTORE) {
             return;
         }
-        if (target != ReviewStatus.PUBLISHED) {
+        // APPROVE 现在落到 approved_pending_index（待入库），但「审核通过」事件语义不变，仍在此发出。
+        // RESTORE 直接回到 published，同样发事件。
+        if (target != ReviewStatus.APPROVED_PENDING_INDEX && target != ReviewStatus.PUBLISHED) {
             return;
         }
         try {

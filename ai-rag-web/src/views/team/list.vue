@@ -34,6 +34,7 @@
           <template v-if="column.key === 'action'">
             <a-button type="link" size="small" @click="openInvites(record)">邀请</a-button>
             <a-button type="link" size="small" @click="openMembers(record)">成员</a-button>
+            <a-button type="link" size="small" @click="openReviewSettings(record)">审批</a-button>
             <a-popconfirm
               v-if="record.myRole && record.myRole !== 'owner'"
               title="确定退出该团队？"
@@ -127,6 +128,21 @@
       <a-empty v-if="invites.length === 0" description="还没有邀请码，先生成一个发给别人" />
     </a-modal>
 
+    <!-- 审批设置 -->
+    <a-modal v-model:visible="showReviewSettings" :title="`审批设置 - ${currentTeam?.teamName || ''}`"
+      @ok="handleSaveReviewRequired" :confirm-loading="savingReview" ok-text="保存" cancel-text="取消">
+      <a-alert type="info" show-icon style="margin-bottom: 16px"
+        message="开启后，普通成员上传的文档会进入待审，需团队管理员审批通过后才会被检索到；团队管理员/平台管理员上传直接生效并留痕。" />
+      <a-form :label-col="{ span: 6 }" :wrapper-col="{ span: 18 }">
+        <a-form-item label="上传需审批">
+          <a-switch v-model:checked="reviewRequiredValue" :disabled="!canEditReview"
+            checked-children="开启" un-checked-children="关闭" />
+        </a-form-item>
+      </a-form>
+      <div v-if="!canEditReview" style="color:#999;font-size:12px">仅团队管理员及以上可修改此设置。</div>
+      <div style="color:#999;font-size:12px;margin-top:8px">默认开启；关闭后新上传文档直接发布，回归上传即可用。</div>
+    </a-modal>
+
     <!-- 成员列表 -->
     <a-modal v-model:visible="showMembers" :title="`成员 - ${currentTeam?.teamName || ''}`" :footer="null">
       <a-table :columns="memberColumns" :data-source="members" :pagination="false" row-key="id" size="small">
@@ -144,11 +160,12 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from "vue";
+import { ref, computed, onMounted } from "vue";
 import { message } from "ant-design-vue";
 import {
   createTeam, joinTeamByInvite, leaveTeam, getMyTeams, getTeamMembers,
   createTeamInvite, getTeamInvites, disableTeamInvite,
+  getTeamReviewRequired, setTeamReviewRequired,
 } from "@/api";
 
 const loading = ref(false);
@@ -165,10 +182,19 @@ const showMembers = ref(false);
 const currentTeam = ref(null);
 const members = ref([]);
 
+const showReviewSettings = ref(false);
+const reviewRequiredValue = ref(true);
+const savingReview = ref(false);
+
 const showInvites = ref(false);
 const invites = ref([]);
 const creatingInvite = ref(false);
 const inviteForm = ref({ maxUses: 0, expireHours: 72, allowedEmail: "", allowedEmailDomain: "" });
+
+// 团队 OWNER/ADMIN 可改审批开关；普通成员只读（后端仍会二次校验兜底）
+const canEditReview = computed(() =>
+  ["owner", "admin"].includes(String(currentTeam.value?.myRole || "").toLowerCase())
+);
 
 const columns = [
   { title: "团队", key: "name" },
@@ -292,6 +318,37 @@ async function openMembers(team) {
   } catch (e) {
     message.error("加载成员失败");
     members.value = [];
+  }
+}
+
+async function openReviewSettings(team) {
+  currentTeam.value = team;
+  showReviewSettings.value = true;
+  reviewRequiredValue.value = true;
+  try {
+    const resp = await getTeamReviewRequired(team.id);
+    if (resp.data?.code === "200") {
+      reviewRequiredValue.value = resp.data.data === true;
+    }
+  } catch (e) {
+    message.error("读取审批设置失败：" + (e.response?.data?.message || e.message));
+  }
+}
+
+async function handleSaveReviewRequired() {
+  if (!canEditReview.value) {
+    message.warning("仅团队管理员及以上可修改审批设置");
+    return;
+  }
+  savingReview.value = true;
+  try {
+    await setTeamReviewRequired(currentTeam.value.id, reviewRequiredValue.value);
+    message.success("审批设置已保存");
+    showReviewSettings.value = false;
+  } catch (e) {
+    message.error("保存失败：" + (e.response?.data?.message || e.message));
+  } finally {
+    savingReview.value = false;
   }
 }
 

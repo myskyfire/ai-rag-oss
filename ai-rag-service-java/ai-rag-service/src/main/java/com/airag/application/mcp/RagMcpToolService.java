@@ -15,6 +15,8 @@ import com.airag.application.tag.TagUseCase;
 import com.airag.common.response.PageVO;
 import com.airag.domain.graph.dto.GraphQueryCommand;
 import com.airag.domain.graph.vo.GraphQueryResponse;
+import com.airag.domain.identity.model.UnifiedIdentity;
+import com.airag.domain.identity.service.UnifiedIdentityProvider;
 import com.airag.domain.item.dto.CreateKnowledgeItemCommand;
 import com.airag.domain.model.service.ModelDomainService;
 import com.airag.domain.model.vo.ModelVO;
@@ -83,6 +85,7 @@ public class RagMcpToolService {
     private final ModelDomainService modelDomainService;
     private final GraphQueryUseCase graphQueryUseCase;
     private final TagUseCase tagUseCase;
+    private final UnifiedIdentityProvider identityProvider;
 
     public RagMcpToolService(SearchUseCase searchUseCase,
                              AskUseCase askUseCase,
@@ -94,7 +97,8 @@ public class RagMcpToolService {
                              RagAgent ragAgent,
                              ModelDomainService modelDomainService,
                              GraphQueryUseCase graphQueryUseCase,
-                             TagUseCase tagUseCase) {
+                             TagUseCase tagUseCase,
+                             UnifiedIdentityProvider identityProvider) {
         this.searchUseCase = searchUseCase;
         this.askUseCase = askUseCase;
         this.knowledgeItemQueryUseCase = knowledgeItemQueryUseCase;
@@ -106,6 +110,7 @@ public class RagMcpToolService {
         this.modelDomainService = modelDomainService;
         this.graphQueryUseCase = graphQueryUseCase;
         this.tagUseCase = tagUseCase;
+        this.identityProvider = identityProvider;
     }
 
     // ==================== 检索与问答 ====================
@@ -503,6 +508,9 @@ public class RagMcpToolService {
         ctx.setPriority(priority != null ? priority : "normal");
         ctx.setRelatedDocuments(relatedDocuments);
         ctx.setContext(context);
+        // 激活 AuthInfo：subject（平台传入的具体 user）+ actor（谁在执行）。
+        // callerSystem 工具参数仅作路由/统计；真正的隔离身份以认证 Token 为准。
+        ctx.setAuthInfo(buildAuthInfo(callerSystem));
 
         // 提交问题
         QuestionContext saved;
@@ -545,9 +553,11 @@ public class RagMcpToolService {
     public Map<String, Object> ragGetReply(
             @ToolParam(description = "问题唯一标识（必填），由 ragAsk 返回。格式 q_{callerSystem}_{timestamp}_{random}") String questionId) {
 
-        // 从 questionId 中提取 callerSystem，用于隔离校验
+        // 从 questionId 中提取 callerSystem，用于系统级路由校验
         String callerSystem = extractCallerSystemFromQuestionId(questionId);
-        ReplyQueryResult replyResult = ragAgent.getReply(questionId, callerSystem);
+        // 用户级隔离：以当前认证身份的 isolationKey 校验，防止同平台不同用户串接上下文
+        String isolationKey = currentIsolationKey(callerSystem);
+        ReplyQueryResult replyResult = ragAgent.getReply(questionId, callerSystem, isolationKey);
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("questionId", questionId);
@@ -615,6 +625,46 @@ public class RagMcpToolService {
             sb.append(parts[i]);
         }
         return sb.toString();
+    }
+
+    /**
+     * 从当前认证身份构造 AuthInfo（subject + actor）。
+     *
+     * <p>身份来自 CrossSystemAuthInterceptor 注入的 JWT：externalUserId 是平台传入的具体用户，
+     * actorType/actorId/delegationMode 描述执行者（真人/平台/数字员工）。若请求无认证身份
+     * （如内部直连），降级为 callerSystem + 空 subject，保持存量行为。</p>
+     */
+    private QuestionContext.AuthInfo buildAuthInfo(String callerSystem) {
+        UnifiedIdentity identity = identityProvider.getCurrentIdentity();
+        QuestionContext.AuthInfo auth = new QuestionContext.AuthInfo();
+        if (identity != null) {
+            auth.setSystemId(identity.getExternalSystemId() != null
+                    ? identity.getExternalSystemId() : callerSystem);
+            auth.setExternalUserId(identity.getExternalUserId());
+            auth.setInternalUserId(identity.getInternalUserId() != null
+                    ? String.valueOf(identity.getInternalUserId()) : null);
+            auth.setActorType(identity.getActorType());
+            auth.setActorId(identity.getActorId());
+            auth.setDelegationMode(identity.getDelegationMode());
+        } else {
+            // 无认证身份：保留存量语义（仅系统标识），不伪造 subject
+            auth.setSystemId(callerSystem);
+        }
+        return auth;
+    }
+
+    /** 当前请求身份的隔离键；无身份时返回 null（表示不做用户级校验，向后兼容）。 */
+    private String currentIsolationKey(String callerSystem) {
+        UnifiedIdentity identity = identityProvider.getCurrentIdentity();
+        if (identity == null || identity.getExternalUserId() == null) {
+            return null;
+        }
+        QuestionContext.AuthInfo auth = new QuestionContext.AuthInfo();
+        auth.setExternalUserId(identity.getExternalUserId());
+        auth.setActorType(identity.getActorType());
+        auth.setActorId(identity.getActorId());
+        auth.setDelegationMode(identity.getDelegationMode());
+        return auth.isolationKey();
     }
 
     // ==================== 模型管理 ====================

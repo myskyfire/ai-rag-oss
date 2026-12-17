@@ -1,5 +1,6 @@
 package com.airag.application.item;
 
+import com.airag.application.review.LifecycleReviewUseCase;
 import com.airag.domain.item.dto.CreateKnowledgeItemCommand;
 import com.airag.domain.item.dto.UpdateKnowledgeItemCommand;
 import com.airag.domain.item.service.KnowledgeItemDomainService;
@@ -28,6 +29,14 @@ public class KnowledgeItemWriteUseCase {
 
     private final KnowledgeItemDomainService knowledgeItemDomainService;
 
+    /** 删除审批入口：可选注入，缺席时退化为直接删除（兼容旧单测）。 */
+    private LifecycleReviewUseCase lifecycleReviewUseCase;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setLifecycleReviewUseCase(LifecycleReviewUseCase lifecycleReviewUseCase) {
+        this.lifecycleReviewUseCase = lifecycleReviewUseCase;
+    }
+
     public KnowledgeItemWriteUseCase(KnowledgeItemDomainService knowledgeItemDomainService) {
         this.knowledgeItemDomainService = knowledgeItemDomainService;
     }
@@ -36,6 +45,11 @@ public class KnowledgeItemWriteUseCase {
         LOGGER.info("【知识条目】创建上传对象 | kbId={} | itemTitle={} | knowledgeType={}",
                 command.getKbId(), command.getItemTitle(), command.getKnowledgeType());
         return knowledgeItemDomainService.createUploadedItem(command);
+    }
+
+    /** 上传前重复预检（方案乙前置硬卡）：只传 MD5，不传文件。 */
+    public Map<String, Object> checkDuplicate(Long kbId, String md5) {
+        return knowledgeItemDomainService.checkDuplicateByHash(kbId, md5);
     }
 
     public AsyncOperationResultVO createTextItem(CreateKnowledgeItemCommand command) {
@@ -51,6 +65,12 @@ public class KnowledgeItemWriteUseCase {
 
     public void deleteItem(Long itemId) {
         LOGGER.info("【知识条目】删除对象 | itemId={}", itemId);
+        if (lifecycleReviewUseCase != null) {
+            // 接入删除审批：团队开审批时先转 pending_delete 待裁决，否则直接删除（入口内部判断）
+            var result = lifecycleReviewUseCase.requestDelete(itemId);
+            LOGGER.info("【知识条目】删除请求处理完成 | itemId={} | result={}", itemId, result.to());
+            return;
+        }
         knowledgeItemDomainService.deleteItem(itemId);
     }
 
@@ -79,6 +99,14 @@ public class KnowledgeItemWriteUseCase {
     public AsyncOperationResultVO rollback(Long itemId, String versionNo) {
         LOGGER.info("【知识条目】回滚版本 | itemId={} | versionNo={}", itemId, versionNo);
         return knowledgeItemDomainService.rollbackItem(itemId, versionNo);
+    }
+
+    /**
+     * 取消尚未到点的版本排期。
+     */
+    public boolean cancelSchedule(Long itemId, String versionNo) {
+        LOGGER.info("【知识条目】取消版本排期 | itemId={} | versionNo={}", itemId, versionNo);
+        return knowledgeItemDomainService.cancelScheduledEffective(itemId, versionNo);
     }
 
     public AsyncOperationResultVO updateChunk(Long itemId, Long chunkId, String chunkText) {
