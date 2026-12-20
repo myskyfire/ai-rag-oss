@@ -186,3 +186,68 @@ async def test_registry_xmind_parser_via_bytes_interface() -> None:
     result = await parser.parse_bytes(_xmind_json_bytes(sheets), filename="x.xmind")
     assert "- R" in result["raw_text"]
     assert "- C" in result["raw_text"]
+
+
+# ============ 借鉴 WeKnora 的增强（结构保留 / 格式回退）============
+
+def test_xmind_corrupt_json_falls_back_to_xml() -> None:
+    """content.json 损坏时回退到包内 content.xml（借鉴 WeKnora）。"""
+    content_xml = (
+        '<xmap-content xmlns="urn:xmind:xmap:xmlns:content:2.0">'
+        '<sheet><title>回退大纲</title><topic><title>根</title>'
+        '<children><topics type="attached"><topic><title>子</title></topic>'
+        '</topics></children></topic></sheet></xmap-content>'
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("content.json", b"{broken json")
+        z.writestr("content.xml", content_xml)
+    result = ep.parse_xmind(buf.getvalue(), filename="fallback.xmind")
+
+    assert "# 回退大纲" in result["raw_text"]
+    assert "- 根" in result["raw_text"]
+    assert "- 子" in result["raw_text"]
+    assert result["xmind"]["content_format"] == "xml"
+
+
+def test_epub_keeps_markdown_structure_and_images() -> None:
+    """EPUB 章节标题转 Markdown、内嵌图片进入 embedded_images。"""
+    chapter = (
+        "<html><body><h1>第一章 开始</h1><p>正文段落。</p>"
+        "<table><tr><td>列A</td><td>列B</td></tr></table>"
+        "</body></html>"
+    ).encode("utf-8")
+    # 构造一个 1KB+ 的假 PNG（满足图片过滤阈值）
+    fake_png = b"\x89PNG\r\n\x1a\n" + b"x" * 2048
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("META-INF/container.xml",
+                   '<container><rootfiles><rootfile full-path="OEBPS/content.opf"/>'
+                   '</rootfiles></container>')
+        z.writestr("OEBPS/content.opf",
+                   '<package><manifest><item id="c1" href="ch1.xhtml"/>'
+                   '</manifest><spine><itemref idref="c1"/></spine></package>')
+        z.writestr("OEBPS/ch1.xhtml", chapter)
+        z.writestr("OEBPS/images/cover.png", fake_png)
+    result = ep.parse_epub(buf.getvalue(), filename="书.epub")
+
+    assert "# 第一章 开始" in result["raw_text"]
+    assert "正文段落。" in result["raw_text"]
+    assert "| 列A | 列B |" in result["raw_text"]  # 表格结构保留
+    assert len(result.get("embedded_images", [])) == 1
+    assert result["embedded_images"][0]["ext"] == "png"
+
+
+def test_html_to_text_keeps_headings_and_escapes_table_pipes() -> None:
+    """HTML→Markdown 保留标题层级，表格内裸 | 被转义避免串列。"""
+    html = (
+        "<html><body><h1>大标题</h1><h2>小标题</h2>"
+        "<p>一段正文</p><table><tr><th>名称</th><th>值</th></tr>"
+        "<tr><td>A|B</td><td>1</td></tr></table></body></html>"
+    )
+    result = ep._html_to_text(html)
+
+    assert "# 大标题" in result
+    assert "## 小标题" in result
+    assert "一段正文" in result
+    assert "A\\|B" in result  # 裸管道被转义

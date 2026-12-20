@@ -112,11 +112,11 @@ def _xmind_topic_from_xml(element: Element) -> dict:
     }
 
 
-def _xmind_read_content(raw: bytes) -> tuple[str, bytes]:
+def _xmind_read_content(raw: bytes, formats: tuple[str, ...] = ("json", "xml")) -> tuple[str, bytes]:
     """从 .xmind（zip）读取 content.json 或 content.xml。"""
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-            for fmt in ("json", "xml"):
+            for fmt in formats:
                 try:
                     info = archive.getinfo(f"content.{fmt}")
                 except KeyError:
@@ -167,16 +167,34 @@ def parse_xmind(raw: bytes, filename: str = "") -> dict:
         try:
             values = json.loads(payload)
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise ValueError("无效的 XMind content.json") from exc
-        if not isinstance(values, list):
-            raise ValueError("无效的 XMind content.json：期望 sheet 列表")
-        for value in values:
-            if not isinstance(value, dict):
-                continue
-            sheets.append({
-                "title": _clean_text(value.get("title")),
-                "root": _xmind_topic_from_json(value.get("rootTopic")),
-            })
+            # 借鉴 WeKnora：content.json 损坏时回退到包内的 content.xml。
+            try:
+                fmt, payload = _xmind_read_content(raw, ("xml",))
+            except ValueError:
+                raise ValueError("无效的 XMind content.json") from exc
+            values = None
+        if values is None:
+            # 已回退到 XML，走 XML 分支解析。
+            try:
+                root = ElementTree.fromstring(payload)
+            except ElementTree.ParseError as exc2:
+                raise ValueError("无效的 XMind content.xml") from exc2
+            for sheet in _xmind_children(root, "sheet"):
+                root_topic = _xmind_first_child(sheet, "topic")
+                sheets.append({
+                    "title": _xmind_element_text(_xmind_first_child(sheet, "title")),
+                    "root": _xmind_topic_from_xml(root_topic) if root_topic is not None else None,
+                })
+        else:
+            if not isinstance(values, list):
+                raise ValueError("无效的 XMind content.json：期望 sheet 列表")
+            for value in values:
+                if not isinstance(value, dict):
+                    continue
+                sheets.append({
+                    "title": _clean_text(value.get("title")),
+                    "root": _xmind_topic_from_json(value.get("rootTopic")),
+                })
     else:
         try:
             root = ElementTree.fromstring(payload)
@@ -238,17 +256,43 @@ def parse_csv(raw: bytes, filename: str = "") -> dict:
 
 
 def _html_to_text(html: str) -> str:
-    """复用已安装的 beautifulsoup4；缺失时正则兜底。"""
+    """HTML → Markdown，保留标题/表格/列表结构（借鉴 WeKnora MHTMLParser）。
+
+    结构保留对 RAG 有实际收益：标题层级供语义切块识别边界，表格转 GFM 后
+    单元格引用可被下游 tables 管线复用。markdownify 缺失时降级为纯文本，
+    绝不让结构增强变成解析失败。
+    """
     try:
-        from bs4 import BeautifulSoup
-        soup = BeautifulSoup(html, "html.parser")
-        for tag in soup(["script", "style"]):
+        from bs4 import BeautifulSoup, NavigableString
+        from markdownify import markdownify as md
+
+        soup = BeautifulSoup(html, "lxml")
+        # header/footer/nav 是网页导航噪声，移除以免污染正文（沿用原 HtmlParser 行为）。
+        for tag in soup(["script", "style", "noscript", "iframe", "nav", "footer", "header"]):
             tag.decompose()
-        return soup.get_text("\n", strip=True)
+        # GFM 表格单元格里的裸 | 会被当成列分隔，先转义避免串列。
+        for cell in soup.find_all(["td", "th"]):
+            for text in cell.find_all(string=True):
+                if type(text) is NavigableString and "|" in text:
+                    text.replace_with(text.replace("|", "\\|"))
+        converted = md(str(soup), heading_style="ATX")
+        # 折叠 3+ 连续空行为 2，保留代码块内的空行结构。
+        lines: list[str] = []
+        blank_run = 0
+        for line in converted.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+            if not line.strip():
+                blank_run += 1
+                if blank_run <= 2:
+                    lines.append("")
+            else:
+                blank_run = 0
+                lines.append(line)
+        return "\n".join(lines).strip()
     except ImportError:
+        # markdownify / bs4 缺失时降级纯文本，保证解析不中断。
         clean = re.sub(r"<script[^>]*>.*?</script>", "", html, flags=re.DOTALL | re.IGNORECASE)
         clean = re.sub(r"<style[^>]*>.*?</style>", "", clean, flags=re.DOTALL | re.IGNORECASE)
-        return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", clean)).strip()
+        return re.sub(r"[ \t]+", " ", re.sub(r"<[^>]+>", " ", clean)).strip()
 
 
 # ============ EPUB ============
@@ -287,20 +331,67 @@ def _epub_spine_order(archive: zipfile.ZipFile, names: list[str]) -> list[str]:
 
 
 def parse_epub(raw: bytes, filename: str = "") -> dict:
-    """解析 EPUB：按 spine 顺序抽取 XHTML 章节正文。"""
+    """解析 EPUB：按 spine 顺序抽取 XHTML 章节，保留 Markdown 结构 + 内嵌图片。"""
+    embedded_images: list[dict] = []
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
             names = [n for n in archive.namelist() if n.lower().endswith((".html", ".xhtml", ".htm"))]
             if not names:
                 raise ValueError("EPUB 中没有 HTML 章节")
             ordered = _epub_spine_order(archive, names)
-            parts = [_html_to_text(_decode_text(archive.read(n))) for n in ordered]
+            parts: list[str] = []
+            for chapter_no, name in enumerate(ordered, start=1):
+                body = _html_to_text(_decode_text(archive.read(name)))
+                if not body:
+                    continue
+                # 章节标题：正文已有开头 #/## 标题时不重复添加，仅在没有标题时
+                # 用文件名补一个，供下游切块识别章节边界。
+                has_own_heading = any(
+                    line.lstrip().startswith("# ") or line.lstrip().startswith("## ")
+                    for line in body.splitlines()[:5]
+                )
+                if has_own_heading:
+                    parts.append(body)
+                else:
+                    base = name.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+                    heading = re.sub(r"[_-]+", " ", base).strip().title() or f"第{chapter_no}章"
+                    parts.append(f"## {heading}\n\n{body}")
+
+            # 抽取内嵌图片（复用 PDF/PPT 的 embedded_images 下游链路）。
+            # 过滤极小图（图标/分隔线），限制数量防止超大画册拖垮 worker。
+            image_exts = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp")
+            img_count = 0
+            for name in archive.namelist():
+                if img_count >= 50:
+                    break
+                if not name.lower().endswith(image_exts):
+                    continue
+                try:
+                    info = archive.getinfo(name)
+                    if info.file_size < 1024 or info.file_size > MAX_CONTENT_BYTES:
+                        continue
+                    data = archive.read(name)
+                    if len(data) < 1024:
+                        continue
+                    embedded_images.append({
+                        "page": img_count + 1,
+                        "ext": name.rsplit(".", 1)[-1].lower(),
+                        "data": data,
+                        "width": 0,
+                        "height": 0,
+                    })
+                    img_count += 1
+                except (KeyError, OSError):
+                    continue
     except zipfile.BadZipFile as exc:
         raise ValueError("无效的 EPUB 压缩包") from exc
     text = "\n\n".join(p for p in parts if p)
     if not text:
         raise ValueError("EPUB 未抽取到正文")
-    return _doc(_title_of(filename, "EPUB 电子书"), text)
+    result = _doc(_title_of(filename, "EPUB 电子书"), text)
+    if embedded_images:
+        result["embedded_images"] = embedded_images
+    return result
 
 
 # ============ ODF (odt / ods / odp) ============

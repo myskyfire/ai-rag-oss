@@ -780,45 +780,22 @@ class HtmlParser(BaseParser):
         return await self._parse_html(html_text, title)
 
     async def _parse_html(self, html_text: str, title: str) -> dict:
+        # 结构保留：复用 extended_parsers 的 HTML→Markdown（markdownify + 表格管道转义），
+        # 与 EPUB/MHTML 共用同一转换逻辑，避免标题/表格/列表结构在入库时丢失。
+        # 借鉴 WeKnora HTMLParser/MHTMLParser 的结构保留做法。
+        from app.worker.ingest.extended_parsers import _html_to_text
+
         try:
             from bs4 import BeautifulSoup
 
-            soup = BeautifulSoup(html_text, "html.parser")
-
-            # 移除 script 和 style 元素
-            for tag in soup(["script", "style", "nav", "footer", "header"]):
-                tag.decompose()
-
-            # Try to get title from <title> tag
-            if soup.title and soup.title.string:
+            soup = BeautifulSoup(html_text, "lxml")
+            if soup.title and soup.title.string and soup.title.string.strip():
                 title = soup.title.string.strip()
-
-            # Extract text preserving basic structure
-            lines: list[str] = []
-            for tag in soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6"]):
-                level = int(tag.name[1])
-                prefix = "#" * level
-                text = tag.get_text(" ", strip=True)
-                if text:
-                    lines.append(f"{prefix} {text}")
-
-            # 获取 body 文本
-            body = soup.body if soup.body else soup
-            body_text = body.get_text("\n", strip=True)
-            lines.append(body_text)
-
-            full_text = "\n\n".join(lines)
-            return await self._build_document(full_text, title)
         except ImportError:
-            logger.error("beautifulsoup4 not installed")
-            # Fallback: 用基础正则去除 HTML 标签
-            import re
+            logger.debug("beautifulsoup4 未安装，跳过 HTML title 提取")
 
-            clean = re.sub(r"<script[^>]*>.*?</script>", "", html_text, flags=re.DOTALL | re.IGNORECASE)
-            clean = re.sub(r"<style[^>]*>.*?</style>", "", clean, flags=re.DOTALL | re.IGNORECASE)
-            clean = re.sub(r"<[^>]+>", " ", clean)
-            clean = re.sub(r"\s+", " ", clean).strip()
-            return await self._build_document(clean, title)
+        full_text = _html_to_text(html_text)
+        return await self._build_document(full_text, title)
 
     async def _build_document(self, full_text: str, title: str) -> dict:
         full_text = full_text.strip()
