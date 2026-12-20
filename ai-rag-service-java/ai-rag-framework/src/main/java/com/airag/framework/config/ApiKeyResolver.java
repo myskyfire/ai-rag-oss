@@ -26,6 +26,9 @@ import jakarta.annotation.PostConstruct;
  * <ul>
  *   <li>用户在前端填写明文 API Key，落库前由 {@link #encrypt(String)} 用 AES-GCM 加密，
  *       密文以 {@code ENC:} 前缀标识后存入 {@code kb_model.api_key_ref}；</li>
+ *   <li>配置 {@code RAG_SECRET_KEYRING} 后启用密钥轮换：新密文用
+ *       {@code ENC:v2:{keyId}:{base64}} 信封，按 keyId 从密钥环取密钥；历史 {@code ENC:}
+ *       密文仍用配置主密钥解密，老数据平滑兼容，详见 {@link SecretKeyRing}。</li>
  *   <li>查询接口一律不返回明文：{@code ModelVO.apiKeyRef} 加 {@code @JsonIgnore}，
  *       另以脱敏串 {@code apiKeyMasked} 告知前端"已配置"；</li>
  *   <li>编辑时留空表示不修改，只有填入新值才覆盖更新（只支持更换，不支持查看）。</li>
@@ -53,6 +56,9 @@ public class ApiKeyResolver {
 
     /** 密文前缀标识，用于区分加密值与历史明文/引用名 */
     public static final String CIPHER_PREFIX = "ENC:";
+
+    /** v2 信封前缀：ENC:v2:{keyId}:{base64(iv+cipher)}，支持密钥轮换 */
+    public static final String CIPHER_V2_PREFIX = "ENC:v2:";
 
     private static final String AES_ALGORITHM = "AES/GCM/NoPadding";
     private static final int GCM_TAG_BITS = 128;
@@ -108,17 +114,36 @@ public class ApiKeyResolver {
         if (plainKey.startsWith(CIPHER_PREFIX)) {
             return plainKey;
         }
+        SecretKeyRing ring = SecretKeyRingHolder.get();
+        if (ring != null && ring.isEnabled()) {
+            String keyId = ring.getActiveKeyId();
+            java.security.Key activeKey = new javax.crypto.spec.SecretKeySpec(ring.getActiveKey(), "AES");
+            return encryptWithKey(plainKey, activeKey, CIPHER_V2_PREFIX + keyId + ":");
+        }
+        // 未配置密钥环：保持历史行为（单密钥 ENC: 信封），零兼容风险
+        try {
+            return encryptWithKey(plainKey, buildKey(), CIPHER_PREFIX);
+        } catch (Exception e) {
+            LOGGER.error("Failed to encrypt API key: {}", e.getMessage());
+            throw new IllegalStateException("API Key 加密失败", e);
+        }
+    }
+
+    /**
+     * 用指定密钥加密，返回 prefix + base64(iv+cipher)。
+     */
+    private String encryptWithKey(String plainKey, java.security.Key key, String prefix) {
         try {
             byte[] iv = new byte[GCM_IV_BYTES];
             secureRandom.nextBytes(iv);
             Cipher cipher = Cipher.getInstance(AES_ALGORITHM);
-            cipher.init(Cipher.ENCRYPT_MODE, buildKey(), new GCMParameterSpec(GCM_TAG_BITS, iv));
+            cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, iv));
             byte[] cipherText = cipher.doFinal(plainKey.getBytes(StandardCharsets.UTF_8));
 
             byte[] payload = new byte[iv.length + cipherText.length];
             System.arraycopy(iv, 0, payload, 0, iv.length);
             System.arraycopy(cipherText, 0, payload, iv.length, cipherText.length);
-            return CIPHER_PREFIX + Base64.getEncoder().encodeToString(payload);
+            return prefix + Base64.getEncoder().encodeToString(payload);
         } catch (Exception e) {
             LOGGER.error("Failed to encrypt API key: {}", e.getMessage());
             throw new IllegalStateException("API Key 加密失败", e);
@@ -166,10 +191,46 @@ public class ApiKeyResolver {
 
     /**
      * 解密 {@code ENC:} 开头的密文。解密失败返回 null（不回退明文，避免泄露）。
+     *
+     * <p>公开给需要在 Java 侧读取凭据的场景（如团队 S3 存储后端的 AK/SK）。
+     * 非密文输入原样返回，兼容历史明文数据。</p>
      */
-    private String decrypt(String token) {
+    public String decrypt(String token) {
+        if (token == null || token.isBlank()) {
+            return token;
+        }
+        if (!token.startsWith(CIPHER_PREFIX)) {
+            return token;
+        }
+        return decryptCipher(token);
+    }
+
+    /** 内部解密实现，仅处理密文信封。 */
+    private String decryptCipher(String token) {
         try {
-            byte[] payload = Base64.getDecoder().decode(token.substring(CIPHER_PREFIX.length()));
+            java.security.Key key;
+            String base64;
+            if (token.startsWith(CIPHER_V2_PREFIX)) {
+                // v2 信封：ENC:v2:{keyId}:{base64}，按 keyId 从密钥环取历史密钥
+                int colon = token.indexOf(':', CIPHER_V2_PREFIX.length());
+                if (colon < 0) {
+                    LOGGER.warn("Malformed v2 encrypted API key: missing keyId separator");
+                    return null;
+                }
+                String keyId = token.substring(CIPHER_V2_PREFIX.length(), colon);
+                base64 = token.substring(colon + 1);
+                SecretKeyRing ring = SecretKeyRingHolder.get();
+                if (ring == null || !ring.keyIds().containsKey(keyId)) {
+                    LOGGER.warn("Unknown keyId in encrypted API key: keyId={}", keyId);
+                    return null;
+                }
+                key = new javax.crypto.spec.SecretKeySpec(ring.getKey(keyId), "AES");
+            } else {
+                // 历史 ENC: 信封：用配置的主密钥（保持旧数据可解）
+                base64 = token.substring(CIPHER_PREFIX.length());
+                key = buildKey();
+            }
+            byte[] payload = Base64.getDecoder().decode(base64);
             if (payload.length <= GCM_IV_BYTES) {
                 LOGGER.warn("Malformed encrypted API key: too short");
                 return null;
@@ -177,7 +238,7 @@ public class ApiKeyResolver {
             byte[] iv = Arrays.copyOfRange(payload, 0, GCM_IV_BYTES);
             byte[] cipherText = Arrays.copyOfRange(payload, GCM_IV_BYTES, payload.length);
             Cipher cipher = Cipher.getInstance(AES_ALGORITHM);
-            cipher.init(Cipher.DECRYPT_MODE, buildKey(), new GCMParameterSpec(GCM_TAG_BITS, iv));
+            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, iv));
             byte[] plain = cipher.doFinal(cipherText);
             return new String(plain, StandardCharsets.UTF_8);
         } catch (Exception e) {

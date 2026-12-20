@@ -141,12 +141,15 @@ class MyFormatParser(BaseParser):
 
 ### 4.1 MCP Client（本项目作为客户端挂载外部工具）
 
-- **配置层**：DB 动态配置（`external_mcp_server` 表），管理端 `/rag/mcp-client` CRUD，参照模型注册表；密钥列加密落库、不回显。
-- **总开关**：`RAG_MCP_CLIENT_ENABLED`（默认 `false`）；关闭时零连接、零开销。
+- **归属模型**：**团队级配置**（与 `kb_data_source` 同源）。`external_mcp_server` 带 `team_id`，唯一键 `(team_id, server_id)`；各团队只维护自己的外部工具集，A 团队的工具绝不出现在 B 团队的会话里。这也是后续 Agent 能力沿用的归属粒度。
+- **配置层**：DB 动态配置，团队视角「MCP 服务」页（`/mcp/list`）+ 管理端 `/rag/mcp-client` CRUD；接口不接收 teamId，一律从登录态取当前工作空间，团队 ADMIN+（owner/admin）可管。密钥列加密落库、不回显。
+- **总开关**：`RAG_MCP_CLIENT_ENABLED`（默认 `false`，运维级）；关闭时零连接、零开销。
 - **协议**：Streamable HTTP（`HttpClientStreamableHttpTransport` → `McpClient.sync` → `SyncMcpToolCallbackProvider`），复用 Spring AI 2.1.0 已有依赖，无新增 Maven 依赖。
-- **接入点**：`ChatbotToolConfig.chatbotTools()` 用 `ToolCallbackProvider.from(...)` 合并本地 `@Tool` 与外部工具；以 lambda 形式延迟解析，首次问答才连接，不拖慢启动。
-- **降级**：单个 server 连接失败只记状态并跳过，不影响其他 server 与主链路；配置版本变化时自动重连；开关/异常一律降级为空工具数组。
-- **运维**：支持"重连"（强制刷新）与"列出外部工具"；`rag.mcp.client.connect-timeout-ms` 控制连接超时。
+- **接入点**：`ChatbotToolConfig.chatbotTools()` 的 lazy provider 从 `ChatbotTeamContext`（SSE 线程 ThreadLocal）读当前团队，`ExternalMcpClientManager.externalToolCallbacks(teamId)` 只返回该团队工具并合并本地 `@Tool`。控制器在 HTTP 线程取 teamId 显式传入推理线程（登录态不跨线程），工具在 `executeStream` 同步阶段固化成数组，避免异步链丢失上下文。
+- **缓存隔离**：`ExternalMcpClientManager` 按 teamId 分桶（`TeamBucket`），连接与工具缓存、配置版本均按团队独立；A 团队改配置只触发 A 团队重连。teamId 为 null（旧 admin 身份）返回空工具集，不做全量聚合。
+- **降级**：单个 server 连接失败只记状态并跳过，不影响其他 server 与主链路；开关/异常一律降级为空工具数组。
+- **运维**：支持"重连"（强制刷新本团队）与"连接状态"；`rag.mcp.client.connect-timeout-ms` 控制连接超时。
+- **迁移**：`V1.70.0__mcp_server_team_scope.sql`（表不存在则建带 team_id 的完整表，存在则幂等补列 + 唯一键改复合键）。
 
 ### 4.2 出站 Webhook / 事件订阅
 

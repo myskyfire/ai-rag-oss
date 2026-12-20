@@ -11,9 +11,12 @@ import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.validation.BindException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.server.ResponseStatusException;
@@ -68,11 +71,18 @@ public class GlobalExceptionHandler {
     /**
      * 处理参数校验异常。
      *
+     * <p>覆盖三类：请求体校验（MethodArgumentNotValid/BindException）、
+     * 约束与非法实参（ConstraintViolation/IllegalArgumentException）、
+     * 以及 Spring MVC 绑定阶段的参数缺失/类型不匹配/请求体 JSON 解析失败
+     * （MissingServletRequestParameter/MethodArgumentTypeMismatch/HttpMessageNotReadable）。
+     * 后三者此前落入兜底 handler 被误报为 500，实际应返回 400。</p>
+     *
      * @param exception 参数校验异常
      * @return 统一错误响应
      */
     @ExceptionHandler({MethodArgumentNotValidException.class, BindException.class, ConstraintViolationException.class,
-            IllegalArgumentException.class})
+            IllegalArgumentException.class, MissingServletRequestParameterException.class,
+            MethodArgumentTypeMismatchException.class, HttpMessageNotReadableException.class})
     public ResponseEntity<ApiResponse<Void>> handleValidationException(Exception exception) {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                 .contentType(MediaType.APPLICATION_JSON)

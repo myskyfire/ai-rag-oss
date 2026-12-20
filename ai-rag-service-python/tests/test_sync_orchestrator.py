@@ -1,5 +1,5 @@
 import pytest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 from app.worker.sync.sync_orchestrator import SyncOrchestrator
 
@@ -181,17 +181,23 @@ async def test_同步结果不回显持久化对象的潜在敏感字段():
 @pytest.mark.anyio
 async def test_飞书同步无内联条目时应委托连接器拉取():
     database = 内存数据库()
-    worker = SyncOrchestrator(database)
-    worker._fetch_via_feishu = AsyncMock(return_value=[
-        {
-            "knowledgeType": "document", "kbId": "kb-1", "itemTitle": "飞书文档",
-            "contentText": "正文", "sourceType": "feishu", "sourceRef": "doc-2",
-        }
-    ])
+    from app.worker.sync.base_connector import SyncItem
+
+    adapter = AsyncMock()
+    adapter.CAPABILITIES = frozenset({"syncable"})
+    adapter.fetch_sync_items.return_value = [
+        SyncItem(kb_id=1, item_title="飞书文档", content_text="正文",
+                 source_type="feishu", source_ref="doc-2")
+    ]
+    registry = MagicMock()
+    registry.contains.return_value = True
+    registry.get.return_value = adapter
+    worker = SyncOrchestrator(database, connector_registry=registry)
 
     result = await worker.run_sync({"task_code": "SYNC-2", "payload": {"sourceType": "feishu"}})
 
-    worker._fetch_via_feishu.assert_awaited_once()
+    adapter.fetch_sync_items.assert_awaited_once()
+    registry.get.assert_called_once_with("feishu")
     assert result["syncedCount"] == 1
     assert len(database.pending) == 4
 

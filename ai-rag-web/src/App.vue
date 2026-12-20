@@ -5,14 +5,14 @@
 </template>
 
 <script setup>
-// 沉稳专业工具风：全局主题 token 收敛一处，避免各页面散落亮蓝与炫色
+// 知源品牌风：全局主题 token 收敛一处，与登录/注册页墨绿主色保持一致
 const theme = {
   token: {
-    colorPrimary: '#2f5c8f',
-    colorPrimaryHover: '#3a6da6',
-    colorPrimaryActive: '#264c78',
-    colorInfo: '#2f5c8f',
-    colorLink: '#2f5c8f',
+    colorPrimary: '#2f6b52',
+    colorPrimaryHover: '#275a44',
+    colorPrimaryActive: '#1f4937',
+    colorInfo: '#2f6b52',
+    colorLink: '#2f6b52',
     colorText: '#1f2733',
     colorTextSecondary: '#4a5568',
     colorTextTertiary: '#7a869a',
@@ -27,11 +27,11 @@ const theme = {
   },
   components: {
     Menu: {
-      itemSelectedBg: '#264c78',
-      itemHoverBg: '#2f5c8f',
+      itemSelectedBg: '#eaf3ee',
+      itemHoverBg: '#f0f6f2',
       darkItemBg: '#1f2733',
       darkSubMenuItemBg: '#1a212b',
-      darkItemSelectedBg: '#2f5c8f',
+      darkItemSelectedBg: '#2f6b52',
     },
     Button: {
       primaryShadow: 'none',

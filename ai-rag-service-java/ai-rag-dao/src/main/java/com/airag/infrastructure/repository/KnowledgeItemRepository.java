@@ -1020,32 +1020,55 @@ public class KnowledgeItemRepository {
         if (kbId == null) {
             return 0L;
         }
+        return sumStorageBytesOfFiles(fileIdsOfKb(java.util.Collections.singletonList(kbId)));
+    }
+
+    /**
+     * 统计一批知识库占用的存储字节数（团队维度汇总用）。
+     *
+     * <p>口径与 {@link #sumStorageBytesByKbId(Long)} 一致：{@code is_deleted=0} 的条目
+     * 关联的 {@code kb_file_asset.file_size} 之和，已软删除条目不占配额。fileId 去重，
+     * 同一物理文件被多个 KB 引用时只算一次——中台按实际存储计费，不能重复计量。</p>
+     *
+     * @param kbIds 知识库 ID 列表；为空返回 0
+     * @return 字节数
+     */
+    public long sumStorageBytesByKbIds(List<Long> kbIds) {
+        if (kbIds == null || kbIds.isEmpty()) {
+            return 0L;
+        }
+        return sumStorageBytesOfFiles(fileIdsOfKb(kbIds));
+    }
+
+    /** 取一批 KB 下未删除条目的 fileId（去重）。 */
+    private List<Long> fileIdsOfKb(List<Long> kbIds) {
         List<KnowledgeItemEntity> items = knowledgeItemMapper.selectList(
                 new LambdaQueryWrapper<KnowledgeItemEntity>()
                         .select(KnowledgeItemEntity::getFileId)
-                        .eq(KnowledgeItemEntity::getKbId, kbId)
+                        .in(KnowledgeItemEntity::getKbId, kbIds)
                         .eq(KnowledgeItemEntity::getIsDeleted, Integer.valueOf(0))
                         .isNotNull(KnowledgeItemEntity::getFileId));
-        if (items.isEmpty()) {
-            return 0L;
-        }
-        List<Long> fileIds = new ArrayList<Long>();
+        java.util.LinkedHashSet<Long> distinct = new java.util.LinkedHashSet<Long>();
         for (KnowledgeItemEntity item : items) {
             if (item.getFileId() != null) {
-                fileIds.add(item.getFileId());
+                distinct.add(item.getFileId());
             }
         }
+        return new ArrayList<Long>(distinct);
+    }
+
+    /** 按 fileId 分批聚合 file_size，避免超长 IN 列表。 */
+    private long sumStorageBytesOfFiles(List<Long> fileIds) {
         if (fileIds.isEmpty()) {
             return 0L;
         }
-        // 按 fileId 分批聚合，避免大 KB 拼出超长 IN 列表
         long total = 0L;
         int batchSize = 500;
         for (int from = 0; from < fileIds.size(); from += batchSize) {
             int to = Math.min(from + batchSize, fileIds.size());
             List<Long> batch = fileIds.subList(from, to);
-            QueryWrapper<FileAssetEntity> wrapper = new QueryWrapper<FileAssetEntity>();            wrapper.select("COALESCE(SUM(file_size), 0) AS total_bytes")
-                    .in("id", batch);
+            QueryWrapper<FileAssetEntity> wrapper = new QueryWrapper<FileAssetEntity>();
+            wrapper.select("COALESCE(SUM(file_size), 0) AS total_bytes").in("id", batch);
             List<Map<String, Object>> rows = fileAssetMapper.selectMaps(wrapper);
             if (rows != null && !rows.isEmpty()) {
                 Object value = rows.get(0).get("total_bytes");

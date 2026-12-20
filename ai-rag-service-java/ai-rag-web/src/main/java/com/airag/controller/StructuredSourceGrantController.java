@@ -36,7 +36,7 @@ public class StructuredSourceGrantController {
 
     @GetMapping
     public ApiResponse<List<Map<String, Object>>> list() {
-        if (!PermissionHelper.isAdmin()) {
+        if (!PermissionHelper.isTeamAdmin()) {
             return ApiResponse.fail(ErrorCodes.FORBIDDEN, "仅管理员可操作", TraceIdHolder.getOrCreate());
         }
         List<Map<String, Object>> result = grantRepository.listAll().stream().map(this::toView).toList();
@@ -45,7 +45,7 @@ public class StructuredSourceGrantController {
 
     @PostMapping
     public ApiResponse<Map<String, Object>> grant(@RequestBody Map<String, Object> body) {
-        if (!PermissionHelper.isAdmin()) {
+        if (!PermissionHelper.isTeamAdmin()) {
             return ApiResponse.fail(ErrorCodes.FORBIDDEN, "仅管理员可操作", TraceIdHolder.getOrCreate());
         }
         StructuredSourceGrantEntity entity = new StructuredSourceGrantEntity();
@@ -64,7 +64,7 @@ public class StructuredSourceGrantController {
 
     @PostMapping("/{id}/enabled")
     public ApiResponse<Map<String, Object>> setEnabled(@PathVariable Long id, @RequestBody Map<String, Object> body) {
-        if (!PermissionHelper.isAdmin()) {
+        if (!PermissionHelper.isTeamAdmin()) {
             return ApiResponse.fail(ErrorCodes.FORBIDDEN, "仅管理员可操作", TraceIdHolder.getOrCreate());
         }
         StructuredSourceGrantEntity entity = grantRepository.findById(id);
@@ -78,7 +78,7 @@ public class StructuredSourceGrantController {
 
     @DeleteMapping("/{id}")
     public ApiResponse<Void> revoke(@PathVariable Long id) {
-        if (!PermissionHelper.isAdmin()) {
+        if (!PermissionHelper.isTeamAdmin()) {
             return ApiResponse.fail(ErrorCodes.FORBIDDEN, "仅管理员可操作", TraceIdHolder.getOrCreate());
         }
         grantRepository.delete(id);

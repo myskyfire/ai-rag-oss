@@ -76,6 +76,43 @@ public class ChatSessionRepository {
     }
 
     /**
+     * 首句占位：仅当标题仍为默认值（空 / 新对话 / 新会话）时才写入。
+     *
+     * <p>若用户在发首条消息前已手动改名，本方法返回 0 行，自动标题流程整体跳过，
+     * 保证用户意图优先。</p>
+     *
+     * @return 影响行数（1=写入占位成功，0=用户已改名）
+     */
+    public int updateTitleIfUntouched(String sessionId, String newTitle) {
+        return chatSessionMapper.update(null,
+            new LambdaUpdateWrapper<ChatSessionEntity>()
+                .eq(ChatSessionEntity::getSessionId, sessionId)
+                .and(w -> w.isNull(ChatSessionEntity::getTitle)
+                    .or().eq(ChatSessionEntity::getTitle, "")
+                    .or().eq(ChatSessionEntity::getTitle, "新对话")
+                    .or().eq(ChatSessionEntity::getTitle, "新会话"))
+                .set(ChatSessionEntity::getTitle, newTitle)
+                .set(ChatSessionEntity::getUpdatedAt, LocalDateTime.now()));
+    }
+
+    /**
+     * CAS 更新标题：仅当当前标题等于 expectedTitle 时才写入 newTitle。
+     *
+     * <p>用于会话自动标题：首句占位 -> LLM 改写两步之间，若用户手动改了名，
+     * 当前标题已不等于占位值，本方法返回 0 行，从而保证"用户改名永不被自动覆盖"。</p>
+     *
+     * @return 影响行数（1=更新成功，0=期间被改过）
+     */
+    public int updateTitleIfCurrent(String sessionId, String expectedTitle, String newTitle) {
+        return chatSessionMapper.update(null,
+            new LambdaUpdateWrapper<ChatSessionEntity>()
+                .eq(ChatSessionEntity::getSessionId, sessionId)
+                .eq(ChatSessionEntity::getTitle, expectedTitle)
+                .set(ChatSessionEntity::getTitle, newTitle)
+                .set(ChatSessionEntity::getUpdatedAt, LocalDateTime.now()));
+    }
+
+    /**
      * 原子递增消息计数（SQL 层面 UPDATE SET message_count = message_count + 1）。
      */
     public void incrementMessageCount(String sessionId) {

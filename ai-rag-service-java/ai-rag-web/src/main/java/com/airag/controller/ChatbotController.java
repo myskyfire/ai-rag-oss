@@ -91,15 +91,18 @@ public class ChatbotController {
         if (userId == null) {
             throw new RuntimeException("用户未登录");
         }
+        // 登录态不跨 SSE 线程：在 HTTP 线程取当前工作空间 teamId，显式传入推理线程，
+        // 供工具注册只挂载该团队的外部 MCP 工具（旧 admin 身份为 null，不挂载任何外部工具）
+        Long teamId = PermissionHelper.getCurrentUserTeamId();
 
-        log.info("【聊天机器人】SSE流式对话开始 | sessionId={} | userId={} | msgLen={} | modelCode={}",
-                sessionId, userId, message != null ? message.length() : 0, modelCode);
+        log.info("【聊天机器人】SSE流式对话开始 | sessionId={} | userId={} | teamId={} | msgLen={} | modelCode={}",
+                sessionId, userId, teamId, message != null ? message.length() : 0, modelCode);
 
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
 
         // 在独立线程中执行流式推理（ChatClient.stream() 是 Reactor 异步调用）
         streamExecutor.execute(() -> {
-            chatbotAgent.executeStream(sessionId, message, String.valueOf(userId), modelCode, emitter);
+            chatbotAgent.executeStream(sessionId, message, String.valueOf(userId), teamId, modelCode, emitter);
         });
 
         // 客户端断开连接时的清理回调

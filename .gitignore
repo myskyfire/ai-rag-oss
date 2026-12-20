@@ -63,6 +63,16 @@ career-material/
 ai-rag-web/dist-*/
 ai-rag-web/dist_verify_*/
 ai-rag-web/html-verify-*/
+ai-rag-web/html_*_verify/
+ai-rag-web/prototype/
+
+# 浏览器自动化验证 profile（体积大、纯临时）
+ai-rag-web/_cdp_*/
+
+# UI 验证截图 / 原型草稿（根目录，src 内无正规图片资源）
+ai-rag-web/*.png
+ai-rag-web/*.miora
+/*.miora
 
 # 工作区本地记忆与代理数据
 .workbuddy/

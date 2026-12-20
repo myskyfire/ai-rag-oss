@@ -3,6 +3,8 @@ package com.airag.infrastructure.repository;
 import com.airag.infrastructure.entity.UserEntity;
 import com.airag.infrastructure.mapper.UserMapper;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import java.util.ArrayList;
+import java.util.List;
 import org.springframework.stereotype.Repository;
 
 /** 平台用户仓储。 */
@@ -61,6 +63,21 @@ public class UserRepository {
         }
         UserEntity user = findById(userId);
         return user != null && user.getIsPlatformAdmin() != null && user.getIsPlatformAdmin() == 1;
+    }
+
+    /** 查所有平台超级管理员的 userId（用于额度扩容申请提交通知）。 */
+    public List<Long> listPlatformAdminIds() {
+        List<UserEntity> admins = userMapper.selectList(new LambdaQueryWrapper<UserEntity>()
+                .eq(UserEntity::getIsPlatformAdmin, 1));
+        List<Long> ids = new ArrayList<>();
+        if (admins != null) {
+            for (UserEntity u : admins) {
+                if (u.getId() != null) {
+                    ids.add(u.getId());
+                }
+            }
+        }
+        return ids;
     }
 
     public boolean existsByUserName(String userName) {

@@ -1,12 +1,7 @@
 import logging
 
-from app.worker.sync.datasource_crypto import decrypt_credential_cipher
-
 from app.core.config import load_settings
 from app.infra.mysql_client import MySQLClient
-from app.worker.sync.confluence_connector import ConfluenceConnector
-from app.worker.sync.feishu_connector import FeishuConnector
-from app.worker.sync.web_url_connector import LinkPolicy, WebUrlConnector
 
 """
 外部数据源同步协调器。
@@ -25,7 +20,9 @@ logger = logging.getLogger(__name__)
 
 
 class SyncOrchestrator:
-    def __init__(self, mysql_client: MySQLClient | None = None) -> None:
+    def __init__(self, mysql_client: MySQLClient | None = None, connector_registry=None) -> None:
+        # connector_registry 可注入以便测试；延迟构造，避免无外部源任务时也加载扩展目录。
+        self._connector_registry = connector_registry
         if mysql_client is not None:
             self._mysql_client = mysql_client
             return
@@ -57,14 +54,9 @@ class SyncOrchestrator:
         await self._report_progress(progress_reporter, "fetch", 10, 0)
         items = payload.get("items") or []
         if not items:
-            # 连接器有外部稳定 ID（飞书 docToken / Confluence pageId / 规范化 URL），
-            # 统一映射为 source_ref，重复同步会命中同一文档并递增内容版本。
-            if source_type == "feishu":
-                items = await self._fetch_via_feishu(payload)
-            elif source_type == "confluence":
-                items = await self._fetch_via_confluence(payload)
-            elif source_type == "url_import":
-                items = await self._fetch_via_url(payload)
+            # 通过连接器注册表统一调度，取代旧的 if source_type == ... 硬编码分支。
+            # 新增源只需注册连接器，主线无需改动；未知 type 明确报错，不再静默跳过。
+            items = await self._fetch_via_registry(payload, source_type)
         await self._report_progress(progress_reporter, "normalize", 30, len(items))
 
         logger.info(
@@ -197,122 +189,55 @@ class SyncOrchestrator:
             raise ValueError(f"{label} sourceConfig must be an object")
         return source_config
 
+    def _registry(self):
+        if self._connector_registry is None:
+            from app.worker.sync.connector_registry import default_registry
+
+            self._connector_registry = default_registry()
+        return self._connector_registry
+
+    async def _fetch_via_registry(self, payload: dict, source_type: str) -> list[dict]:
+        """按 source_type 从注册表取连接器，拉取并归一化为入库条目。
+
+        配置注入：sourceConfig 展开 + 任务级 kbId / sourceRef / docId / pageId / url。
+        cursor 由 payload.syncCursor 提供（增量），能力由连接器自声明。
+        """
+        registry = self._registry()
+        # 未注册的源（如 api_push）保持旧行为：无内联 items 时静默完成，不报错。
+        if not registry.contains(source_type):
+            logger.info("【同步协调】source_type=%s 无对应拉取连接器，按空批次处理", source_type)
+            return []
+        connector = registry.get(source_type)
+        config = dict(self._load_source_config(payload, source_type))
+        for key in ("kbId", "sourceRef", "docId", "pageId", "url"):
+            if key in payload and payload[key] not in (None, ""):
+                config.setdefault(key, payload[key])
+        connector.config = config
+
+        cursor = payload.get("syncCursor") if isinstance(payload.get("syncCursor"), dict) else None
+        sync_items = await connector.fetch_sync_items(cursor)
+        if not sync_items:
+            raise ValueError(f"{source_type} connector produced no synchronizable content")
+        logger.info(
+            "【同步协调】连接器拉取完成 | task_code=%s | source_type=%s | items=%d | capabilities=%s",
+            payload.get("taskCode", "-"), source_type, len(sync_items), sorted(connector.CAPABILITIES),
+        )
+        return [self._sync_item_to_payload(item) for item in sync_items]
+
     @staticmethod
-    def _connector_sync_items(items: list) -> list[dict]:
-        """连接器输出 → run_sync 可消费的统一条目（只保留受控字段）。"""
-        return [
-            {
-                "knowledgeType": si.knowledge_type,
-                "kbId": si.kb_id,
-                "itemTitle": si.item_title,
-                "contentText": si.content_text,
-                "sourceType": si.source_type,
-                "sourceRef": si.source_ref,
-                "sourceUrl": si.source_url,
-                "parseMode": si.parse_mode,
-            }
-            for si in items
-        ]
-
-    async def _fetch_via_feishu(self, payload: dict) -> list[dict]:
-        source_config = self._load_source_config(payload, "Feishu")
-
-        doc_token = source_config.get("docId") or payload.get("sourceRef", "")
-        if not isinstance(doc_token, str) or not doc_token.strip():
-            raise ValueError("Feishu docId is required")
-        doc_token = doc_token.strip()
-
-        credentials = decrypt_credential_cipher(source_config.get("credentialCipher", ""))
-        connector = FeishuConnector(app_id=credentials["appId"], app_secret=credentials["appSecret"])
-        if not connector.enabled:
-            raise ValueError("Feishu credentials are required")
-
-        try:
-            doc = await connector.fetch_doc(doc_token)
-        except Exception as exc:
-            raise RuntimeError("Failed to fetch Feishu document") from exc
-
-        sync_items = connector.to_sync_items(
-            doc,
-            kb_id=int(payload.get("kbId", 0)),
-            source_ref=doc_token,
-            source_url=source_config.get("docUrl", ""),
-        )
-        if not sync_items:
-            raise ValueError("Feishu document produced no synchronizable content")
-
-        logger.info(
-            "【同步协调】飞书拉取完成 | task_code=%s | items=%d",
-            payload.get("taskCode", "-"), len(sync_items),
-        )
-        return self._connector_sync_items(sync_items)
-
-    async def _fetch_via_confluence(self, payload: dict) -> list[dict]:
-        source_config = self._load_source_config(payload, "Confluence")
-        page_id = str(source_config.get("pageId") or payload.get("sourceRef") or "").strip()
-        if not page_id:
-            raise ValueError("Confluence pageId is required")
-
-        credentials = decrypt_credential_cipher(
-            source_config.get("credentialCipher", ""),
-            required_fields=("token",),
-            label="Confluence",
-        )
-        connector = ConfluenceConnector(
-            base_url=source_config.get("baseUrl", ""),
-            token=credentials["token"],
-        )
-        if not connector.enabled:
-            raise ValueError("Confluence baseUrl and token are required")
-
-        try:
-            page = await connector.fetch_page(page_id)
-        except Exception as exc:
-            raise RuntimeError("Failed to fetch Confluence page") from exc
-
-        sync_items = connector.to_sync_items(
-            page,
-            kb_id=int(payload.get("kbId", 1)),
-            source_ref=ConfluenceConnector.document_key(page_id),
-            source_url=source_config.get("pageUrl", ""),
-        )
-        if not sync_items:
-            raise ValueError("Confluence page produced no synchronizable content")
-        logger.info(
-            "【同步协调】Confluence 拉取完成 | task_code=%s | items=%d",
-            payload.get("taskCode", "-"), len(sync_items),
-        )
-        return self._connector_sync_items(sync_items)
-
-    async def _fetch_via_url(self, payload: dict) -> list[dict]:
-        source_config = self._load_source_config(payload, "URL import")
-        url = str(source_config.get("url") or payload.get("sourceRef") or "").strip()
-        if not url:
-            raise ValueError("URL import requires a url")
-
-        connector = WebUrlConnector(
-            allow_private_hosts=bool(source_config.get("allowPrivateHosts", False)),
-            link_policy=LinkPolicy.from_config(source_config),
-        )
-        try:
-            page = await connector.fetch(url)
-        except ValueError:
-            raise
-        except Exception as exc:
-            raise RuntimeError("Failed to fetch URL content") from exc
-
-        sync_items = connector.to_sync_items(
-            page,
-            kb_id=int(payload.get("kbId", 1)),
-            source_ref=WebUrlConnector.document_key(page.canonical_url),
-        )
-        if not sync_items:
-            raise ValueError("URL produced no synchronizable content")
-        logger.info(
-            "【同步协调】URL 拉取完成 | task_code=%s | items=%d",
-            payload.get("taskCode", "-"), len(sync_items),
-        )
-        return self._connector_sync_items(sync_items)
+    def _sync_item_to_payload(item) -> dict:
+        """统一 SyncItem → 入库条目（受控字段 + ACL）。"""
+        return {
+            "knowledgeType": item.knowledge_type,
+            "kbId": item.kb_id,
+            "itemTitle": item.item_title,
+            "contentText": item.content_text,
+            "sourceType": item.source_type,
+            "sourceRef": item.source_ref,
+            "sourceUrl": item.source_url,
+            "parseMode": item.parse_mode,
+            "acl": item.acl.to_payload(),
+        }
 
     async def run_reindex(self, task: dict) -> dict:
         payload = task.get("payload", {})

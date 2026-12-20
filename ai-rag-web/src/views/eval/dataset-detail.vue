@@ -1,5 +1,6 @@
 <template>
   <div class="eval-dataset-detail-page">
+    <PageBackButton fallback="/eval/dataset" />
     <!-- 面包屑 -->
     <a-breadcrumb style="margin-bottom: 16px">
       <a-breadcrumb-item>
@@ -226,6 +227,7 @@ import { ref, reactive, computed, onMounted } from "vue";
 import { useRoute } from "vue-router";
 import { message } from "ant-design-vue";
 import { getEvalDatasetDetail, getEvalCaseList, addEvalCase, addEvalCaseLabel } from "@/api";
+import PageBackButton from "@/components/PageBackButton.vue";
 
 const route = useRoute();
 const datasetId = route.params.datasetId;

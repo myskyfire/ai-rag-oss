@@ -1,5 +1,6 @@
 <template>
   <div class="relationship-source-page">
+    <PageBackButton fallback="/kb/list" />
     <a-breadcrumb style="margin-bottom: 16px">
       <a-breadcrumb-item><router-link to="/kb/list">知识库管理</router-link></a-breadcrumb-item>
       <a-breadcrumb-item><router-link :to="`/kb/${kbId}/detail`">知识库配置</router-link></a-breadcrumb-item>
@@ -136,6 +137,7 @@ import { computed, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
 import { message } from "ant-design-vue";
 import { getRelationshipSources, rerunRelationshipSource, syncRelationshipSource, validateRelationshipSource } from "@/api";
+import PageBackButton from "@/components/PageBackButton.vue";
 
 const route = useRoute();
 const kbId = String(route.params.kbId);

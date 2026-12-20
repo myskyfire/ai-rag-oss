@@ -66,6 +66,9 @@ public class AskController {
         command.setConversationId(request.getConversationId());
         command.setImageBase64(request.getImageBase64());
         command.setImageMime(request.getImageMime());
+        command.setImages(request.getImages());
+        command.setImageMode(request.getImageMode());
+        command.setOcrEnabled(request.getOcrEnabled());
         AskResponse response = askUseCase.ask(command);
         LOGGER.info("【问答】问答完成 | answerLength={} | searchOnly={}",
                 response.getAnswer() != null ? response.getAnswer().length() : 0,
@@ -74,7 +77,40 @@ public class AskController {
     }
 
     /**
-     * SSE 流式问答（ask_stream）。
+     * SSE 流式问答（POST 版，支持图文/多图/OCR 模式）。
+     *
+     * <p>与 {@link #ask(AskRequest)} 共用同一请求体与管线，仅答案以 SSE 增量推送。
+     * 事件类型：text（delta）/ references（hits）/ done（queryLogId + usage）/ error（message）。</p>
+     */
+    @PostMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter streamPost(@Valid @RequestBody AskRequest request) {
+        LOGGER.info("【问答】POST SSE流式问答开始 | query={} | images={} | imageMode={}",
+                request.getQuery(), request.getImages() == null ? 0 : request.getImages().size(),
+                request.getImageMode());
+        AskCommand command = new AskCommand();
+        command.setQuery(request.getQuery());
+        command.setKbIds(request.getKbIds());
+        command.setTopK(request.getTopK());
+        command.setContextLimit(request.getContextLimit());
+        command.setNeedSearchOnly(request.getNeedSearchOnly());
+        command.setNeedReferences(request.getNeedReferences() != null ? request.getNeedReferences() : Boolean.TRUE);
+        command.setSearchOverrides(request.getSearchOverrides());
+        command.setConversationId(request.getConversationId());
+        command.setImageBase64(request.getImageBase64());
+        command.setImageMime(request.getImageMime());
+        command.setImages(request.getImages());
+        command.setImageMode(request.getImageMode());
+        command.setOcrEnabled(request.getOcrEnabled());
+
+        SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
+        streamExecutor.execute(() -> askUseCase.askStream(command, emitter));
+        emitter.onTimeout(emitter::complete);
+        emitter.onError(e -> LOGGER.warn("ask_stream_post emitter error", e));
+        return emitter;
+    }
+
+    /**
+     * SSE 流式问答（ask_stream，GET 兼容端点）。
      *
      * <p>事件类型：text（delta）/ references（hits）/ done（queryLogId + usage）/ error（message）。</p>
      *

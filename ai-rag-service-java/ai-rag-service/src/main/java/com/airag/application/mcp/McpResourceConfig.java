@@ -14,6 +14,7 @@ import com.airag.domain.kb.vo.KnowledgeBaseDetailVO;
 import com.airag.domain.kb.vo.KnowledgeBaseSummaryVO;
 import com.airag.domain.search.dto.SearchRequest;
 import com.airag.domain.search.vo.SearchResponse;
+import com.airag.infrastructure.entity.ApiKeyScope;
 import io.modelcontextprotocol.server.McpServerFeatures;
 import io.modelcontextprotocol.server.McpSyncServerExchange;
 import io.modelcontextprotocol.spec.McpSchema;
@@ -49,7 +50,8 @@ public class McpResourceConfig {
             KnowledgeItemQueryUseCase knowledgeItemQueryUseCase,
             KnowledgeItemWriteUseCase knowledgeItemWriteUseCase,
             FaqUseCase faqUseCase,
-            KnowledgeBaseQueryUseCase knowledgeBaseQueryUseCase) {
+            KnowledgeBaseQueryUseCase knowledgeBaseQueryUseCase,
+            ApiKeyCapabilityGuard capabilityGuard) {
 
         List<McpServerFeatures.SyncResourceTemplateSpecification> templates = new ArrayList<>();
 
@@ -63,6 +65,7 @@ public class McpResourceConfig {
                 .mimeType(MIME_JSON)
                 .build(),
             (McpSyncServerExchange ex, McpSchema.ReadResourceRequest req) -> {
+                capabilityGuard.require(ApiKeyScope.CAP_RETRIEVE);
                 Map<String, String> p = queryParams(req.uri());
                 require(p, "query");
                 // kbCodes 或 kbIds 至少传一个，禁止全知识库搜索
@@ -84,6 +87,7 @@ public class McpResourceConfig {
                 .mimeType(MIME_JSON)
                 .build(),
             (McpSyncServerExchange ex, McpSchema.ReadResourceRequest req) -> {
+                capabilityGuard.require(ApiKeyScope.CAP_READ_ITEMS);
                 String itemId = extractSuffix(req.uri(), "rag://items/");
                 return jsonContent(req.uri(), knowledgeItemQueryUseCase.get(parseLong(itemId)));
             }
@@ -99,6 +103,7 @@ public class McpResourceConfig {
                 .mimeType(MIME_JSON)
                 .build(),
             (McpSyncServerExchange ex, McpSchema.ReadResourceRequest req) -> {
+                capabilityGuard.require(ApiKeyScope.CAP_READ_ITEMS);
                 String itemId = extractMiddle(req.uri(), "rag://items/", "/chunks");
                 Long id = parseLong(itemId);
                 List<ItemChunkVO> chunks = faqUseCase.listChunks(id);
@@ -116,6 +121,7 @@ public class McpResourceConfig {
                 .mimeType(MIME_JSON)
                 .build(),
             (McpSyncServerExchange ex, McpSchema.ReadResourceRequest req) -> {
+                capabilityGuard.require(ApiKeyScope.CAP_LIST_KBS);
                 Map<String, String> p = queryParams(req.uri());
                 PageVO<KnowledgeBaseSummaryVO> page = knowledgeBaseQueryUseCase.listPage(
                     null, null, p.get("status"), p.get("keyword"),
@@ -135,6 +141,7 @@ public class McpResourceConfig {
                 .mimeType(MIME_JSON)
                 .build(),
             (McpSyncServerExchange ex, McpSchema.ReadResourceRequest req) -> {
+                capabilityGuard.require(ApiKeyScope.CAP_READ_ITEMS);
                 Map<String, String> p = queryParams(req.uri());
                 Long kbId = resolveKbId(req.uri(), p, knowledgeBaseQueryUseCase);
                 Long parentId = p.containsKey("parentId") && !"0".equals(p.get("parentId"))
@@ -156,6 +163,7 @@ public class McpResourceConfig {
                 .mimeType(MIME_JSON)
                 .build(),
             (McpSyncServerExchange ex, McpSchema.ReadResourceRequest req) -> {
+                capabilityGuard.require(ApiKeyScope.CAP_INGEST);
                 Map<String, String> p = queryParams(req.uri());
                 CreateKnowledgeItemCommand cmd = new CreateKnowledgeItemCommand();
                 cmd.setKbId(resolveKbIdFromParams(p, knowledgeBaseQueryUseCase));

@@ -45,6 +45,8 @@ public class KnowledgeItemEntity {
     private Long parentId;
     @TableField("ext_attrs")
     private String extAttrs;  // P1: 扩展属性 JSON，存放 tags/metadata 等扩展字段
+    @TableField("acl_json")
+    private String aclJson;   // P3: 文档级 ACL JSON（源端权限继承，inherit/public/restricted）
 
     /**
      * 生命周期状态（能力 3）：active / archived / pending_purge。
@@ -132,6 +134,8 @@ public class KnowledgeItemEntity {
     public void setParentId(Long parentId) { this.parentId = parentId; }
     public String getExtAttrs() { return extAttrs; }
     public void setExtAttrs(String extAttrs) { this.extAttrs = extAttrs; }
+    public String getAclJson() { return aclJson; }
+    public void setAclJson(String aclJson) { this.aclJson = aclJson; }
     public String getLifecycleState() { return lifecycleState; }
     public void setLifecycleState(String lifecycleState) { this.lifecycleState = lifecycleState; }
     public LocalDateTime getLifecycleUpdatedAt() { return lifecycleUpdatedAt; }

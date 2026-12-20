@@ -26,10 +26,16 @@ public interface UserInfoResolver {
     final class UserInfo {
         private final Long teamId;
         private final String role;
+        private final String teamRole;
 
         public UserInfo(Long teamId, String role) {
+            this(teamId, role, null);
+        }
+
+        public UserInfo(Long teamId, String role, String teamRole) {
             this.teamId = teamId;
             this.role = role;
+            this.teamRole = teamRole;
         }
 
         public Long getTeamId() {
@@ -38,6 +44,11 @@ public interface UserInfoResolver {
 
         public String getRole() {
             return role;
+        }
+
+        /** 团队角色 owner/admin/member/readonly */
+        public String getTeamRole() {
+            return teamRole;
         }
     }
 }

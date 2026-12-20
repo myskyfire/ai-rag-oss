@@ -38,8 +38,8 @@ public class UnifiedObservabilityController {
     public ApiResponse<Map<String, Object>> byTrace(
             @RequestParam String traceId,
             @RequestParam(required = false, defaultValue = "20") Integer limit) {
-        if (!PermissionHelper.isAdmin()) {
-            throw new BizException(ErrorCodes.FORBIDDEN, "仅管理员可查看统一可观测视图");
+        if (!PermissionHelper.isPlatformAdmin()) {
+            throw new BizException(ErrorCodes.FORBIDDEN, "仅平台管理员可查看统一可观测视图");
         }
         LOGGER.info("【统一可观测】trace 聚合查询 | traceId={} | limit={}", traceId, limit);
         Map<String, Object> view = useCase.byTraceId(traceId, limit == null ? 20 : limit);

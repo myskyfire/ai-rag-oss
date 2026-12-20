@@ -13,20 +13,27 @@ class OpenAiBaseUrlNormalizerTest {
     }
 
     @Test
-    void stripsTrailingV1() {
-        assertEquals("https://api.openai.com", OpenAiBaseUrlNormalizer.normalize("https://api.openai.com/v1"));
+    void keepsTrailingV1() {
+        // openai-java 4.x 把 baseUrl 当完整前缀，不自行补 v1，必须保留
+        assertEquals("https://api.openai.com/v1", OpenAiBaseUrlNormalizer.normalize("https://api.openai.com/v1"));
     }
 
     @Test
-    void stripsCustomPathTrailingV1() {
-        assertEquals("https://maas.qianwenaiapi.com/compatible-mode",
+    void keepsCustomPathTrailingV1() {
+        assertEquals("https://maas.qianwenaiapi.com/compatible-mode/v1",
             OpenAiBaseUrlNormalizer.normalize("https://maas.qianwenaiapi.com/compatible-mode/v1"));
     }
 
     @Test
-    void stripsFullCompletionsPath() {
-        assertEquals("https://maas.qianwenaiapi.com/compatible-mode",
+    void stripsFullCompletionsPathButKeepsV1() {
+        assertEquals("https://maas.qianwenaiapi.com/compatible-mode/v1",
             OpenAiBaseUrlNormalizer.normalize("https://maas.qianwenaiapi.com/compatible-mode/v1/chat/completions"));
+    }
+
+    @Test
+    void collapsesDoubleV1() {
+        assertEquals("https://maas.qianwenaiapi.com/compatible-mode/v1",
+            OpenAiBaseUrlNormalizer.normalize("https://maas.qianwenaiapi.com/compatible-mode/v1/v1"));
     }
 
     @Test

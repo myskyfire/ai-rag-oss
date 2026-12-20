@@ -1,5 +1,6 @@
 package com.airag.controller;
 
+import com.airag.application.datasource.ConnectorRegistry;
 import com.airag.application.datasource.DataSourceUseCase;
 import com.airag.application.datasource.SourceSyncPreviewUseCase;
 import com.airag.common.constant.ErrorCodes;
@@ -47,10 +48,32 @@ public class DataSourceController {
 
     private final DataSourceUseCase dataSourceUseCase;
     private final SourceSyncPreviewUseCase sourceSyncPreviewUseCase;
+    private final ConnectorRegistry connectorRegistry;
 
     public DataSourceController(DataSourceUseCase dataSourceUseCase, SourceSyncPreviewUseCase sourceSyncPreviewUseCase) {
+        this(dataSourceUseCase, sourceSyncPreviewUseCase, new ConnectorRegistry(java.util.List.of(
+            new com.airag.application.datasource.builtin.FeishuConnectorDescriptor(),
+            new com.airag.application.datasource.builtin.ConfluenceConnectorDescriptor(),
+            new com.airag.application.datasource.builtin.UrlImportConnectorDescriptor())));
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public DataSourceController(DataSourceUseCase dataSourceUseCase, SourceSyncPreviewUseCase sourceSyncPreviewUseCase,
+                                ConnectorRegistry connectorRegistry) {
         this.dataSourceUseCase = dataSourceUseCase;
         this.sourceSyncPreviewUseCase = sourceSyncPreviewUseCase;
+        this.connectorRegistry = connectorRegistry;
+    }
+
+    /**
+     * 管理端：数据源连接器类型下拉 + 配置表单 Schema。
+     *
+     * <p>前端据此动态渲染"新建数据源"表单，新连接器只需注册 descriptor，前端零改动。
+     * 与执行面（Python）用同一个 type 字符串对齐。</p>
+     */
+    @GetMapping("/connectors")
+    public ApiResponse<List<ConnectorRegistry.ConnectorTypeInfo>> listConnectors() {
+        return ApiResponse.success(connectorRegistry.listTypes(), TraceIdHolder.getOrCreate());
     }
 
     /**
@@ -216,7 +239,7 @@ public class DataSourceController {
             "Browser inventory preview is disabled; only authenticated worker inventory may create a deletion proposal");
     }
     @GetMapping("/{sourceId}/sync-previews/{previewId}") public ApiResponse<?> getSyncPreview(@PathVariable Long sourceId,@PathVariable Long previewId){return ApiResponse.success(sourceSyncPreviewUseCase.get(sourceId,previewId),TraceIdHolder.getOrCreate());}
-    @PostMapping("/{sourceId}/sync-previews/{previewId}/approve-deletions") public ApiResponse<?> approveDeletions(@PathVariable Long sourceId,@PathVariable Long previewId,@RequestBody ApprovalRequest request){if(!com.airag.framework.auth.service.PermissionHelper.isAdmin())throw new BizException(ErrorCodes.FORBIDDEN,"仅管理员可审批删除");return ApiResponse.success(java.util.Map.of("submitted",sourceSyncPreviewUseCase.approve(sourceId,previewId,request.getChecksum(),request.getConfirmation(),com.airag.framework.auth.service.PermissionHelper.getCurrentUserId())),TraceIdHolder.getOrCreate());}
+    @PostMapping("/{sourceId}/sync-previews/{previewId}/approve-deletions") public ApiResponse<?> approveDeletions(@PathVariable Long sourceId,@PathVariable Long previewId,@RequestBody ApprovalRequest request){if(!com.airag.framework.auth.service.PermissionHelper.isTeamAdmin())throw new BizException(ErrorCodes.FORBIDDEN,"仅管理员可审批删除");return ApiResponse.success(java.util.Map.of("submitted",sourceSyncPreviewUseCase.approve(sourceId,previewId,request.getChecksum(),request.getConfirmation(),com.airag.framework.auth.service.PermissionHelper.getCurrentUserId())),TraceIdHolder.getOrCreate());}
 
     public static class SyncPreviewRequest {private List<String> currentRefs;private Boolean inventoryComplete;public List<String> getCurrentRefs(){return currentRefs;}public void setCurrentRefs(List<String> v){currentRefs=v;}public Boolean getInventoryComplete(){return inventoryComplete;}public void setInventoryComplete(Boolean v){inventoryComplete=v;}}
     public static class ApprovalRequest {private String checksum,confirmation;public String getChecksum(){return checksum;}public void setChecksum(String v){checksum=v;}public String getConfirmation(){return confirmation;}public void setConfirmation(String v){confirmation=v;}}

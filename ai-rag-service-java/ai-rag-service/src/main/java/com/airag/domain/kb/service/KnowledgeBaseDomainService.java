@@ -14,7 +14,10 @@ import com.airag.domain.kb.vo.KbMemberVO;
 import com.airag.domain.kb.vo.KnowledgeBaseDetailVO;
 import com.airag.domain.kb.vo.KnowledgeBaseSummaryVO;
 import com.airag.domain.permission.service.AclVersionService;
+import com.airag.domain.team.service.TeamAuthorizationService;
 import com.airag.domain.team.service.TeamDomainService;
+import com.airag.infrastructure.entity.UserEntity;
+import com.airag.infrastructure.repository.UserRepository;
 import com.airag.infrastructure.entity.KbMemberEntity;
 import com.airag.infrastructure.entity.KnowledgeBaseEntity;
 import com.airag.infrastructure.entity.KnowledgeItemEntity;
@@ -54,6 +57,8 @@ public class KnowledgeBaseDomainService {
     private final UnifiedIdentityProvider unifiedIdentityProvider;
     private final AclVersionService aclVersionService;
     private final TeamDomainService teamDomainService;
+    private final TeamAuthorizationService teamAuthorizationService;
+    private final UserRepository userRepository;
     private final ModelRepository modelRepository;
 
     public KnowledgeBaseDomainService(KnowledgeBaseRepository knowledgeBaseRepository,
@@ -63,6 +68,8 @@ public class KnowledgeBaseDomainService {
                                       UnifiedIdentityProvider unifiedIdentityProvider,
                                       AclVersionService aclVersionService,
                                       TeamDomainService teamDomainService,
+                                      TeamAuthorizationService teamAuthorizationService,
+                                      UserRepository userRepository,
                                       ModelRepository modelRepository) {
         this.knowledgeBaseRepository = knowledgeBaseRepository;
         this.knowledgeItemRepository = knowledgeItemRepository;
@@ -71,6 +78,8 @@ public class KnowledgeBaseDomainService {
         this.unifiedIdentityProvider = unifiedIdentityProvider;
         this.aclVersionService = aclVersionService;
         this.teamDomainService = teamDomainService;
+        this.teamAuthorizationService = teamAuthorizationService;
+        this.userRepository = userRepository;
         this.modelRepository = modelRepository;
     }
 
@@ -113,37 +122,77 @@ public class KnowledgeBaseDomainService {
             throw new BizException(ErrorCodes.BAD_REQUEST, "Knowledge base code already exists");
         }
 
-        // 类型归一：project 已合并到 team（团队空间），不再作为独立类型
-        String kbType = command.getKbType() != null ? command.getKbType() : "team";
-        if ("project".equalsIgnoreCase(kbType)) {
-            kbType = "team";
-        }
-        boolean personal = "personal".equalsIgnoreCase(kbType);
-
-        // 从当前身份自动填充 teamId 和 ownerId（如果未传），兼容内部登录和跨系统调用
+        // 归属规则（按"当前工作空间的 owner 是不是我"分两类）：
+        //   ① 当前空间 owner 不是我 —— 别人的空间：只能建团队库，强制归属当前空间，忽略前端传参。
+        //   ② 当前空间 owner 是我 —— 本人空间：可选个人库或团队库；团队库归属的团队也必须是本人 owner。
+        // 无登录身份的跨系统调用（currentUserId==null）保留旧逻辑，信任 command 传参。
         Long currentUserId = unifiedIdentityProvider.getCurrentUserId();
         Long ownerId = command.getOwnerId();
-        Long teamId = command.getTeamId();
-        if (currentUserId != null && ownerId == null) {
-            ownerId = currentUserId;
-        }
+        String kbType;
+        Long teamId;
 
-        // 团队知识库必须绑定一个"当前用户所在"的团队；个人知识库只绑 owner。
-        // 无登录身份的跨系统调用（currentUserId==null）保留旧逻辑，不强制校验。
-        if (!personal && currentUserId != null) {
-            if (teamId == null) {
-                throw new BizException(ErrorCodes.BAD_REQUEST, "团队知识库必须选择所属团队");
+        if (currentUserId != null) {
+            Long workspaceTeamId = unifiedIdentityProvider.getCurrentTeamId();
+            if (workspaceTeamId == null) {
+                throw new BizException(ErrorCodes.BAD_REQUEST, "未能识别当前工作空间，请先切换到一个团队或个人空间");
             }
-            if (!teamDomainService.isCurrentUserMember(teamId)) {
-                throw new BizException(ErrorCodes.FORBIDDEN, "当前用户不在该团队中，无法将知识库绑定到该团队");
+            boolean iOwnWorkspace = teamDomainService.isOwner(workspaceTeamId, currentUserId);
+            if (!iOwnWorkspace) {
+                // ① 别人的空间：强制团队库 + 归属当前空间，前端无权选类型/团队。
+                // fail-closed：必须是在册成员（能切换进来正常都是成员，双重保险）。
+                if (!teamDomainService.isCurrentUserMember(workspaceTeamId)) {
+                    throw new BizException(ErrorCodes.FORBIDDEN, "你不是当前工作空间的成员，无法在此创建知识库");
+                }
+                kbType = "team";
+                teamId = workspaceTeamId;
+                ownerId = currentUserId; // 建库者本人为 owner，团队治理权另按角色判定
+            } else {
+                // ② 本人空间：可选个人库 / 团队库
+                String requested = command.getKbType();
+                boolean wantPersonal = "personal".equalsIgnoreCase(requested);
+                if (wantPersonal) {
+                    // 个人库 -> 归本人个人空间锚点（sys_user.team_id），与当前在哪个本人空间无关
+                    Long personalTeamId = resolvePersonalTeamId(currentUserId);
+                    if (personalTeamId == null) {
+                        throw new BizException(ErrorCodes.SYSTEM_ERROR,
+                                "当前用户尚无个人空间，请联系管理员初始化后再创建个人知识库");
+                    }
+                    kbType = "personal";
+                    teamId = personalTeamId;
+                    ownerId = currentUserId; // 个人库 owner 恒为本人
+                } else {
+                    // 团队库 -> 归属必须是本人 owner 的【协作团队】。
+                    // 注册时自动生成的个人空间不是团队，不能作为团队库归属（要协作请另建团队）；
+                    // 前端下拉已隐藏个人空间，这里做服务端 fail-closed，防绕过前端直接传 personal teamId。
+                    Long targetTeamId = command.getTeamId() != null ? command.getTeamId() : workspaceTeamId;
+                    if (teamDomainService.isPersonalTeamById(targetTeamId)) {
+                        throw new BizException(ErrorCodes.BAD_REQUEST,
+                                "个人空间不能作为团队知识库的归属，请先创建一个协作团队");
+                    }
+                    if (!teamDomainService.isOwner(targetTeamId, currentUserId)) {
+                        throw new BizException(ErrorCodes.FORBIDDEN, "团队知识库只能建在你自己拥有的团队空间");
+                    }
+                    kbType = "team";
+                    teamId = targetTeamId;
+                    if (ownerId == null) {
+                        ownerId = currentUserId;
+                    }
+                }
             }
+        } else {
+            // 跨系统调用：沿用 command 传参（含 project -> team 归一）
+            kbType = command.getKbType() != null ? command.getKbType() : "team";
+            if ("project".equalsIgnoreCase(kbType)) {
+                kbType = "team";
+            }
+            teamId = command.getTeamId();
         }
 
         KnowledgeBaseEntity entity = new KnowledgeBaseEntity();
         entity.setKbCode(command.getKbCode());
         entity.setKbName(command.getKbName());
         entity.setKbType(kbType);
-        entity.setTeamId(personal ? null : teamId);
+        entity.setTeamId(teamId);
         entity.setVisibilityScope(command.getVisibilityScope() != null ? command.getVisibilityScope() : deriveDefaultVisibility(kbType));
         entity.setOwnerId(ownerId);
         entity.setDescription(command.getDescription());
@@ -165,6 +214,19 @@ public class KnowledgeBaseDomainService {
 
         LOGGER.info("【知识库】知识库已创建 | kbId={} | kbCode={} | kbType={}", saved.getId(), saved.getKbCode(), saved.getKbType());
         return toDetailVO(saved);
+    }
+
+    /**
+     * 解析用户的个人空间标识（注册时自动创建的个人团队 id）。
+     *
+     * <p>取 {@code sys_user.teamId}——它在注册时写入且不被切换工作空间改写，是稳定的个人空间锚点；
+     * 不能用当前身份的 teamId（那是"当前工作空间"，会被 switchTeam 改写）。</p>
+     *
+     * @return 用户个人团队 id；用户不存在或未初始化个人空间时返回 null
+     */
+    private Long resolvePersonalTeamId(Long userId) {
+        UserEntity user = userRepository.findById(userId);
+        return user == null ? null : user.getTeamId();
     }
 
     /**
@@ -246,9 +308,7 @@ public class KnowledgeBaseDomainService {
      * @return 更新后的知识库详情
      */
     public KnowledgeBaseDetailVO update(Long kbId, UpdateKnowledgeBaseCommand command) {
-        if (!knowledgeBaseRepository.existsById(kbId)) {
-            throw new BizException(ErrorCodes.BAD_REQUEST, "Knowledge base not found");
-        }
+        requireKbManage(kbId);
         knowledgeBaseRepository.updateMeta(kbId,
             command.getKbName(), command.getDescription(),
             command.getVisibilityScope(), command.getStatus(),
@@ -264,9 +324,7 @@ public class KnowledgeBaseDomainService {
      * @param kbId 知识库 ID
      */
     public void delete(Long kbId) {
-        if (!knowledgeBaseRepository.existsById(kbId)) {
-            throw new BizException(ErrorCodes.BAD_REQUEST, "Knowledge base not found");
-        }
+        requireKbManage(kbId);
         long itemCount = knowledgeItemRepository.countByKbId(kbId);
         if (itemCount > 0) {
             throw new BizException(ErrorCodes.BAD_REQUEST,
@@ -298,6 +356,7 @@ public class KnowledgeBaseDomainService {
      * @return 更新后的配置
      */
     public KbConfigVO updateConfig(Long kbId, KbConfigVO config) {
+        requireKbManage(kbId);
         if (!knowledgeBaseRepository.existsById(kbId)) {
             throw new BizException(ErrorCodes.BAD_REQUEST, "Knowledge base not found");
         }
@@ -359,9 +418,7 @@ public class KnowledgeBaseDomainService {
      * @return 添加后的成员信息
      */
     public KbMemberVO addMember(Long kbId, Long userId, String memberRole) {
-        if (!knowledgeBaseRepository.existsById(kbId)) {
-            throw new BizException(ErrorCodes.BAD_REQUEST, "Knowledge base not found");
-        }
+        requireKbManage(kbId);
         KbMemberEntity e = knowledgeBaseRepository.addMember(kbId, userId, memberRole);
         // 权限已扩大：递增该用户的权限版本，避免命中"变更前召回范围"的旧缓存。
         aclVersionService.bumpAcl(userId, kbId);
@@ -377,13 +434,40 @@ public class KnowledgeBaseDomainService {
      * @param userId 用户 ID
      */
     public void removeMember(Long kbId, Long userId) {
-        if (!knowledgeBaseRepository.existsById(kbId)) {
-            throw new BizException(ErrorCodes.BAD_REQUEST, "Knowledge base not found");
-        }
+        requireKbManage(kbId);
         knowledgeBaseRepository.removeMember(kbId, userId);
         // 权限已回收：必须递增版本号，否则被回收用户仍能命中旧缓存内容（越权）。
         aclVersionService.bumpAcl(userId, kbId);
         LOGGER.info("【知识库】成员已移除 | kbId={} | userId={}", kbId, userId);
+    }
+
+    /**
+     * 知识库管理权校验（改/删/成员管理共用），权限来源单一化。
+     *
+     * <p>唯一判定入口是团队角色 {@link TeamAuthorizationService#isAdminPlus(Long, Long)}：
+     * <ul>
+     *   <li>平台超管 —— 内部恒放行；</li>
+     *   <li>团队 OWNER/ADMIN —— 可管理本团队所有知识库；</li>
+     *   <li>库 owner 本人 —— 个人库落在个人团队，本人即该团队 OWNER，天然覆盖。</li>
+     * </ul>
+     * 不再引入团队级 kbPermissions 配置（那会让权限来源变成两套、与团队角色打架）。
+     * 非团队成员一律 fail-closed。无登录身份的跨系统调用（currentUserId==null）保留旧行为，不拦截。</p>
+     */
+    private void requireKbManage(Long kbId) {
+        KnowledgeBaseEntity kb = knowledgeBaseRepository.findById(kbId);
+        if (kb == null) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, "Knowledge base not found");
+        }
+        Long currentUserId = unifiedIdentityProvider.getCurrentUserId();
+        if (currentUserId == null) {
+            return; // 跨系统调用无登录身份，保留旧行为
+        }
+        boolean ownerHimself = kb.getOwnerId() != null && kb.getOwnerId().equals(currentUserId);
+        boolean teamAdmin = kb.getTeamId() != null
+                && teamAuthorizationService.isAdminPlus(kb.getTeamId(), currentUserId);
+        if (!ownerHimself && !teamAdmin) {
+            throw new BizException(ErrorCodes.FORBIDDEN, "仅知识库拥有者或团队管理员可管理该知识库");
+        }
     }
 
     /**

@@ -68,25 +68,25 @@ class WebhookSubscriptionServiceTest {
 
     @Test
     void createRejectsBlankUrl() {
-        assertThrows(IllegalArgumentException.class, () -> service.create(cmd("  ", WebhookEvent.ITEM_INGESTED)));
+        assertThrows(IllegalArgumentException.class, () -> service.create(null, cmd("  ", WebhookEvent.ITEM_INGESTED)));
         verify(repository, never()).insert(any());
     }
 
     @Test
     void createRejectsNonHttpUrl() {
         assertThrows(IllegalArgumentException.class,
-                () -> service.create(cmd("ftp://example.com", WebhookEvent.ITEM_INGESTED)));
+                () -> service.create(null, cmd("ftp://example.com", WebhookEvent.ITEM_INGESTED)));
     }
 
     @Test
     void createRejectsUnknownEventType() {
         assertThrows(IllegalArgumentException.class,
-                () -> service.create(cmd("https://example.com", "item.unknown")));
+                () -> service.create(null, cmd("https://example.com", "item.unknown")));
     }
 
     @Test
     void createNormalizesAndDeduplicatesEventTypes() {
-        WebhookSubscriptionVO vo = service.create(cmd("https://example.com",
+        WebhookSubscriptionVO vo = service.create(null, cmd("https://example.com",
                 WebhookEvent.ITEM_FAILED + ", " + WebhookEvent.ITEM_INGESTED + ","
                         + WebhookEvent.ITEM_INGESTED));
         ArgumentCaptor<WebhookSubscriptionEntity> cap = ArgumentCaptor.forClass(WebhookSubscriptionEntity.class);
@@ -98,7 +98,7 @@ class WebhookSubscriptionServiceTest {
 
     @Test
     void createWildcardOverridesSpecificTypes() {
-        service.create(cmd("https://example.com",
+        service.create(null, cmd("https://example.com",
                 WebhookEvent.ITEM_INGESTED + ",*"));
         ArgumentCaptor<WebhookSubscriptionEntity> cap = ArgumentCaptor.forClass(WebhookSubscriptionEntity.class);
         verify(repository).insert(cap.capture());
@@ -109,13 +109,13 @@ class WebhookSubscriptionServiceTest {
     void createEncryptsSecretAndListNeverLeaksPlaintext() {
         WebhookSubscriptionService.Command c = cmd("https://example.com", WebhookEvent.ITEM_INGESTED);
         c.setSecret("s3cr3t");
-        service.create(c);
+        service.create(null, c);
         ArgumentCaptor<WebhookSubscriptionEntity> cap = ArgumentCaptor.forClass(WebhookSubscriptionEntity.class);
         verify(repository).insert(cap.capture());
         assertEquals("enc:s3cr3t", cap.getValue().getSecretCipher());
 
-        when(repository.findAll()).thenReturn(List.of(cap.getValue()));
-        WebhookSubscriptionVO vo = service.list().get(0);
+        when(repository.findByTeam(null)).thenReturn(List.of(cap.getValue()));
+        WebhookSubscriptionVO vo = service.list(null).get(0);
         assertTrue(vo.isSecretConfigured(), "应回显是否已配置密钥");
         assertFalse(String.valueOf(vo).contains("s3cr3t"), "VO 不得包含密钥明文");
     }
@@ -158,8 +158,8 @@ class WebhookSubscriptionServiceTest {
 
     @Test
     void targetByIdReturnsNullWhenMissing() {
-        when(repository.findBySubscriptionId("missing")).thenReturn(null);
-        assertNull(service.targetById("missing"));
+        when(repository.findBySubscriptionIdAndTeam("missing", null)).thenReturn(null);
+        assertNull(service.targetById(null, "missing"));
     }
 
     // ---------- WebhookEvent ----------

@@ -84,12 +84,19 @@ public class ApiPushController {
                 apiKey.length() > 8 ? apiKey.substring(0, 8) + "..." : "***");
             throw new BizException(ErrorCodes.UNAUTHORIZED, "Invalid, revoked or expired API key");
         }
-        // N7：scope 收窄——推送接口要求 api:push；历史 key（scopes 空）兼容放行
-        if (!ApiKeyRepository.hasScope(entity, REQUIRED_SCOPE)) {
-            LOGGER.warn("【API推送】API Key 缺少 scope | keyId={} | required={} | actual={}",
-                entity.getId(), REQUIRED_SCOPE, entity.getScopes());
+        // V1.72：受限团队 key 以 capabilities 为准（必须含 ingest）；
+        // 存量全权限 key（无 capabilities / full_access）沿用旧 api:push scope 判定。
+        boolean restricted = !Boolean.TRUE.equals(entity.getFullAccess())
+                && entity.getCapabilities() != null && !entity.getCapabilities().isBlank();
+        boolean allowed = restricted
+                ? ApiKeyRepository.hasCapability(entity,
+                        com.airag.infrastructure.entity.ApiKeyScope.CAP_INGEST)
+                : ApiKeyRepository.hasScope(entity, REQUIRED_SCOPE);
+        if (!allowed) {
+            LOGGER.warn("【API推送】API Key 缺少推送权限 | keyId={} | restricted={} | scopes={} | capabilities={}",
+                entity.getId(), restricted, entity.getScopes(), entity.getCapabilities());
             throw new BizException(ErrorCodes.FORBIDDEN,
-                "API key lacks required scope: " + REQUIRED_SCOPE);
+                "API key lacks required capability: ingest");
         }
         apiKeyRepository.updateLastUsed(apiKey.trim());
         return entity;

@@ -27,8 +27,8 @@ public class WebhookSubscriptionService {
     private static final Logger LOGGER = LoggerFactory.getLogger(WebhookSubscriptionService.class);
     private static final int DEFAULT_MAX_ATTEMPTS = 3;
 
-    /** 运行时投递目标（密钥已解密，仅内存传递）。 */
-    public record DeliveryTarget(String subscriptionId, String url, String secret, int maxAttempts) {
+    /** 运行时投递目标（密钥已解密，仅内存传递）。teamId 仅用于死信归属标记。 */
+    public record DeliveryTarget(String subscriptionId, Long teamId, String url, String secret, int maxAttempts) {
     }
 
     private final WebhookSubscriptionRepository repository;
@@ -39,27 +39,30 @@ public class WebhookSubscriptionService {
         this.apiKeyResolver = apiKeyResolver;
     }
 
-    public List<WebhookSubscriptionVO> list() {
-        return repository.findAll().stream()
+    /** 管理页列表：teamId == null 平台 admin 看全部，否则按团队过滤。 */
+    public List<WebhookSubscriptionVO> list(Long teamId) {
+        return repository.findByTeam(teamId).stream()
                 .map(e -> WebhookSubscriptionVO.from(e, StrUtil.isNotBlank(e.getSecretCipher())))
                 .collect(Collectors.toList());
     }
 
-    public WebhookSubscriptionVO create(Command cmd) {
+    public WebhookSubscriptionVO create(Long teamId, Command cmd) {
         validate(cmd, true);
         WebhookSubscriptionEntity e = new WebhookSubscriptionEntity();
         e.setSubscriptionId(UUID.randomUUID().toString());
+        e.setTeamId(teamId);
         apply(e, cmd);
         repository.insert(e);
-        LOGGER.info("【Webhook】新增订阅 | subscription={} | name={} | url={}",
-                e.getSubscriptionId(), e.getName(), e.getUrl());
+        LOGGER.info("【Webhook】新增订阅 | subscription={} | teamId={} | name={} | url={}",
+                e.getSubscriptionId(), teamId, e.getName(), e.getUrl());
         return WebhookSubscriptionVO.from(e, hasSecret(e));
     }
 
-    public WebhookSubscriptionVO update(String subscriptionId, Command cmd) {
-        WebhookSubscriptionEntity e = repository.findBySubscriptionId(subscriptionId);
+    /** 管理页更新：先按 teamId 校验归属，跨团队返回 notFound。 */
+    public WebhookSubscriptionVO update(Long teamId, String subscriptionId, Command cmd) {
+        WebhookSubscriptionEntity e = repository.findBySubscriptionIdAndTeam(subscriptionId, teamId);
         if (e == null) {
-            throw new IllegalArgumentException("Webhook 订阅不存在");
+            throw new IllegalArgumentException("Webhook 订阅不存在或无权访问");
         }
         validate(cmd, false);
         apply(e, cmd);
@@ -67,7 +70,11 @@ public class WebhookSubscriptionService {
         return WebhookSubscriptionVO.from(e, hasSecret(e));
     }
 
-    public boolean delete(String subscriptionId) {
+    /** 管理页删除：先按 teamId 校验归属。 */
+    public boolean delete(Long teamId, String subscriptionId) {
+        if (repository.findBySubscriptionIdAndTeam(subscriptionId, teamId) == null) {
+            return false;
+        }
         return repository.delete(subscriptionId) > 0;
     }
 
@@ -75,15 +82,16 @@ public class WebhookSubscriptionService {
         repository.updateStatus(subscriptionId, status, error, delivered);
     }
 
-    /** 按订阅 id 解析单个投递目标（管理页测试投递用）。 */
-    public DeliveryTarget targetById(String subscriptionId) {
-        WebhookSubscriptionEntity e = repository.findBySubscriptionId(subscriptionId);
+    /** 按订阅 id 解析单个投递目标（管理页测试投递用，带团队归属校验）。 */
+    public DeliveryTarget targetById(Long teamId, String subscriptionId) {
+        WebhookSubscriptionEntity e = repository.findBySubscriptionIdAndTeam(subscriptionId, teamId);
         if (e == null) {
             return null;
         }
         String secret = StrUtil.isBlank(e.getSecretCipher())
                 ? null : apiKeyResolver.resolve(e.getSecretCipher());
-        return new DeliveryTarget(e.getSubscriptionId(), e.getUrl(), secret, clampAttempts(e.getMaxAttempts()));
+        return new DeliveryTarget(e.getSubscriptionId(), e.getTeamId(), e.getUrl(), secret,
+                clampAttempts(e.getMaxAttempts()));
     }
 
     /** 解析某事件类型匹配的启用订阅；`*` 匹配全部。 */
@@ -95,7 +103,8 @@ public class WebhookSubscriptionService {
             }
             String secret = StrUtil.isBlank(e.getSecretCipher())
                     ? null : apiKeyResolver.resolve(e.getSecretCipher());
-            out.add(new DeliveryTarget(e.getSubscriptionId(), e.getUrl(), secret, clampAttempts(e.getMaxAttempts())));
+            out.add(new DeliveryTarget(e.getSubscriptionId(), e.getTeamId(), e.getUrl(), secret,
+                    clampAttempts(e.getMaxAttempts())));
         }
         return out;
     }

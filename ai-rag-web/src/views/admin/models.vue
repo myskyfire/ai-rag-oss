@@ -273,6 +273,21 @@
             密钥加密存储，保存后不再回显，仅支持更换
           </div>
         </a-form-item>
+        <a-form-item label="可用性测试">
+          <a-button
+            :loading="testingDraft"
+            :disabled="!form.modelType || !form.modelCode || !form.apiUrl"
+            @click="handleTestDraft"
+          >测试模型是否可用</a-button>
+          <div style="color: #999; font-size: 12px; margin-top: 4px">
+            使用上方填写的地址、编码与密钥发起一次真实调用；密钥仅本次使用，不落库。测试失败不影响保存。
+          </div>
+          <div v-if="draftTestResult" style="margin-top: 6px; font-size: 12px"
+               :style="{ color: draftTestResult.success ? '#389e0d' : '#cf1322' }">
+            {{ draftTestResult.success ? '✓' : '✗' }} {{ draftTestResult.message }}
+            <span v-if="draftTestResult.success && draftTestResult.dimensionReturned">，向量维度: {{ draftTestResult.dimensionReturned }}</span>
+          </div>
+        </a-form-item>
         <a-form-item v-if="form.modelType === 'embedding' || form.modelType === 'multimodal_embedding'" label="向量维度" name="defaultDimension">
           <a-input-number v-model:value="form.defaultDimension" :min="1" :max="8192" placeholder="如 1536" style="width: 100%" />
           <div style="color: #999; font-size: 12px; margin-top: 2px">
@@ -289,7 +304,7 @@
           <a-textarea v-model:value="form.description" placeholder="模型说明（可选）" :rows="2" />
         </a-form-item>
         <a-form-item label="扩展配置" name="extConfig">
-          <a-textarea v-model:value="form.extConfig" placeholder='JSON 格式，如 {"temperature": 0.7}' :rows="3" />
+          <a-textarea v-model:value="form.extConfig" placeholder='JSON 格式，如 {"temperature": 0.7}；主备切换填 {"fallbackModelCode": "备用模型编码"}' :rows="3" />
           <div style="color: #999; font-size: 12px; margin-top: 2px">
             可选 JSON，用于传递 provider 特有的额外参数
           </div>
@@ -306,7 +321,7 @@
 import { ref, reactive, computed, onMounted } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { message } from "ant-design-vue";
-import { getModelList, getModelDetail, createModel, updateModel, deleteModel, setModelDefault, cancelModelDefault, testModelConnection, discoverModels } from "@/api";
+import { getModelList, getModelDetail, createModel, updateModel, deleteModel, setModelDefault, cancelModelDefault, testModelConnection, testModelConnectionDraft, discoverModels } from "@/api";
 
 const route = useRoute();
 const router = useRouter();
@@ -344,6 +359,8 @@ function goBackSource() {
 const loading = ref(false);
 const saveLoading = ref(false);
 const testingId = ref(null);
+const testingDraft = ref(false);
+const draftTestResult = ref(null);
 const modalVisible = ref(false);
 const isEdit = ref(false);
 const formRef = ref(null);
@@ -522,12 +539,14 @@ function onModelSelected(modelId) {
 function openCreate() {
   isEdit.value = false;
   Object.assign(form, defaultForm());
+  draftTestResult.value = null;
   resetDiscover();
   modalVisible.value = true;
 }
 
 async function openEdit(record) {
   isEdit.value = true;
+  draftTestResult.value = null;
   form._editId = record.id;
   try {
     const res = await getModelDetail(record.id);
@@ -559,6 +578,7 @@ async function openEdit(record) {
 function closeModal() {
   modalVisible.value = false;
   formRef.value?.resetFields();
+  draftTestResult.value = null;
   resetDiscover();
 }
 
@@ -651,6 +671,52 @@ async function handleCancelDefault(record) {
     }
   } catch {
     message.error("取消默认失败");
+  }
+}
+
+async function handleTestDraft() {
+  if (!form.modelType || !form.modelCode || !form.apiUrl) {
+    message.warning("请先填写模型类型、编码与 API 地址");
+    return;
+  }
+  if (!form.apiKeyRef || !form.apiKeyRef.trim()) {
+    message.warning(isEdit.value
+      ? "测试需要密钥；出于安全旧密钥不回显，请重新输入 API Key 后再测试"
+      : "请先填写 API Key 再测试");
+    return;
+  }
+  testingDraft.value = true;
+  draftTestResult.value = null;
+  try {
+    const res = await testModelConnectionDraft({
+      modelType: form.modelType,
+      modelCode: form.modelCode,
+      apiUrl: form.apiUrl.trim(),
+      apiKey: form.apiKeyRef.trim(),
+      maxTokens: form.maxTokens,
+      defaultDimension: form.defaultDimension,
+    });
+    const d = res.data?.data;
+    if (res.data?.code === "200" && d) {
+      draftTestResult.value = d;
+      if (d.success) {
+        let msg = `连接成功，耗时 ${d.latencyMs}ms`;
+        if (d.dimensionReturned) msg += `，向量维度: ${d.dimensionReturned}`;
+        message.success(msg);
+      } else {
+        message.error(`连接失败: ${d.message}`);
+      }
+    } else {
+      const msg = d?.message || "测试失败";
+      draftTestResult.value = { success: false, message: msg };
+      message.error(msg);
+    }
+  } catch {
+    const msg = "测试失败，请检查地址与密钥";
+    draftTestResult.value = { success: false, message: msg };
+    message.error(msg);
+  } finally {
+    testingDraft.value = false;
   }
 }
 

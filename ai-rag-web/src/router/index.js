@@ -16,16 +16,27 @@ const router = createRouter({
 let loginChecked = false;
 let isLoggedIn = false;
 let currentRole = null;
+/** 完整登录用户：role / platformAdmin / teamRole，供角色分流与 Vue 组件读取 */
+let currentUser = null;
 
-/** 平台管理员：与后端对齐，认 admin / super_admin */
+/** 平台管理员：后端 platformAdmin 标记优先，兼容旧 role=admin/super_admin */
 function isPlatformAdminRole() {
-  return currentRole === 'admin' || currentRole === 'super_admin';
+  return !!(currentUser && currentUser.platformAdmin)
+    || currentRole === 'admin' || currentRole === 'super_admin';
 }
 
-/** 登录成功后由登录页调用，重置缓存 */
-export function markLoggedIn() {
+/** 团队管理员：团队 owner/admin，平台管理员亦视为具备 */
+function isTeamManagerRole() {
+  const tr = currentUser && currentUser.teamRole;
+  return tr === 'owner' || tr === 'admin' || isPlatformAdminRole();
+}
+
+/** 登录成功后由登录页调用，缓存完整用户信息 */
+export function markLoggedIn(user) {
   loginChecked = true;
   isLoggedIn = true;
+  currentUser = user || null;
+  currentRole = user && user.role ? user.role : null;
 }
 
 /** 当前用户角色（'admin' / 'user'），供侧边栏菜单按角色隐藏管理项 */
@@ -33,16 +44,27 @@ export function getCurrentRole() {
   return currentRole;
 }
 
+/** 当前完整登录用户（含 teamRole / platformAdmin） */
+export function getCurrentUser() {
+  return currentUser;
+}
+
 /** 退出登录后调用，清空缓存 */
 export function markLoggedOut() {
   loginChecked = false;
   isLoggedIn = false;
   currentRole = null;
+  currentUser = null;
 }
 
 /** 路由是否要求管理员权限（兼容子路由：检查整条匹配链） */
 function needsAdmin(to) {
   return to.matched.some((r) => r.meta && r.meta.requiresAdmin);
+}
+
+/** 路由是否要求平台管理员权限（比团队管理员更严格，如全局任务中心） */
+function needsPlatformAdmin(to) {
+  return to.matched.some((r) => r.meta && r.meta.requiresPlatformAdmin);
 }
 
 /**
@@ -65,13 +87,18 @@ router.beforeEach(async (to, from, next) => {
 
   // 2. 已校验过且已登录：仅对管理员路由做角色拦截
   if (loginChecked && isLoggedIn) {
-    if (needsAdmin(to) && !isPlatformAdminRole()) {
-      // 模型配置页：允许被引导而来的平台管理员/团队 admin+ 访问
+    // 平台管理员专属路由（如全局任务中心）：团队 owner/admin 一律拦截
+    if (needsPlatformAdmin(to) && !isPlatformAdminRole()) {
+      next({ path: '/portal' });
+      return;
+    }
+    if (needsAdmin(to) && !isTeamManagerRole()) {
+      // 模型配置页：允许被引导而来的团队 admin+ 访问
       if (to.name === 'modelConfig' && (await canAccessConfigQuery(to))) {
         next();
         return;
       }
-      next({ path: '/admin/dashboard' });
+      next({ path: '/portal' });
       return;
     }
     next();
@@ -84,14 +111,20 @@ router.beforeEach(async (to, from, next) => {
     if (resp.data && resp.data.code === '200') {
       loginChecked = true;
       isLoggedIn = true;
+      currentUser = resp.data.data || null;
       currentRole = resp.data.data ? resp.data.data.role : null;
-      if (needsAdmin(to) && !isPlatformAdminRole()) {
-        // 模型配置页：允许被引导而来的平台管理员/团队 admin+ 访问
+      // 平台管理员专属路由（如全局任务中心）：团队 owner/admin 一律拦截
+      if (needsPlatformAdmin(to) && !isPlatformAdminRole()) {
+        next({ path: '/portal' });
+        return;
+      }
+      if (needsAdmin(to) && !isTeamManagerRole()) {
+        // 模型配置页：允许被引导而来的团队 admin+ 访问
         if (to.name === 'modelConfig' && (await canAccessConfigQuery(to))) {
           next();
           return;
         }
-        next({ path: '/admin/dashboard' });
+        next({ path: '/portal' });
         return;
       }
       next();
@@ -105,12 +138,13 @@ router.beforeEach(async (to, from, next) => {
   loginChecked = false;
   isLoggedIn = false;
   currentRole = null;
+  currentUser = null;
   next({ path: '/login', query: { redirect: to.fullPath } });
 });
 
 router.afterEach((to) => {
   if (to.meta && to.meta.title) {
-    document.title = `${to.meta.title} - AI-RAG`;
+    document.title = `${to.meta.title} - 知源`;
   }
   NProgress.done();
 });

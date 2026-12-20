@@ -5,6 +5,7 @@ import com.airag.infrastructure.repository.KnowledgeBaseRepository;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.Tag;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -18,6 +19,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
+@Tag("security-regression")
 class SearchPermissionFilterServiceTest {
 
     @Mock
@@ -134,6 +136,30 @@ class SearchPermissionFilterServiceTest {
                     List.of(-1L), svc.resolveAuthorizedKbIds(filter, null));
             org.junit.jupiter.api.Assertions.assertEquals(
                     List.of(-1L), svc.resolveAuthorizedKbIds(filter, List.of(888L)));
+        }
+    }
+
+    @Test
+    void requestedIdsWithZeroIntersectionReturnSentinelNeverEmptyList() {
+        // 安全回归：用户有可见库，但请求的 kbIds 全部不在白名单内（交集为空）。
+        // 空列表会被下游 Qdrant/OpenSearch 当成"不过滤"退化为全库检索，造成越权泄露。
+        // 必须返回 -1 哨兵，让下游按 kb_id=-1 过滤自然返回空结果。
+        try (MockedStatic<PermissionHelper> permissionHelper = mockStatic(PermissionHelper.class)) {
+            permissionHelper.when(PermissionHelper::isAdmin).thenReturn(false);
+            permissionHelper.when(PermissionHelper::getCurrentUserId).thenReturn(42L);
+            when(knowledgeBaseRepository.findMemberKbIdsForUser(42L)).thenReturn(List.of(101L));
+            when(knowledgeBaseRepository.findPublicKbIds()).thenReturn(List.of());
+            when(knowledgeBaseRepository.findOwnedKbIds(42L)).thenReturn(List.of());
+            when(knowledgeBaseRepository.findSensitivedKbIds()).thenReturn(List.of());
+            SearchPermissionFilterService svc = service();
+            var filter = svc.buildSearchFilter();
+
+            // 请求单个越权 kbId → 交集为空 → 必须哨兵，而非空列表
+            org.junit.jupiter.api.Assertions.assertEquals(
+                    List.of(-1L), svc.resolveAuthorizedKbIds(filter, List.of(888L)));
+            // 请求多个越权 kbId，部分命中时仍保留命中项（不误伤正常交集）
+            org.junit.jupiter.api.Assertions.assertEquals(
+                    List.of(101L), svc.resolveAuthorizedKbIds(filter, List.of(888L, 101L, 999L)));
         }
     }
 

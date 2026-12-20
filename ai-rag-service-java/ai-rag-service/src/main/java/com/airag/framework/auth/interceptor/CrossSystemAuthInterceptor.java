@@ -2,6 +2,7 @@ package com.airag.framework.auth.interceptor;
 
 import com.airag.domain.identity.model.UnifiedIdentity;
 import com.airag.domain.identity.service.UnifiedIdentityProvider;
+import com.airag.framework.auth.config.AppConfigProvider;
 import com.airag.framework.auth.config.CrossSystemProperties;
 import com.airag.framework.auth.service.UserInfoResolver;
 import com.airag.framework.auth.token.ServiceJwtVerifier;
@@ -42,6 +43,10 @@ public class CrossSystemAuthInterceptor implements HandlerInterceptor {
 
     @Autowired
     private CrossSystemProperties crossSystemProperties;
+
+    /** DB 优先的配置来源；无 DB 实现时回退 crossSystemProperties，保持存量行为。 */
+    @Autowired(required = false)
+    private AppConfigProvider configProvider;
 
     @Autowired
     private UserInfoResolver userInfoResolver;
@@ -156,6 +161,11 @@ public class CrossSystemAuthInterceptor implements HandlerInterceptor {
         return true;
     }
 
+    /** 当前配置来源：优先 DB 版 AppRegistryService，回退静态 properties。 */
+    private AppConfigProvider config() {
+        return configProvider != null ? configProvider : crossSystemProperties;
+    }
+
     /**
      * 解析服务Token（第三方系统Token）。
      *
@@ -170,11 +180,16 @@ public class CrossSystemAuthInterceptor implements HandlerInterceptor {
      */
     private UnifiedIdentity parseServiceToken(String token, HttpServletRequest request) {
         try {
+            // V1.72：团队级 API Key（sk-rag- 前缀）作为统一凭证，可直接 Bearer 调用 MCP/跨系统接口。
+            // 权限从 DB 实时读取（capabilities + kb 白名单），改 key 立即生效，无需换 JWT。
+            if (token.startsWith("sk-rag-")) {
+                return parseApiKeyToken(token);
+            }
             if (com.airag.framework.auth.token.ServiceJwtVerifier.looksLikeJwt(token)) {
                 return parseJwtToken(token);
             }
             if (!crossSystemProperties.isLegacySimpleTokenEnabled()) {
-                LOGGER.warn("简单Token已禁用，仅接受JWT服务Token");
+                LOGGER.warn("简单Token已禁用，仅接受JWT服务Token或 sk-rag API Key");
                 return null;
             }
             return parseSimpleToken(token);
@@ -185,16 +200,64 @@ public class CrossSystemAuthInterceptor implements HandlerInterceptor {
     }
 
     /**
+     * V1.72：解析团队级 API Key Bearer 凭证。
+     *
+     * <p>与 JWT 链路的最大区别：权限（能力 + KB 白名单）从 kb_api_key 表实时读取，
+     * 管理页改了能力或吊销 key 立即生效；绑定 userId 决定数据权限归属，
+     * teamId 决定团队隔离。JWT 链路保持不动向后兼容。</p>
+     */
+    private UnifiedIdentity parseApiKeyToken(String apiKey) {
+        if (apiKeyRepository == null) {
+            LOGGER.warn("【API Key鉴权】ApiKeyRepository 未注入，拒绝");
+            return null;
+        }
+        com.airag.infrastructure.entity.ApiKeyEntity key = apiKeyRepository.findByKey(apiKey);
+        if (key == null) {
+            LOGGER.warn("【API Key鉴权】无效/已撤销/已过期 | prefix={}",
+                    apiKey.length() > 10 ? apiKey.substring(0, 10) + "..." : "***");
+            return null;
+        }
+        Long userId = key.getUserId();
+        if (userId == null) {
+            LOGGER.warn("【API Key鉴权】key 未绑定用户，拒绝 | keyId={}", key.getId());
+            return null;
+        }
+        UnifiedIdentity identity = buildIdentity("api-key", "key#" + key.getId(), userId, "api-key");
+        // 团队维度：以 key 落库时的 teamId 为准（防止用户换团队后旧 key 越权）
+        if (key.getTeamId() != null) {
+            identity.setInternalTeamId(key.getTeamId());
+        }
+        // 细粒度能力
+        com.airag.infrastructure.entity.ApiKeyScope scope =
+                com.airag.infrastructure.entity.ApiKeyScope.of(key);
+        identity.setApiKeyFullAccess(scope.isFullAccess());
+        if (!scope.isFullAccess()) {
+            identity.setApiKeyCapabilities(new java.util.ArrayList<>(scope.getCapabilities()));
+        }
+        // KB 白名单：非 null（含空集）即启用收窄；空集表示全部拒绝
+        if (scope.getAllowedKbIds() != null) {
+            identity.setScopeEnforcementEnabled(true);
+            identity.setAllowedKbIds(new java.util.ArrayList<>(scope.getAllowedKbIds()));
+        }
+        identity.setBoundKeyId(key.getId());
+        apiKeyRepository.updateLastUsed(apiKey);
+        LOGGER.info("【API Key鉴权】通过 | keyId={} | teamId={} | userId={} | capabilities={} | kbScope={}",
+                key.getId(), identity.getInternalTeamId(), userId,
+                scope.isFullAccess() ? "FULL" : scope.getCapabilities(), scope.getAllowedKbIds());
+        return identity;
+    }
+
+    /**
      * 阶段2：JWT 服务 Token 解析（验签 + 时效 + 白名单 + 身份构建）。
      */
     private UnifiedIdentity parseJwtToken(String token) {
         // 先从 token 无副作用提取 systemId 用于取密钥
         String previewSystemId = extractSystemIdForSecretLookup(token);
-        if (previewSystemId == null || !crossSystemProperties.isAllowed(previewSystemId)) {
+        if (previewSystemId == null || !config().isAllowed(previewSystemId)) {
             LOGGER.warn("未授权的系统调用（JWT）：systemId={}", previewSystemId);
             return null;
         }
-        String secret = crossSystemProperties.resolveJwtSecret(previewSystemId);
+        String secret = config().resolveJwtSecret(previewSystemId);
         ServiceJwtVerifier.VerificationResult result =
                 ServiceJwtVerifier.verify(token, secret, crossSystemProperties.getJwtClockSkewSeconds());
         if (!result.valid()) {
@@ -210,7 +273,7 @@ public class CrossSystemAuthInterceptor implements HandlerInterceptor {
                     systemId, externalUserId != null, internalUserId != null);
             return null;
         }
-        if (!crossSystemProperties.isAllowed(systemId)) {
+        if (!config().isAllowed(systemId)) {
             LOGGER.warn("未授权的系统调用（JWT payload）：systemId={}", systemId);
             return null;
         }

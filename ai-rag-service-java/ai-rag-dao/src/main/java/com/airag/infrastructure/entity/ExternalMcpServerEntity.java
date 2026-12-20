@@ -8,14 +8,17 @@ import java.time.LocalDateTime;
 /**
  * 外部 MCP Server 配置实体（L3 侧载：本项目作为 MCP client 挂载社区外部工具）。
  *
- * <p>参照 {@link WebSearchProviderEntity} 的动态配置范式：管理员在设置页维护，
- * 走 DB 运行期配置（非 .env），URL 与 header 密钥落库前加密，查询不回显明文。</p>
+ * <p>团队级配置：每个团队维护自己的外部工具集，chat 只挂载当前工作空间团队的
+ * MCP 工具。参照 {@link com.airag.infrastructure.entity.KnowledgeBaseEntity} 的
+ * 团队归属范式；URL 与 header 密钥落库前加密，查询不回显明文。</p>
  */
 @TableName("external_mcp_server")
 public class ExternalMcpServerEntity {
 
     @TableId(value = "id", type = IdType.ASSIGN_ID)
     private Long id;
+    /** 所属团队 ID（团队级隔离） */
+    private Long teamId;
     private String serverId;
     private String name;
     /** Streamable HTTP endpoint，如 http://host:8000/mcp */
@@ -35,6 +38,8 @@ public class ExternalMcpServerEntity {
 
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
+    public Long getTeamId() { return teamId; }
+    public void setTeamId(Long teamId) { this.teamId = teamId; }
 
     public String getServerId() { return serverId; }
     public void setServerId(String serverId) { this.serverId = serverId; }

@@ -17,6 +17,8 @@ public class WebhookSubscriptionEntity {
     @TableId(value = "id", type = IdType.ASSIGN_ID)
     private Long id;
     private String subscriptionId;
+    /** 所属团队ID；NULL=平台级全局订阅（兼容历史数据）。 */
+    private Long teamId;
     private String name;
     /** 目标端点（http/https） */
     private String url;
@@ -38,6 +40,9 @@ public class WebhookSubscriptionEntity {
 
     public String getSubscriptionId() { return subscriptionId; }
     public void setSubscriptionId(String subscriptionId) { this.subscriptionId = subscriptionId; }
+
+    public Long getTeamId() { return teamId; }
+    public void setTeamId(Long teamId) { this.teamId = teamId; }
 
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }

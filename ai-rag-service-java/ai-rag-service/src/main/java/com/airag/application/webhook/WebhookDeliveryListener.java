@@ -181,6 +181,7 @@ public class WebhookDeliveryListener {
         try {
             WebhookDeadLetterEntity dl = new WebhookDeadLetterEntity();
             dl.setSubscriptionId(target.subscriptionId());
+            dl.setTeamId(target.teamId());
             dl.setEventId(event.getEventId());
             dl.setEventType(event.getType());
             dl.setUrl(maskUrl(target.url()));

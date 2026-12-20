@@ -70,7 +70,7 @@ public class AclChangeApprovalController {
     }
 
     private static void requireAdmin() {
-        if (!PermissionHelper.isAdmin()) {
+        if (!PermissionHelper.isTeamAdmin()) {
             throw new BizException(ErrorCodes.FORBIDDEN, "仅管理员可审批授权变更");
         }
     }

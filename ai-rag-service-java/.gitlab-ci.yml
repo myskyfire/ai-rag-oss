@@ -3,6 +3,7 @@
 stages:
   - build
   - test
+  - gate
 
 variables:
   MAVEN_OPTS: "-Dmaven.repo.local=$CI_PROJECT_DIR/.m2/repository"
@@ -29,3 +30,26 @@ test:
   script:
     - mvn $MAVEN_CLI_OPTS test
   allow_failure: true
+
+# 发布前安全门禁：越权回归 8 类用例。独立 job，绝不带 allow_failure。
+# 脚本自身 fail-closed（参数/环境问题返回 2），失败即阻断流水线。
+security-regression-gate:
+  stage: gate
+  image: maven:3.9-eclipse-temurin-21
+  script:
+    - bash scripts/security-regression-gate.sh
+  artifacts:
+    when: always
+    paths:
+      - "ai-rag-service/target/surefire-reports/"
+    expire_in: 1 week
+
+# 评测门禁是部署后远程门禁：需配置 CI/CD 变量 EVAL_BASE_URL / EVAL_TASK_ID。
+# 未配置时本 job 不创建（CI 环境没有运行中的服务，裸跑只会误报）。
+eval-gate:
+  stage: gate
+  image: maven:3.9-eclipse-temurin-21
+  rules:
+    - if: '$EVAL_BASE_URL != "" && $EVAL_TASK_ID != ""'
+  script:
+    - bash scripts/eval-gate.sh --base-url "$EVAL_BASE_URL" --task-id "$EVAL_TASK_ID" --token "${EVAL_TOKEN:-}"

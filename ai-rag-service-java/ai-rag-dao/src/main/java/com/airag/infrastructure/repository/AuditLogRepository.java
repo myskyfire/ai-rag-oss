@@ -78,6 +78,42 @@ public class AuditLogRepository {
     }
 
     /**
+     * 审计导出：按与分页查询一致的过滤条件取全量（限量），供合规导出。
+     *
+     * <p>只取实体本身的低敏字段（AuditLogEntity 注解已约束不落正文/凭据）；
+     * 按 createdAt 倒序，硬上限 maxRows 防一次拖库。时间范围可空。</p>
+     */
+    public List<AuditLogEntity> findForExport(String resourceType, String action, Long kbId,
+                                              Long actorUserId, String actorRole,
+                                              LocalDateTime from, LocalDateTime to, int maxRows) {
+        LambdaQueryWrapper<AuditLogEntity> qw = new LambdaQueryWrapper<>();
+        if (resourceType != null && !resourceType.isBlank()) {
+            qw.eq(AuditLogEntity::getResourceType, resourceType);
+        }
+        if (action != null && !action.isBlank()) {
+            qw.eq(AuditLogEntity::getAction, action);
+        }
+        if (kbId != null) {
+            qw.eq(AuditLogEntity::getTargetKbId, kbId);
+        }
+        if (actorUserId != null) {
+            qw.eq(AuditLogEntity::getActorUserId, actorUserId);
+        }
+        if (actorRole != null && !actorRole.isBlank()) {
+            qw.eq(AuditLogEntity::getActorRole, actorRole);
+        }
+        if (from != null) {
+            qw.ge(AuditLogEntity::getCreatedAt, from);
+        }
+        if (to != null) {
+            qw.le(AuditLogEntity::getCreatedAt, to);
+        }
+        qw.orderByDesc(AuditLogEntity::getCreatedAt);
+        qw.last("LIMIT " + Math.max(1, maxRows));
+        return auditLogMapper.selectList(qw);
+    }
+
+    /**
      * G7 审计保留期：删除 created_at 早于 cutoff 的记录（分批 LIMIT 防长事务）。
      *
      * @return 本批删除条数；0 表示该时间窗已清空或无过期记录

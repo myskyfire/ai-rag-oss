@@ -26,6 +26,33 @@ public class PromptLifecycleService {
     public void activate(Long kbId,Long versionId,Long userId){ PromptVersionEntity v=repository.findVersion(versionId);if(v==null||!"valid".equals(v.getValidationStatus()))throw new BizException(ErrorCodes.UNPROCESSABLE,"Prompt 版本不存在或未通过校验"); PromptAssignmentEntity a=repository.assignment(kbId);if(a==null){a=new PromptAssignmentEntity();a.setKbId(kbId);a.setPurpose("ask_answer");a.setVersionLock(0);} else a.setPriorVersionId(a.getPromptVersionId());a.setPromptVersionId(versionId);a.setRolloutState("active");a.setActivatedBy(userId);a.setActivatedAt(LocalDateTime.now());repository.saveAssignment(a); }
     public String resolve(Long kbId,Map<String,String> values,String fallback){ PromptAssignmentEntity a=repository.assignment(kbId);if(a==null)return fallback;PromptVersionEntity v=repository.findVersion(a.getPromptVersionId());if(v==null||!"valid".equals(v.getValidationStatus()))return fallback;String output=v.getContent();for(String k:ALLOWED)output=output.replace("{{"+k+"}}",values.getOrDefault(k,""));return output; }
     public List<PromptVersionEntity> versions(Long templateId){return repository.listVersions(templateId);} public PromptTemplateEntity template(Long id){return repository.findTemplate(id);}
+
+    /**
+     * 模板列表（管理页）。kbIds == null 表示平台 admin 看全部，否则仅这些知识库的模板。
+     * 每条附带版本数与所属 KB 当前激活版本，便于列表直接渲染。
+     */
+    public List<Map<String, Object>> listTemplates(java.util.List<Long> kbIds) {
+        List<PromptTemplateEntity> templates = kbIds == null
+                ? repository.listAllTemplates() : repository.listTemplatesByKbIds(kbIds);
+        List<Map<String, Object>> out = new java.util.ArrayList<>();
+        for (PromptTemplateEntity t : templates) {
+            Map<String, Object> m = new java.util.LinkedHashMap<>();
+            m.put("id", t.getId());
+            m.put("promptKey", t.getPromptKey());
+            m.put("purpose", t.getPurpose());
+            m.put("status", t.getStatus());
+            m.put("kbId", t.getKbId());
+            m.put("versionCount", repository.countVersions(t.getId()));
+            Long active = repository.activeVersionId(t.getKbId());
+            m.put("active", active != null && repository.listVersions(t.getId()).stream()
+                    .anyMatch(v -> v.getId().equals(active)));
+            m.put("activeVersionId", active);
+            m.put("createdBy", t.getCreatedBy());
+            m.put("createdAt", t.getCreatedAt());
+            out.add(m);
+        }
+        return out;
+    }
     private void validate(String content){if(content==null||content.isBlank()||content.length()>20000)throw new BizException(ErrorCodes.BAD_REQUEST,"Prompt 内容为空或超长");java.util.regex.Matcher m=java.util.regex.Pattern.compile("\\{\\{([^}]+)}}").matcher(content);while(m.find())if(!ALLOWED.contains(m.group(1).trim()))throw new BizException(ErrorCodes.BAD_REQUEST,"Prompt 包含未允许变量: "+m.group(1)); if(content.toLowerCase().contains("authorization")||content.toLowerCase().contains("api_key"))throw new BizException(ErrorCodes.BAD_REQUEST,"Prompt 不允许包含凭据类字段");}
     private static String hash(String s){try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8)));}catch(Exception e){throw new IllegalStateException(e);}}
 }

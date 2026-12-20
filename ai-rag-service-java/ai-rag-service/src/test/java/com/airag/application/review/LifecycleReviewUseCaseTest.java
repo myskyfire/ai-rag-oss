@@ -17,6 +17,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Tag;
 
 import java.util.List;
 
@@ -27,6 +28,7 @@ import static org.mockito.Mockito.*;
 /**
  * 审批用例单测：团队 ADMIN+ 审批权限、待审列表越权防护。
  */
+@Tag("security-regression")
 class LifecycleReviewUseCaseTest {
 
     private LifecycleReviewService reviewService;

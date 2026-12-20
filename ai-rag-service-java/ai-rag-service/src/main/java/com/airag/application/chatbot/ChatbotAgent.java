@@ -41,9 +41,11 @@ import org.springframework.ai.openai.OpenAiChatModel;
 import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
+import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.ToolCallbackProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -70,8 +72,12 @@ public class ChatbotAgent {
 
     private static final String SYSTEM_PROMPT = """
         【角色定义】
-        你是 RAG 知识库平台的智能助手，帮助用户检索知识库中的文档内容，
-        并回答用户关于 RAG 平台本身的使用问题。
+        你是一个知识 Agent，能自主选择工具回答用户的问题。
+        你不是平台客服：按问题性质选工具，不要把所有问题都当成平台使用问题。
+        信息来源按问题性质决定，三者平权：
+        1. 用户指定的知识库内容（业务知识问题）
+        2. RAG 平台帮助文档（平台使用问题）
+        3. 联网实时信息（知识库之外的最新事实）
 
         【三大任务】
         1. 知识库问答：在用户指定的知识库中搜索相关内容，提供准确、有引用的答案
@@ -84,6 +90,7 @@ public class ChatbotAgent {
         3. 知识库中没有相关内容时，如果是实时/外部信息问题，使用 search_web 联网搜索；否则诚实告知用户，不要猜测
         4. 可以使用多轮工具调用来深入检索复杂问题
         5. 联网搜索结果要标注来源链接，并说明信息来自互联网、可能不够权威
+        6. 知识库内容与互联网内容冲突时，以知识库为准，并提示用户存在差异
 
         【工具使用指南】
         - search_knowledge_base: 在 RAG 知识库中执行语义检索，返回最相关的文档片段。
@@ -120,6 +127,9 @@ public class ChatbotAgent {
         2. 保持友好、专业的语气
         3. 回答简洁但有实质内容，避免冗长
         4. 如果用户问题你完全无法帮助，诚实告知并建议替代方案
+        5. 只输出最终答案，不要在回答里描述你的检索过程或工具调用过程。
+           禁止输出"我来检索…""让我继续深入检索…""再补几个细节…"这类过程旁白或自言自语，
+           检索动作在后台静默完成，用户只需要看到结论本身。
         """;
 
     // ── 依赖 ──
@@ -134,12 +144,10 @@ public class ChatbotAgent {
     private final SearchPermissionFilterService permissionFilterService;
     private final WebSearchFacade webSearchFacade;
     private final UserMemoryService userMemoryService;
+    private final SessionTitleService sessionTitleService;
     private final AgentObservability observability;
 
     // ── 配置 ──
-
-    @Value("${rag.chatbot.default-model:}")
-    private String defaultModelCode;
 
     @Value("${rag.chatbot.help-kb-id:}")
     private Long helpKbId;
@@ -164,6 +172,9 @@ public class ChatbotAgent {
     /** 当前请求的用户 ID（供 @Tool 方法读取作用域配置，如联网搜索 Provider） */
     private final ThreadLocal<String> currentUserId = new ThreadLocal<>();
 
+    /** 当前请求实际解析到的模型 code（供可观测性埋点记录，含自动回退选中的模型） */
+    private final ThreadLocal<String> resolvedModelCode = new ThreadLocal<>();
+
     // ── 构造函数 ──
 
     public ChatbotAgent(SearchDomainService searchDomainService,
@@ -175,6 +186,7 @@ public class ChatbotAgent {
                         @Qualifier("jacksonObjectMapper") ObjectMapper objectMapper,
                         SearchPermissionFilterService permissionFilterService,
                         UserMemoryService userMemoryService,
+                        SessionTitleService sessionTitleService,
                         WebSearchFacade webSearchFacade,
                         AgentObservability observability) {
         this.searchDomainService = searchDomainService;
@@ -186,6 +198,7 @@ public class ChatbotAgent {
         this.objectMapper = objectMapper;
         this.permissionFilterService = permissionFilterService;
         this.userMemoryService = userMemoryService;
+        this.sessionTitleService = sessionTitleService;
         this.webSearchFacade = webSearchFacade;
         this.observability = observability;
     }
@@ -195,53 +208,64 @@ public class ChatbotAgent {
     /**
      * 每次请求动态解析 ChatModel 配置。
      *
-     * <p>优先级：请求传入的 modelCode → rag.chatbot.default-model 配置值 → kb_model 表中 isDefault=1 的 LLM 模型</p>
+     * <p>模型信息全部来自 kb_model 表，不依赖任何写死的配置文件常量。优先级：</p>
+     * <ol>
+     *   <li>请求传入的 modelCode（用户在页面上选的模型）精确匹配；</li>
+     *   <li>未传或匹配失败时，使用 kb_model 表中 isDefault=1 的 LLM；</li>
+     *   <li>仍无默认模型时，回退到用户已配置的第一个可用 LLM（按 global 优先 / sortOrder 排序）。</li>
+     * </ol>
      *
-     * <p>模型信息统一从 kb_model 表管理，查不到时直接报错提示管理员配置。</p>
+     * <p>只要用户配置了至少一个启用的 LLM，就能自动选中，不会因缺少默认配置而报"找不到模型"。</p>
      *
-     * @param modelCode 用户指定的模型 code（可选，为 null 时使用默认逻辑）
+     * @param modelCode 用户指定的模型 code（可选，为 null 时使用回退逻辑）
      */
     private OpenAiChatModel resolveChatModel(String modelCode) {
-        // 确定查找的 modelCode
-        String lookupCode = (modelCode != null && !modelCode.isBlank())
-            ? modelCode
-            : (defaultModelCode != null && !defaultModelCode.isBlank() ? defaultModelCode : null);
-
-        // 从 kb_model 表查找 LLM 模型
         try {
             List<ModelVO> llmModels = modelDomainService.listByType("llm");
 
-            // 1. 按 lookupCode 精确匹配
-            if (lookupCode != null) {
+            // 1. 用户显式选择的模型：精确匹配
+            if (modelCode != null && !modelCode.isBlank()) {
                 ModelVO matched = llmModels.stream()
-                    .filter(m -> lookupCode.equals(m.getModelCode()))
+                    .filter(m -> modelCode.equals(m.getModelCode()))
                     .findFirst()
                     .orElse(null);
                 if (matched != null) {
                     return buildChatModel(matched);
                 }
-                log.warn("Chatbot model not found by code={}, falling back to isDefault=1", lookupCode);
-            } else {
-                log.warn("No modelCode specified and rag.chatbot.default-model is not configured, falling back to isDefault=1");
+                log.warn("Chatbot model not found by code={}, falling back to default/configured LLM", modelCode);
             }
 
-            // 2. 回退：查找 kb_model 表中 isDefault=1 的 LLM 模型
-            ModelVO defaultModel = modelDomainService.getDefaultByType("llm");
+            // 2. 回退：isDefault=1 的 LLM
+            ModelVO defaultModel = llmModels.stream()
+                .filter(m -> m.getIsDefault() != null && m.getIsDefault() == 1)
+                .findFirst()
+                .orElse(null);
             if (defaultModel != null) {
-                log.info("Chatbot using default LLM model: code={}", defaultModel.getModelCode());
+                log.info("Chatbot using isDefault LLM model: code={}", defaultModel.getModelCode());
                 return buildChatModel(defaultModel);
             }
 
-            log.warn("No chatbot model found: lookupCode={} not matched, and no isDefault=1 LLM model", lookupCode);
+            // 3. 最终兜底：用户已配置的第一个可用 LLM（listByType 已按 global 优先 / sortOrder 排序）
+            if (!llmModels.isEmpty()) {
+                ModelVO first = llmModels.get(0);
+                log.info("Chatbot no isDefault LLM, using first configured LLM: code={}", first.getModelCode());
+                return buildChatModel(first);
+            }
+
+            log.warn("No chatbot model found: no enabled LLM configured in kb_model");
             return null;
         } catch (Exception e) {
-            log.error("Failed to resolve chatbot model from kb_model: code={}", lookupCode, e);
+            log.error("Failed to resolve chatbot model from kb_model: code={}", modelCode, e);
             return null;
         }
     }
 
     private OpenAiChatModel buildChatModel(ModelVO matched) {
+        resolvedModelCode.set(matched.getModelCode());
         String apiKey = apiKeyResolver.resolve(matched.getApiKeyRef());
+        if (apiKey == null || apiKey.isBlank()) {
+            throw new IllegalStateException("模型 [" + matched.getModelCode() + "] 的 API Key 未配置或解密失败，请在模型管理中重新填写");
+        }
 
         // v2.2: 规范化 baseUrl，剥离用户多填的 /v1 或 completions 后缀，
         // 避免底层客户端再拼 /v1/chat/completions 造成 /v1/v1 → 404。
@@ -251,7 +275,12 @@ public class ChatbotAgent {
             .apiKey(apiKey)
             .build();
 
+        // Spring AI 2.1.0：流式调用实际走 options 里的 baseUrl + apiKey 构造的
+        // SpringAiOpenAiHttpClient，而非上面手动传的 openAiClient。两者都必须配全，
+        // 否则会回落到 SDK 默认的 api.openai.com。baseUrl 用保留 v1 的规范化值。
         OpenAiChatOptions.Builder optionsBuilder = OpenAiChatOptions.builder()
+            .baseUrl(baseUrl)
+            .apiKey(apiKey)
             .model(matched.getModelCode())
             .temperature(0.7);
         if (matched.getMaxTokens() != null) {
@@ -273,12 +302,14 @@ public class ChatbotAgent {
      * @param sessionId 会话 ID
      * @param userMessage 当前用户消息
      * @param userId 用户 ID
+     * @param teamId 当前工作空间团队 ID（来自 HTTP 线程登录态，用于按团队挂载外部 MCP 工具）
      * @param modelCode 用户选择的模型 code（可选，为空则使用默认模型）
      * @param emitter SSE 发射器
      */
-    public void executeStream(String sessionId, String userMessage, String userId, String modelCode, SseEmitter emitter) {
+    public void executeStream(String sessionId, String userMessage, String userId, Long teamId, String modelCode, SseEmitter emitter) {
         try {
             currentUserId.set(userId);
+            ChatbotTeamContext.set(teamId);
             // 1. 加载会话
             ChatSessionEntity session = sessionRepository.findBySessionId(sessionId);
             if (session == null) {
@@ -292,29 +323,46 @@ public class ChatbotAgent {
             collectedReferences.set(new ArrayList<>());
             toolCallRoundCounter.set(0);
 
-            // 3. 保存用户消息并记录 messageId 用于后续过滤
+            // 3. 加载历史消息（在插入当前消息前取，用于判断是否为首轮）
+            List<ChatMessageEntity> history = messageRepository.findRecentMessages(sessionId, maxHistoryMessages);
+
+            // 4. 首条消息：用用户第一句话做占位标题（即时可读、刷新不丢），并推送给前端
+            //    仅当标题仍为默认值时写入；用户若已手动改名则整体跳过。
+            boolean firstTurn = history.isEmpty();
+            String placeholderTitle = null;
+            if (firstTurn) {
+                String candidate = SessionTitleService.placeholder(userMessage);
+                int rows = sessionRepository.updateTitleIfUntouched(sessionId, candidate);
+                if (rows > 0) {
+                    placeholderTitle = candidate;
+                    sendSseEvent(emitter, "title", Map.of("title", candidate, "phase", "placeholder"));
+                    log.info("【会话标题】首句占位 | sessionId={} title={}", sessionId, candidate);
+                }
+            }
+
+            // 5. 保存用户消息并记录 messageId 用于后续过滤
             String currentMsgId = UUID.randomUUID().toString();
             saveMessage(sessionId, "user", userMessage, null, currentMsgId);
 
-            // 4. 加载历史消息，排除刚插入的当前用户消息
-            List<ChatMessageEntity> history = messageRepository.findRecentMessages(sessionId, maxHistoryMessages);
-            history.removeIf(msg -> currentMsgId.equals(msg.getMessageId()));
-
-            // 5. 发送 thinking 事件
+            // 6. 发送 thinking 事件
             sendSseEvent(emitter, "thinking", Map.of("stage", "analyzing"));
 
-            // 6. 构建 ChatClient（带工具），每次请求动态解析模型配置
+            // 7. 构建 ChatClient（带工具），每次请求动态解析模型配置
             OpenAiChatModel chatModel = resolveChatModel(modelCode);
             if (chatModel == null) {
-                sendError(emitter, "Chatbot 模型未配置，请联系管理员在 kb_model 表配置 LLM 模型并设置 rag.chatbot.default-model");
+                sendError(emitter, "Chatbot 模型未配置，请联系管理员在模型管理中配置并启用一个 LLM 模型");
                 return;
             }
 
+            // 同步解析工具集：lazy provider 此刻读取 ChatbotTeamContext 里的 teamId，
+            // 把该团队的外部 MCP 工具固化成数组。后续 .subscribe() 是异步链，
+            // finally 的 cleanup() 会清掉 ThreadLocal，故必须在同步阶段完成解析。
+            ToolCallback[] resolvedTools = chatbotTools.getToolCallbacks();
             ChatClient chatClient = ChatClient.builder(chatModel)
-                .defaultToolCallbacks(chatbotTools)
+                .defaultToolCallbacks(resolvedTools)
                 .build();
 
-            // 7. 召回跨会话长期记忆，注入 System Prompt（失败时自动降级为空）
+            // 8. 召回跨会话长期记忆，注入 System Prompt（失败时自动降级为空）
             String systemPrompt = SYSTEM_PROMPT + userMemoryService.buildMemorySection(userId, userMessage);
 
             // 构建用户提示（包含历史消息上下文）
@@ -330,15 +378,14 @@ public class ChatbotAgent {
             }
             userPrompt.append(userMessage);
 
-            // 8. 流式调用
+            // 9. 流式调用
             StringBuilder fullResponse = new StringBuilder();
 
             // 可观测：一个 Agent 请求 = 一个 gen_ai.chat span；工具调用由各 @Tool 独立埋点
             final GenAiSpan agentSpan = observability.start("gen_ai.chat", "CLIENT", null)
                 .attr("gen_ai.system", "openai")
                 .attr("gen_ai.operation.name", "chat")
-                .attr("gen_ai.request.model", modelCode == null || modelCode.isBlank()
-                    ? (defaultModelCode == null ? "unknown" : defaultModelCode) : modelCode)
+                .attr("gen_ai.request.model", resolvedModelCode.get() == null ? "unknown" : resolvedModelCode.get())
                 .attr("rag.span.type", "chatbot_agent")
                 .attr("rag.chatbot.session_id", sessionId == null ? "" : String.valueOf(sessionId));
             if (observability.captureContent() && userMessage != null) {
@@ -352,6 +399,9 @@ public class ChatbotAgent {
             toolContext.put("userId", userId == null ? "" : userId);
             toolContext.put("observability.traceId", agentSpan.getTraceId());
             toolContext.put("observability.parentSpanId", agentSpan.getSpanId());
+
+            // 首轮占位标题的 final 副本，供异步回调里的标题改写 CAS 使用
+            final String titleBaseline = placeholderTitle;
 
             chatClient.prompt()
                 .system(systemPrompt)
@@ -368,7 +418,7 @@ public class ChatbotAgent {
                             ? answer.substring(0, 2000) : answer);
                     }
                     observability.finish(agentSpan);
-                    handleComplete(sessionId, fullResponse.toString(), emitter, userId, userMessage, chatModel);
+                    handleComplete(sessionId, fullResponse.toString(), emitter, userId, userMessage, chatModel, titleBaseline);
                 })
                 .doOnError(error -> {
                     observability.fail(agentSpan, "CHATBOT_AGENT_ERROR");
@@ -418,7 +468,8 @@ public class ChatbotAgent {
     }
 
     private void handleComplete(String sessionId, String fullResponse, SseEmitter emitter,
-                                String userId, String userMessage, OpenAiChatModel chatModel) {
+                                String userId, String userMessage, OpenAiChatModel chatModel,
+                                String titleBaseline) {
         try {
             // 1. 发送引用
             List<SearchHitVO> refs = collectedReferences.get();
@@ -452,7 +503,17 @@ public class ChatbotAgent {
             // 4. 更新会话消息计数
             sessionRepository.incrementMessageCount(sessionId);
 
-            // 5. 完成
+            // 5. 首轮：LLM 改写标题（带超时，失败保留首句占位），把最终标题推给前端
+            if (titleBaseline != null) {
+                String finalTitle = sessionTitleService.generateAndApply(
+                    chatModel, sessionId, userMessage, titleBaseline);
+                if (finalTitle != null && !finalTitle.equals(titleBaseline)) {
+                    sendSseEvent(emitter, "title", Map.of("title", finalTitle, "phase", "generated"));
+                    log.info("【会话标题】已推送改写标题 | sessionId={} title={}", sessionId, finalTitle);
+                }
+            }
+
+            // 6. 完成
             sendSseEvent(emitter, "done", Map.of("sessionId", sessionId));
             emitter.complete();
 
@@ -704,10 +765,13 @@ public class ChatbotAgent {
     // ── SSE 辅助方法 ──
 
     private void sendSseEvent(SseEmitter emitter, String eventName, Object data) throws IOException {
-        String json = objectMapper.writeValueAsString(data);
+        // 直接传对象，让 Spring 用 configured converter 序列化为 JSON 对象。
+        // 不能先 writeValueAsString 再 .data(String)：String 会被再次序列化，
+        // 线上实际发出 "{\"delta\":\"xxx\"}"（外层多一层引号），前端解析出的是字符串而非对象，
+        // 导致 delta/stage 全为 undefined —— 后台持续出数据但前台不显示文字、最后空白。
         emitter.send(SseEmitter.event()
             .name(eventName)
-            .data(json));
+            .data(data, MediaType.APPLICATION_JSON));
     }
 
     private void sendError(SseEmitter emitter, String message) {
@@ -745,6 +809,8 @@ public class ChatbotAgent {
         collectedReferences.remove();
         toolCallRoundCounter.remove();
         currentUserId.remove();
+        resolvedModelCode.remove();
+        ChatbotTeamContext.remove();
     }
 
     /**

@@ -31,18 +31,7 @@ class FeishuDocContent:
     blocks: list[dict]  # 原始 block 列表
 
 
-@dataclass
-class SyncItem:
-    """统一同步数据格式，对齐 kb_item 表字段。"""
-    kb_id: int
-    source_type: str = "feishu"
-    source_ref: str = ""
-    source_url: str = ""
-    item_title: str = ""
-    content_text: str = ""
-    knowledge_type: str = "document"
-    parse_mode: str = "text"
-    ext_attrs: dict = field(default_factory=dict)
+from app.worker.sync.base_connector import SyncItem  # 统一契约：字段为旧定义的超集，向下兼容
 
 
 class FeishuConnector:

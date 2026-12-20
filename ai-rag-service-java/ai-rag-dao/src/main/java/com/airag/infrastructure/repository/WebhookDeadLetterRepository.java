@@ -44,4 +44,14 @@ public class WebhookDeadLetterRepository {
                 .orderByDesc(WebhookDeadLetterEntity::getCreatedAt)
                 .last("LIMIT " + Math.max(1, Math.min(limit, 200))));
     }
+
+    /** 管理页按团队过滤死信：teamId == null 平台 admin 看全部。 */
+    public List<WebhookDeadLetterEntity> findRecentByTeam(int limit, Long teamId) {
+        LambdaQueryWrapper<WebhookDeadLetterEntity> q = new LambdaQueryWrapper<WebhookDeadLetterEntity>();
+        if (teamId != null) {
+            q.eq(WebhookDeadLetterEntity::getTeamId, teamId);
+        }
+        return mapper.selectList(q.orderByDesc(WebhookDeadLetterEntity::getCreatedAt)
+                .last("LIMIT " + Math.max(1, Math.min(limit, 200))));
+    }
 }

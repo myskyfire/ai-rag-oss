@@ -1,21 +1,23 @@
 package com.airag.domain.model.service.tester;
 
+import cn.hutool.http.HttpRequest;
+import cn.hutool.http.HttpResponse;
 import com.airag.domain.model.dto.ModelConnectionTestResult;
 import com.airag.infrastructure.entity.ModelEntity;
-import com.airag.infrastructure.gateway.PythonHttpInvoker;
-import com.airag.infrastructure.gateway.config.PythonServiceProperties;
-import com.airag.common.trace.TraceIdHolder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
-
-import java.util.*;
 
 /**
  * Reranker 模型连通性测试器。
  *
- * <p>通过 Python 内部服务 {@code /internal/search/rerank} 间接测试 reranker 模型的连通性。
- * 发送一条包含单个测试候选的轻量 rerank 请求，通过是否能正常返回结果来判断模型可用性。</p>
+ * <p>只做「地址 + API Key 是否有效」的探活：直接向模型服务发送
+ * {@code GET {apiUrl}/models}（OpenAI 兼容服务的通用端点），
+ * 不依赖 Python 内部服务，也不依赖 rerank 的具体接口路径。</p>
+ *
+ * <p>判定口径：2xx = 地址与 Key 均有效；401/403 = Key 错误；
+ * 其他 4xx = 地址或路径问题；5xx = 服务端异常/不可达。</p>
  *
  * @author Copilot
  * @since 2026-07-31
@@ -25,15 +27,8 @@ public class RerankerConnectionTester implements ModelConnectionTester {
 
     private static final Logger log = LoggerFactory.getLogger(RerankerConnectionTester.class);
 
-    private static final String RERANK_PATH = "/internal/search/rerank";
-
-    private final PythonHttpInvoker pythonHttpInvoker;
-    private final PythonServiceProperties properties;
-
-    public RerankerConnectionTester(PythonHttpInvoker pythonHttpInvoker, PythonServiceProperties properties) {
-        this.pythonHttpInvoker = pythonHttpInvoker;
-        this.properties = properties;
-    }
+    @Value("${rag.model.test.reranker-timeout-ms:10000}")
+    private int timeoutMs;
 
     @Override
     public String supportedType() {
@@ -43,65 +38,53 @@ public class RerankerConnectionTester implements ModelConnectionTester {
     @Override
     public ModelConnectionTestResult test(ModelEntity model, String apiKey) {
         long start = System.currentTimeMillis();
+        String url = normalizeModelsUrl(model.getApiUrl());
 
-        try {
-            Map<String, Object> request = new LinkedHashMap<>();
-            request.put("trace_id", TraceIdHolder.getOrCreate());
-            request.put("caller", properties.getCaller());
-            request.put("query", "测试连通性");
-
-            // 构建单个测试候选
-            List<Map<String, Object>> candidates = new ArrayList<>();
-            Map<String, Object> candidate = new LinkedHashMap<>();
-            candidate.put("item_id", "__test__");
-            candidate.put("title", "连通性测试");
-            candidate.put("content", "这是一条连通性测试文本，用于验证 reranker 模型是否可用。");
-            candidates.add(candidate);
-            request.put("candidates", candidates);
-
-            // 构建 model_params
-            Map<String, Object> modelParams = new LinkedHashMap<>();
-            modelParams.put("model_name", model.getModelCode());
-            if (model.getApiUrl() != null && !model.getApiUrl().isBlank()) {
-                modelParams.put("api_url", model.getApiUrl());
-            }
-            if (apiKey != null && !apiKey.isBlank()) {
-                modelParams.put("api_key", apiKey);
-            }
-            if (model.getMaxTokens() != null) {
-                modelParams.put("max_tokens", model.getMaxTokens());
-            }
-            if (model.getExtConfig() != null) {
-                modelParams.put("ext_config", model.getExtConfig());
-            }
-            request.put("model_params", modelParams);
-
-            String url = properties.getBaseUrl() + RERANK_PATH;
-            int timeout = Math.max(properties.getConnectTimeoutMs(), properties.getReadTimeoutMs());
-            timeout = Math.max(timeout, 10000); // 至少 10 秒
-
-            Map<String, Object> response = pythonHttpInvoker.postJson(url, request, timeout);
+        try (HttpResponse resp = HttpRequest.get(url)
+                .header("Authorization", "Bearer " + (apiKey == null ? "" : apiKey))
+                .timeout(timeoutMs)
+                .execute()) {
             long latency = System.currentTimeMillis() - start;
+            int status = resp.getStatus();
 
-            if (response == null) {
-                log.warn("Reranker connection test returned null response: modelCode={}", model.getModelCode());
-                return ModelConnectionTestResult.fail("Python 服务返回空响应");
-            }
-
-            Object rerankCandidates = response.get("candidates");
-            if (rerankCandidates instanceof List) {
-                log.info("Reranker connection test succeeded: modelCode={} latency={}ms",
-                        model.getModelCode(), latency);
+            if (status >= 200 && status < 300) {
+                log.info("Reranker connection test succeeded: modelCode={} url={} status={} latency={}ms",
+                        model.getModelCode(), url, status, latency);
                 return ModelConnectionTestResult.ok("连接成功", latency);
-            } else {
-                log.warn("Reranker connection test returned invalid response: modelCode={}", model.getModelCode());
-                return ModelConnectionTestResult.fail("Reranker 返回无效响应");
             }
+            if (status == 401 || status == 403) {
+                log.warn("Reranker connection test auth failed: modelCode={} status={}", model.getModelCode(), status);
+                return ModelConnectionTestResult.fail("API Key 无效（HTTP " + status + "）");
+            }
+            log.warn("Reranker connection test failed: modelCode={} url={} status={}",
+                    model.getModelCode(), url, status);
+            return ModelConnectionTestResult.fail("连接失败（HTTP " + status + "）");
         } catch (Exception e) {
             long latency = System.currentTimeMillis() - start;
-            log.error("Reranker connection test failed: modelCode={}", model.getModelCode(), e);
+            log.error("Reranker connection test error: modelCode={} url={}", model.getModelCode(), url, e);
             return ModelConnectionTestResult.fail("连接失败: " + extractMessage(e));
         }
+    }
+
+    /** 把 base URL 规范成 /models 探活端点，避免重复拼接。 */
+    private String normalizeModelsUrl(String apiUrl) {
+        if (apiUrl == null || apiUrl.isBlank()) {
+            return "";
+        }
+        String base = apiUrl.trim();
+        while (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        if (base.endsWith("/models")) {
+            return base;
+        }
+        // 已经指向具体端点（含 /chat/completions、/rerank 等）时，回退到其 base
+        int slash = base.lastIndexOf('/');
+        String tail = slash >= 0 ? base.substring(slash + 1) : "";
+        if (tail.contains("completions") || tail.contains("rerank") || tail.contains("embeddings")) {
+            base = base.substring(0, slash);
+        }
+        return base + "/models";
     }
 
     private String extractMessage(Exception e) {

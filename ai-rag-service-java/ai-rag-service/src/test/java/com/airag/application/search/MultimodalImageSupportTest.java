@@ -5,8 +5,10 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.content.Media;
 import org.springframework.test.util.ReflectionTestUtils;
+import com.airag.domain.search.dto.ImageInput;
 
 import java.util.Base64;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -62,5 +64,48 @@ class MultimodalImageSupportTest {
         ReflectionTestUtils.setField(support, "maxBytes", 4L);
         String b64 = Base64.getEncoder().encodeToString("12345".getBytes());
         assertThrows(IllegalArgumentException.class, () -> support.resolve(b64, "image/png"));
+    }
+
+    @Test
+    @DisplayName("多图解析：按顺序返回多个 Media")
+    void resolveAllMultiple() {
+        ReflectionTestUtils.setField(support, "enabled", true);
+        String b64a = Base64.getEncoder().encodeToString("A".getBytes());
+        String b64b = Base64.getEncoder().encodeToString("B".getBytes());
+        List<Media> medias = support.resolveAll(List.of(
+                new ImageInput(b64a, "image/png"),
+                new ImageInput("data:image/jpeg;base64," + b64b, null)));
+        assertEquals(2, medias.size());
+        assertEquals("image/png", medias.get(0).getMimeType().toString());
+        assertEquals("image/jpeg", medias.get(1).getMimeType().toString());
+    }
+
+    @Test
+    @DisplayName("多图解析：关闭时返回空列表")
+    void resolveAllDisabled() {
+        ReflectionTestUtils.setField(support, "enabled", false);
+        List<Media> medias = support.resolveAll(List.of(new ImageInput("abc", "image/png")));
+        assertTrue(medias.isEmpty());
+    }
+
+    @Test
+    @DisplayName("多图解析：超过张数上限抛异常")
+    void resolveAllRejectTooMany() {
+        ReflectionTestUtils.setField(support, "enabled", true);
+        ReflectionTestUtils.setField(support, "maxImages", 2);
+        String b64 = Base64.getEncoder().encodeToString("A".getBytes());
+        List<ImageInput> inputs = List.of(
+                new ImageInput(b64, "image/png"),
+                new ImageInput(b64, "image/png"),
+                new ImageInput(b64, "image/png"));
+        assertThrows(IllegalArgumentException.class, () -> support.resolveAll(inputs));
+    }
+
+    @Test
+    @DisplayName("多图解析：空图抛异常")
+    void resolveAllRejectEmpty() {
+        ReflectionTestUtils.setField(support, "enabled", true);
+        assertThrows(IllegalArgumentException.class,
+                () -> support.resolveAll(List.of(new ImageInput("", "image/png"))));
     }
 }

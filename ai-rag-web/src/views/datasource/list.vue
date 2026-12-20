@@ -17,7 +17,10 @@
 
     <div class="page-header">
       <h2>外部数据源</h2>
-      <a-button type="primary" @click="showCreateModal">+ 新增数据源</a-button>
+      <a-space>
+        <a-button @click="openMappingDrawer">身份映射核对</a-button>
+        <a-button type="primary" @click="showCreateModal">+ 新增数据源</a-button>
+      </a-space>
     </div>
 
     <a-table :columns="columns" :data-source="list" :loading="loading" row-key="id">
@@ -96,6 +99,52 @@
       </a-spin>
     </a-drawer>
 
+    <!-- 身份映射核对（P3）：源端用户/组 → 平台身份，未映射项检索时拒绝 -->
+    <a-drawer v-model:visible="mappingDrawerVisible" title="身份映射核对" width="760" @close="mappingDrawerVisible = false">
+      <a-alert
+        message="外部文档的访问权限来自源系统。这里把源端用户/组映射到平台账号；未映射的身份在检索时一律拒绝访问（fail-closed）。"
+        type="info" show-icon closable style="margin-bottom: 16px"
+      />
+      <a-space style="margin-bottom: 12px">
+        <a-select v-model:value="mappingFilter.type" placeholder="全部连接器" allowClear style="width: 180px" @change="loadMappings">
+          <a-select-option v-for="c in connectors" :key="c.type" :value="c.type">{{ c.label }}</a-select-option>
+        </a-select>
+        <a-switch v-model:checked="mappingFilter.onlyUnmapped" @change="loadMappings" />
+        <span style="color: #8c8c8c; font-size: 12px">仅看未映射</span>
+        <a-button size="small" @click="loadMappings">刷新</a-button>
+      </a-space>
+      <a-table :columns="mappingColumns" :data-source="mappings" :loading="mappingLoading" row-key="id" size="small" :pagination="false">
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.key === 'identity'">
+            <a-tag :color="record.identityType === 'user' ? 'blue' : 'purple'">{{ record.identityType === 'user' ? '用户' : '组' }}</a-tag>
+            {{ record.displayName || record.externalId }}
+          </template>
+          <template v-if="column.key === 'mapped'">
+            <a-tag :color="record.mapped ? 'green' : 'red'">{{ record.mapped ? `已映射 ${record.platformId}` : '未映射·拒绝' }}</a-tag>
+            <a-tag v-if="record.autoMatched" color="orange">待复核</a-tag>
+          </template>
+          <template v-if="column.key === 'action'">
+            <a @click="openMappingEdit(record)">修正</a>
+            <a-popconfirm v-if="record.mapped" title="删除映射后该身份将拒绝访问，确定？" @confirm="handleMappingDelete(record.id)">
+              <a style="color: #ff4d4f; margin-left: 12px">删除</a>
+            </a-popconfirm>
+          </template>
+        </template>
+      </a-table>
+      <a-empty v-if="!mappingLoading && !mappings.length" description="暂无映射记录" />
+    </a-drawer>
+
+    <a-modal v-model:visible="mappingEditVisible" title="修正身份映射" @ok="handleMappingSave" @cancel="mappingEditVisible = false" width="480px">
+      <a-form :model="mappingForm" :label-col="{ span: 6 }" :wrapper-col="{ span: 17 }">
+        <a-form-item label="连接器"><a-input :value="mappingForm.sourceType" disabled /></a-form-item>
+        <a-form-item label="源端身份"><a-input :value="mappingForm.externalId" disabled /></a-form-item>
+        <a-form-item label="类型"><a-input :value="mappingForm.identityType === 'user' ? '用户' : '组'" disabled /></a-form-item>
+        <a-form-item label="平台 ID" extra="填写平台 user_id（用户）或 team_id（组）；留空表示不映射，检索时拒绝">
+          <a-input-number v-model:value="mappingForm.platformId" style="width: 100%" :min="1" placeholder="留空=不映射" />
+        </a-form-item>
+      </a-form>
+    </a-modal>
+
     <a-modal v-model:visible="modalVisible" :title="editing ? '编辑数据源' : '新增数据源'" @ok="handleSubmit" @cancel="modalVisible = false" width="600px">
       <a-form :model="form" :label-col="{ span: 6 }" :wrapper-col="{ span: 17 }">
         <a-form-item label="知识库">
@@ -107,12 +156,40 @@
           <a-input v-model:value="form.sourceName" placeholder="如：产研文档 / 帮助中心" />
         </a-form-item>
         <a-form-item label="数据源类型">
-          <a-select v-model:value="form.sourceType" placeholder="选择类型" :disabled="editing">
+          <a-select v-model:value="form.sourceType" placeholder="选择类型" :disabled="editing" :loading="connectorsLoading">
             <a-select-option v-for="opt in sourceTypeOptions" :key="opt.value" :value="opt.value">
               {{ opt.label }}
             </a-select-option>
           </a-select>
         </a-form-item>
+
+        <!-- 扩展连接器（非内置三种）：按后端 configSchema 动态渲染，新增源前端零改 -->
+        <template v-if="isDynamicType(form.sourceType)">
+          <a-form-item
+            v-for="field in currentSchema"
+            :key="field.key"
+            :label="field.label"
+            :extra="field.help"
+          >
+            <a-select
+              v-if="field.type === 'select'"
+              v-model:value="form.dynamicConfig[field.key]"
+              :placeholder="`请选择${field.label}`"
+            >
+              <a-select-option v-for="opt in field.options" :key="opt" :value="opt">{{ opt }}</a-select-option>
+            </a-select>
+            <a-input-password
+              v-else-if="field.type === 'secret'"
+              v-model:value="form.dynamicConfig[field.key]"
+              :placeholder="editing ? '留空则保留现有凭据' : `请输入${field.label}`"
+            />
+            <a-input
+              v-else
+              v-model:value="form.dynamicConfig[field.key]"
+              :placeholder="field.type === 'url' ? 'https://...' : `请输入${field.label}`"
+            />
+          </a-form-item>
+        </template>
 
         <!-- 飞书 Docx -->
         <template v-if="form.sourceType === 'feishu'">
@@ -163,6 +240,9 @@
 
         <!-- Confluence -->
         <template v-else-if="form.sourceType === 'confluence'">
+          <a-form-item label="站点地址">
+            <a-input v-model:value="form.baseUrl" placeholder="https://wiki.example.com" />
+          </a-form-item>
           <a-form-item label="页面 ID">
             <a-input v-model:value="form.docId" placeholder="Confluence pageId" />
           </a-form-item>
@@ -184,9 +264,9 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted, onUnmounted } from "vue";
+import { ref, reactive, computed, onMounted, onUnmounted } from "vue";
 import { message } from "ant-design-vue";
-import { getDataSourceList, createDataSource, updateDataSource, deleteDataSource, triggerDataSourceSync, getDataSourceSyncRuns, getDataSourceSyncRunDetail, getKbList } from "@/api";
+import { getDataSourceConnectors, getDataSourceList, createDataSource, updateDataSource, deleteDataSource, triggerDataSourceSync, getDataSourceSyncRuns, getDataSourceSyncRunDetail, getKbList, getIdentityMappings, saveIdentityMapping, deleteIdentityMapping } from "@/api";
 
 const list = ref([]);
 const loading = ref(false);
@@ -202,24 +282,149 @@ const selectedRun = ref(null);
 let runPollTimer = null;
 const form = reactive({
   id: null, kbId: null, sourceName: "", sourceType: "feishu",
-  docUrl: "", docId: "", appId: "", appSecret: "",
+  docUrl: "", docId: "", baseUrl: "", token: "", appId: "", appSecret: "",
+  dynamicConfig: {},
   link: { followLinks: false, maxDepth: 2, maxPages: 50, includePaths: "", excludePaths: "", includeExternal: false, removeBareUrls: true },
 });
 
-// 数据源类型元数据：后端 SourceType 全量枚举；syncable=false 表示后端 validateSyncable 暂不支持
-const sourceTypeMeta = {
+// 连接器类型元信息来自后端注册表（新增源无需改前端）
+const connectors = ref([]);
+const connectorsLoading = ref(false);
+const BUILTIN_TYPES = ["feishu", "confluence", "url_import"];
+const TYPE_COLORS = ["blue", "green", "purple", "cyan", "orange", "geekblue"];
+
+// 历史类型兜底：接口异常或存量数据时保证表格展示不变（这些类型不进新建下拉）
+const FALLBACK_META = {
   upload: { label: "本地上传", color: "default", syncable: false },
   manual_input: { label: "人工录入", color: "default", syncable: false },
-  feishu: { label: "飞书 Docx", color: "blue", syncable: false },
-  confluence: { label: "Confluence", color: "purple", syncable: true },
+  feishu: { label: "飞书文档", color: "blue", syncable: true },
+  confluence: { label: "Confluence 页面", color: "purple", syncable: true },
   jira: { label: "Jira", color: "orange", syncable: false },
   api_push: { label: "API 推送", color: "cyan", syncable: false },
-  url_import: { label: "URL 网页", color: "green", syncable: true },
+  url_import: { label: "网页 URL", color: "green", syncable: true },
 };
-// 仅展示可同步类型；未支持的类型不从下拉框暴露。
-const sourceTypeOptions = Object.entries(sourceTypeMeta)
-  .filter(([, meta]) => meta.syncable !== false)
-  .map(([value, meta]) => ({ value, ...meta }));
+
+// 类型元信息：后端注册表为准，合并历史类型兜底（列表里旧数据仍可正确展示）
+const sourceTypeMeta = computed(() => {
+  const meta = { ...FALLBACK_META };
+  connectors.value.forEach((c, idx) => {
+    meta[c.type] = {
+      label: c.label,
+      color: TYPE_COLORS[idx % TYPE_COLORS.length],
+      syncable: (c.capabilities || []).includes("syncable"),
+      capabilities: c.capabilities || [],
+    };
+  });
+  return meta;
+});
+
+// 仅暴露声明显式同步能力的类型；后端未返回时回退到内置三种。
+const sourceTypeOptions = computed(() => {
+  if (!connectors.value.length) {
+    return ["feishu", "url_import", "confluence"].map((value) => ({
+      value, ...FALLBACK_META[value],
+    }));
+  }
+  return connectors.value
+    .filter((c) => (c.capabilities || []).includes("syncable"))
+    .map((c, idx) => ({
+      value: c.type, label: c.label,
+      color: TYPE_COLORS[idx % TYPE_COLORS.length],
+      syncable: true, capabilities: c.capabilities || [],
+    }));
+});
+
+// 非内置且已在注册表声明的类型 → 走动态 Schema 表单
+function isDynamicType(type) {
+  return !!type && !BUILTIN_TYPES.includes(type) && connectors.value.some((c) => c.type === type);
+}
+const currentSchema = computed(() => {
+  const c = connectors.value.find((x) => x.type === form.sourceType);
+  return c?.configSchema || [];
+});
+
+async function loadConnectors() {
+  connectorsLoading.value = true;
+  try {
+    const res = await getDataSourceConnectors();
+    if (res.data?.code === "200" && Array.isArray(res.data.data)) {
+      connectors.value = res.data.data;
+    }
+  } catch (e) {
+    // 接口不可用时回退到内置类型，表单仍可创建内置源。
+  } finally {
+    connectorsLoading.value = false;
+  }
+}
+
+// ── 身份映射核对（P3）──
+const mappingDrawerVisible = ref(false);
+const mappingEditVisible = ref(false);
+const mappingLoading = ref(false);
+const mappings = ref([]);
+const mappingFilter = reactive({ type: undefined, onlyUnmapped: false });
+const mappingForm = reactive({ id: null, sourceType: "", identityType: "user", externalId: "", platformId: null });
+const mappingColumns = [
+  { title: "源端身份", key: "identity", ellipsis: true },
+  { title: "连接器", dataIndex: "sourceType", width: 120 },
+  { title: "映射状态", key: "mapped", width: 180 },
+  { title: "操作", key: "action", width: 120 },
+];
+
+async function openMappingDrawer() {
+  mappingDrawerVisible.value = true;
+  await loadMappings();
+}
+
+async function loadMappings() {
+  mappingLoading.value = true;
+  try {
+    const params = {};
+    if (mappingFilter.type) params.sourceType = mappingFilter.type;
+    if (mappingFilter.onlyUnmapped) params.onlyUnmapped = true;
+    const res = await getIdentityMappings(params);
+    mappings.value = res.data?.data || [];
+  } catch (e) {
+    message.error("加载身份映射失败");
+  } finally {
+    mappingLoading.value = false;
+  }
+}
+
+function openMappingEdit(record) {
+  mappingForm.id = record.id;
+  mappingForm.sourceType = record.sourceType;
+  mappingForm.identityType = record.identityType;
+  mappingForm.externalId = record.externalId;
+  mappingForm.platformId = record.platformId || null;
+  mappingEditVisible.value = true;
+}
+
+async function handleMappingSave() {
+  try {
+    await saveIdentityMapping({
+      sourceType: mappingForm.sourceType,
+      identityType: mappingForm.identityType,
+      externalId: mappingForm.externalId,
+      platformId: mappingForm.platformId || null,
+    });
+    message.success("映射已保存");
+    mappingEditVisible.value = false;
+    loadMappings();
+  } catch (e) {
+    message.error("保存失败");
+  }
+}
+
+async function handleMappingDelete(id) {
+  try {
+    await deleteIdentityMapping(id);
+    message.success("映射已删除，该身份检索时将拒绝访问");
+    loadMappings();
+  } catch (e) {
+    message.error("删除失败");
+  }
+}
 
 function getResourceLabel(record) {
   const config = getPublicConfig(record);
@@ -257,6 +462,7 @@ onMounted(async () => {
       kbList.value = body.data?.list || [];
     }
   } catch (e) { /* ignore */ }
+  loadConnectors();
   fetchList();
 });
 
@@ -292,8 +498,11 @@ function showCreateModal() {
   form.sourceType = "url_import";
   form.docUrl = "";
   form.docId = "";
+  form.baseUrl = "";
+  form.token = "";
   form.appId = "";
   form.appSecret = "";
+  form.dynamicConfig = {};
   resetLinkForm();
   modalVisible.value = true;
 }
@@ -307,8 +516,17 @@ function showEditModal(record) {
   const config = getPublicConfig(record);
   form.docUrl = config.docUrl || config.url || "";
   form.docId = config.pageId || config.docId || "";
+  form.baseUrl = config.baseUrl || "";
+  form.token = "";
   form.appId = "";
   form.appSecret = "";
+  // 扩展连接器：把脱敏后的公开配置回填到动态表单（凭据字段留空）
+  form.dynamicConfig = {};
+  if (isDynamicType(record.sourceType)) {
+    currentSchema.value.forEach((f) => {
+      if (f.type !== "secret") form.dynamicConfig[f.key] = config[f.key] ?? "";
+    });
+  }
   const link = config.linkPolicy || {};
   Object.assign(form.link, {
     followLinks: !!link.followLinks,
@@ -338,7 +556,10 @@ function buildConfigJson() {
     });
   }
   if (form.sourceType === "confluence") {
-    return JSON.stringify({ pageId: form.docId });
+    return JSON.stringify({ pageId: form.docId, baseUrl: form.baseUrl || undefined });
+  }
+  if (isDynamicType(form.sourceType)) {
+    return JSON.stringify(form.dynamicConfig || {});
   }
   return "{}";
 }
@@ -348,7 +569,7 @@ async function handleSubmit() {
     message.warning("请填写知识库和数据源名称");
     return;
   }
-  if (sourceTypeMeta[form.sourceType]?.syncable === false) {
+  if (sourceTypeMeta.value[form.sourceType]?.syncable === false) {
     message.warning("该类型连接器暂不可创建");
     return;
   }
@@ -360,10 +581,16 @@ async function handleSubmit() {
       configJson: buildConfigJson(),
       docUrl: form.docUrl || undefined,
       docId: form.docId || undefined,
+      baseUrl: form.baseUrl || undefined,
+      token: form.token || undefined,
       appId: form.appId || undefined,
       appSecret: form.appSecret || undefined,
       syncMode: "manual",
     };
+    // 扩展连接器的动态字段并入扁平入参，交由 descriptor.normalizeConfig 消费
+    if (isDynamicType(form.sourceType)) {
+      Object.assign(data, form.dynamicConfig || {});
+    }
     if (editing.value) {
       await updateDataSource(form.id, data);
       message.success("更新成功");

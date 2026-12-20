@@ -1,5 +1,6 @@
 <template>
   <div class="members-page">
+    <PageBackButton :fallback="`/kb/${kbId}/detail`" />
     <!-- 面包屑 -->
     <a-breadcrumb style="margin-bottom: 16px">
       <a-breadcrumb-item>
@@ -69,6 +70,7 @@ import { ref, reactive, onMounted } from "vue";
 import { useRoute } from "vue-router";
 import { message } from "ant-design-vue";
 import { getKbMembers, addKbMember, removeKbMember, getKbDetail } from "@/api";
+import PageBackButton from "@/components/PageBackButton.vue";
 
 const route = useRoute();
 const kbId = route.params.kbId;

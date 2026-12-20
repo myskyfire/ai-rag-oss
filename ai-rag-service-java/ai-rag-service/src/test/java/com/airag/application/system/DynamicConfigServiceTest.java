@@ -58,6 +58,27 @@ class DynamicConfigServiceTest {
     }
 
     @Test
+    @DisplayName("页面开关：不受 enabled 总闸限制，Redis 命中优先，未命中用默认值")
+    void switchesWorkWithoutHotReloadEnabled() {
+        ReflectionTestUtils.setField(service, "enabled", false);
+        // 未配置 → 默认值
+        assertFalse(service.getBooleanSwitch("rag.ask.multimodal-enabled", false));
+        assertEquals(9, service.getIntSwitch("rag.ask.multimodal-max-images", 9));
+        // Redis 命中 → 覆盖默认值
+        @SuppressWarnings("unchecked")
+        org.springframework.data.redis.core.HashOperations<String, Object, Object> hash =
+            mock(org.springframework.data.redis.core.HashOperations.class);
+        when(redisTemplate.opsForHash()).thenReturn(hash);
+        when(hash.get("rag:dynamic-config", "rag.ask.multimodal-enabled")).thenReturn("true");
+        when(hash.get("rag:dynamic-config", "rag.ask.multimodal-max-images")).thenReturn("6");
+        when(hash.get("rag:dynamic-config", "rag.ask.multimodal-max-bytes")).thenReturn("not-a-number");
+        assertTrue(service.getBooleanSwitch("rag.ask.multimodal-enabled", false));
+        assertEquals(6, service.getIntSwitch("rag.ask.multimodal-max-images", 9));
+        // 非法数字回退默认
+        assertEquals(99, service.getIntSwitch("rag.ask.multimodal-max-bytes", 99));
+    }
+
+    @Test
     @DisplayName("快照对敏感 key 脱敏")
     void snapshotMasksSecrets() {
         ReflectionTestUtils.setField(service, "enabled", true);

@@ -1,95 +1,27 @@
 <template>
   <div class="chat-container">
-    <!-- 左侧会话列表 -->
-    <div class="chat-sidebar" :class="{ collapsed: sidebarCollapsed }">
-      <div class="sidebar-header">
-        <span v-if="!sidebarCollapsed">对话历史</span>
-        <a-button
-          type="text"
-          size="small"
-          @click="sidebarCollapsed = !sidebarCollapsed"
-        >
-          <right-outlined v-if="sidebarCollapsed" />
-          <left-outlined v-else />
-        </a-button>
-      </div>
-      <div v-if="!sidebarCollapsed" class="sidebar-body">
-        <a-button type="primary" block @click="createSession" :loading="creatingSession">
-          新建对话
-        </a-button>
-        <div class="session-list">
-          <div
-            v-for="s in sessions"
-            :key="s.sessionId"
-            class="session-item"
-            :class="{ active: s.sessionId === currentSessionId }"
-            @click="switchSession(s.sessionId)"
-          >
-            <span
-              v-if="renamingId !== s.sessionId"
-              class="session-title"
-              @dblclick.stop="startRename(s)"
-            >{{ s.title || '新对话' }}</span>
-            <a-input
-              v-else
-              v-model:value="renameText"
-              size="small"
-              @blur="confirmRename(s)"
-              @keydown.enter="confirmRename(s)"
-              @keydown.esc="cancelRename"
-              @click.stop
-              :ref="el => { if (el) el.focus() }"
-            />
-            <a-popconfirm
-              title="确定删除该对话？"
-              ok-text="确定"
-              cancel-text="取消"
-              @confirm="deleteSession(s.sessionId, $event)"
-            >
-              <a-button type="text" size="small" class="delete-btn" @click.stop><delete-outlined /></a-button>
-            </a-popconfirm>
-          </div>
-          <a-empty v-if="sessions.length === 0 && !loadingSessions" description="暂无对话" />
-        </div>
-      </div>
-    </div>
-
-    <!-- 右侧聊天区 -->
+    <!-- 聊天区 -->
     <div class="chat-main">
-      <!-- 顶部标题栏 -->
-      <div class="chat-header">
-        <span class="chat-title">{{ currentTitle }}</span>
-        <div class="chat-header-right">
-          <a-button type="text" size="small" @click="openMemoryPanel" style="margin-right: 8px">
-            长期记忆
-          </a-button>
-          <a-select
-            v-model:value="selectedModel"
-            placeholder="选择模型（默认）"
-            size="small"
-            style="width: 200px"
-            :loading="loadingModels"
-            allow-clear
-          >
-            <a-select-option value="">使用默认模型</a-select-option>
-            <a-select-option
-              v-for="m in llmModels"
-              :key="m.modelCode"
-              :value="m.modelCode"
-            >
-              {{ m.modelName }}
-            </a-select-option>
-          </a-select>
-        </div>
-      </div>
-
-      <!-- 消息列表 -->
       <div class="chat-messages" ref="messagesContainer">
         <a-spin v-if="loadingMessages" size="small" style="display:block;text-align:center;padding: 20px" />
         <div v-if="messages.length === 0 && !loadingMessages" class="welcome-area">
-          <h2>知识问答</h2>
-          <p>基于知识库内容回答你的问题，并附上来源。</p>
-          <p class="welcome-hint">在下方输入问题开始检索</p>
+          <div class="welcome-mark">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 6.3C9.6 4.9 6.6 4.6 3.5 5.2v11.3c3.1-.6 6.1-.3 8.5 1.2 2.4-1.5 5.4-1.8 8.5-1.2V5.2c-3.1-.6-6.1-.3-8.5 1.1z"/>
+              <path d="M12 6.3v11.4"/>
+            </svg>
+          </div>
+          <h2>想问什么，直接问</h2>
+          <p>查业务知识、问平台用法、看实时信息，按问题性质自动选工具，并附上来源出处。</p>
+          <div class="welcome-suggest">
+            <button
+              v-for="s in quickQuestions"
+              :key="s"
+              type="button"
+              @click="inputText = s"
+            >{{ s }}</button>
+          </div>
+          <p class="welcome-hint">点击示例或直接输入问题，Enter 发送（Shift+Enter 换行）</p>
         </div>
         <div
           v-for="msg in messages"
@@ -136,27 +68,161 @@
 
       <!-- 输入区 -->
       <div class="chat-input-area">
+        <div class="input-toolbar">
+          <div class="tool-left">
+            <button class="tool-btn" @click="createSession" :disabled="creatingSession" title="新建对话">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 5v14M5 12h14"/></svg>
+              新建对话
+            </button>
+            <button class="tool-btn" @click="openHistory" title="历史对话">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
+              历史
+              <span v-if="sessions.length" class="hist-count">{{ sessions.length }}</span>
+            </button>
+          </div>
+          <span class="tool-title">{{ currentTitle }}</span>
+          <div class="tool-right">
+            <button
+              class="tool-btn"
+              :class="{ 'tool-btn-active': imageQaMode }"
+              @click="toggleImageQaMode"
+              title="图文问答：上传图片提问（走知识问答能力，不进入当前助手会话历史）"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+              图文问答
+            </button>
+            <button
+              v-if="isQaAdmin"
+              class="tool-btn"
+              :class="{ 'tool-btn-active': qaSettingsOpen }"
+              @click="qaSettingsOpen = !qaSettingsOpen"
+              title="问答能力设置：多模态开关（管理员）"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09A1.7 1.7 0 0 0 15 4.6a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v.03A1.7 1.7 0 0 0 20.96 10H21a2 2 0 1 1 0 4h-.09A1.7 1.7 0 0 0 19.4 15z"/></svg>
+              问答设置
+            </button>
+            <button class="tool-btn" @click="openMemoryPanel">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/><path d="M9 21h6"/></svg>
+              长期记忆
+            </button>
+            <a-select
+              v-model:value="selectedModel"
+              placeholder="默认模型"
+              size="small"
+              class="model-select"
+              :loading="loadingModels"
+              allow-clear
+            >
+              <a-select-option value="">使用默认模型</a-select-option>
+              <a-select-option v-for="m in llmModels" :key="m.modelCode" :value="m.modelCode">
+                {{ m.modelName }}
+              </a-select-option>
+            </a-select>
+          </div>
+        </div>
+
+        <!-- 问答能力设置（管理员）：开关写在 Redis，配置文件为默认值 -->
+        <div class="qa-settings-bar" v-if="qaSettingsOpen && isQaAdmin">
+          <div class="qa-settings-title">
+            问答能力设置
+            <span class="qa-settings-sub">打开后支持上传图片进行问答</span>
+          </div>
+          <div class="qa-settings-row" v-if="qaSettings">
+            <a-switch
+              :checked="qaSettings.enabled"
+              :loading="qaSettingSaving"
+              checked-children="已启用"
+              un-checked-children="已关闭"
+              @change="(v) => toggleQaSetting('rag.ask.multimodal-enabled', v)"
+            />
+            <span class="qa-settings-label">多模态图文问答</span>
+          </div>
+          <div class="qa-settings-row" v-if="qaSettings">
+            <span class="qa-settings-label">单轮图片上限</span>
+            <a-input-number
+              :value="qaSettings.maxImages"
+              :min="1" :max="20" size="small"
+              :disabled="qaSettingSaving"
+              @change="(v) => v && toggleQaSetting('rag.ask.multimodal-max-images', v)"
+            />
+            <span class="qa-settings-label">张</span>
+          </div>
+          <div class="qa-settings-hint" v-if="qaSettings && !qaSettings.available">
+            后端开关服务不可用，当前展示的是配置文件默认值。
+          </div>
+        </div>
+
+        <!-- 图文问答：图片上传与模式选择 -->
+        <div class="image-qa-bar" v-if="imageQaMode">
+          <a-upload
+            list-type="picture-card"
+            :file-list="imageFiles"
+            :before-upload="beforeImageUpload"
+            @remove="removeImage"
+            :show-upload-list="true"
+          >
+            <div><span>+</span><div style="margin-top:4px">图片</div></div>
+          </a-upload>
+          <div class="image-qa-modes">
+            <a-radio-group v-model:value="imageMode" size="small">
+              <a-radio-button value="ocr_rag">OCR + 知识库检索</a-radio-button>
+              <a-radio-button value="image_only">只看图 · 不查库</a-radio-button>
+            </a-radio-group>
+            <span class="image-qa-hint" v-if="imageMode === 'image_only'">答案不会检索知识库，请注意核对</span>
+          </div>
+        </div>
+
         <a-textarea
           v-model:value="inputText"
           :rows="3"
-          placeholder="输入你的问题，Enter 发送，Shift+Enter 换行"
+          :placeholder="imageQaMode ? '描述你想问的问题（可留空，仅凭图片提问）' : '输入你的问题，Enter 发送，Shift+Enter 换行'"
           @keydown="onKeyDown"
-          :disabled="sending || !currentSessionId"
+          :disabled="sending || (!imageQaMode && !currentSessionId)"
         />
         <a-button
           type="primary"
           :loading="sending"
-          :disabled="!inputText.trim() || !currentSessionId"
+          :disabled="imageQaMode ? (!inputText.trim() && !imageInputs.length) : (!inputText.trim() || !currentSessionId)"
           @click="sendMessage"
           style="margin-top: 8px"
         >
           发送
         </a-button>
-        <span v-if="!currentSessionId" style="margin-left:12px;color:#999;font-size:12px">
+        <span v-if="!imageQaMode && !currentSessionId" style="margin-left:12px;color:#999;font-size:12px">
           请先新建或选择一个对话
+        </span>
+        <span v-if="imageQaMode" style="margin-left:12px;color:#999;font-size:12px">
+          图文问答为独立知识问答，不写入当前助手会话历史
         </span>
       </div>
     </div>
+
+    <!-- 历史会话抽屉（按需展开，不常驻占列） -->
+    <a-drawer v-model:open="historyOpen" title="历史会话" placement="left" :width="320" class="history-drawer">
+      <button class="new-session-btn" @click="createSession(true)" :disabled="creatingSession">
+        <plus-outlined /> 新建对话
+      </button>
+      <div class="session-list">
+        <div
+          v-for="s in sessions"
+          :key="s.sessionId"
+          class="session-item"
+          :class="{ active: s.sessionId === currentSessionId }"
+          @click="switchSession(s.sessionId)"
+        >
+          <span v-if="renamingId !== s.sessionId" class="session-title" @dblclick.stop="startRename(s)">{{ s.title || '新对话' }}</span>
+          <a-input
+            v-else v-model:value="renameText" size="small"
+            @blur="confirmRename(s)" @keydown.enter="confirmRename(s)" @keydown.esc="cancelRename"
+            @click.stop :ref="el => { if (el) el.focus() }"
+          />
+          <a-popconfirm title="确定删除该对话？" ok-text="确定" cancel-text="取消" @confirm="deleteSession(s.sessionId, $event)">
+            <a-button type="text" size="small" class="delete-btn" @click.stop><delete-outlined /></a-button>
+          </a-popconfirm>
+        </div>
+        <a-empty v-if="sessions.length === 0 && !loadingSessions" description="暂无对话" />
+      </div>
+    </a-drawer>
 
     <!-- 长期记忆管理 -->
     <a-modal
@@ -196,7 +262,9 @@
 
 <script setup>
 import { ref, nextTick, onMounted, watch, onBeforeUnmount } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import { message } from "ant-design-vue";
+import { renderMarkdown } from "@/utils/markdown";
 import {
   createChatSession,
   listChatSessions,
@@ -208,16 +276,34 @@ import {
   deleteMemory,
   clearMemories,
 } from "@/api/chatbot";
-import { getModelList } from "@/api/index";
+import {
+  getModelList,
+  fileToImageInput,
+  getUserInfo,
+  getQaSettings,
+  setQaSetting,
+} from "@/api/index";
 
 // ── 状态 ──
 
-const sidebarCollapsed = ref(false);
 const currentSessionId = ref(null);
 const currentTitle = ref("知识问答");
 const sessions = ref([]);
 const messages = ref([]);
 const inputText = ref("");
+
+// ── 图文问答（走 /rag/ask POST 流式，独立于 chatbot 会话）──
+const imageQaMode = ref(false);
+const imageMode = ref("ocr_rag");
+const imageFiles = ref([]);
+const imageInputs = ref([]);
+
+// ── 问答能力开关（页面可配，配置文件为默认值）──
+const qaSettings = ref(null);       // { enabled, maxImages, maxBytes }
+const isQaAdmin = ref(false);       // 与后端 PermissionHelper.isTeamAdmin() 口径一致
+const qaSettingsOpen = ref(false);
+const qaSettingSaving = ref(false);
+
 const sending = ref(false);
 const streaming = ref(false);
 const streamingText = ref("");
@@ -238,6 +324,13 @@ const loadingModels = ref(false);
 const renamingId = ref(null);
 const renameText = ref("");
 
+// 历史会话抽屉
+const historyOpen = ref(false);
+function openHistory() {
+  historyOpen.value = true;
+  loadSessions();
+}
+
 // 长期记忆
 const memoryPanelVisible = ref(false);
 const memories = ref([]);
@@ -248,11 +341,42 @@ const addingMemory = ref(false);
 const messagesContainer = ref(null);
 let abortController = null;
 
+const route = useRoute();
+const router = useRouter();
+
+// 快捷提问：覆盖知识库 / 平台用法 / 实时信息三类任务，点击填入输入框，由用户确认再发送
+const quickQuestions = [
+  '团队有哪些知识库？',
+  '帮我总结最近的制度更新',
+  '这个功能怎么使用？',
+  '今天有什么最新的行业动态？',
+];
+
 // ── 生命周期 ──
 
-onMounted(() => {
-  loadSessions();
+onMounted(async () => {
+  await loadSessions();
   loadModels();
+  loadQaSettings();
+  refreshQaAdmin();
+
+  // 从门户等页面带问题跳转而来：首问直接带入并发送
+  const q = (route.query.q || "").toString().trim();
+  if (q) {
+    if (!currentSessionId.value) await createSession();
+    inputText.value = q;
+    await nextTick();
+    sendMessage();
+    // 用完即清，避免刷新重复发送
+    router.replace({ path: "/chat", query: {} });
+    return;
+  }
+
+  // 默认进入会话页时，自动选中最近更新的会话并加载其消息，
+  // 避免显示空白会话；列表已按 updatedAt 倒序，第一个即最近一次会话。
+  if (sessions.value.length > 0) {
+    await switchSession(sessions.value[0].sessionId);
+  }
 });
 
 onBeforeUnmount(() => {
@@ -342,7 +466,7 @@ async function loadSessions() {
   }
 }
 
-async function createSession() {
+async function createSession(closeDrawer = false) {
   creatingSession.value = true;
   try {
     const resp = await createChatSession("新对话");
@@ -352,6 +476,7 @@ async function createSession() {
       currentSessionId.value = session.sessionId;
       currentTitle.value = session.title || "新对话";
       messages.value = [];
+      if (closeDrawer) historyOpen.value = false;
     }
   } catch (e) {
     message.error("创建会话失败");
@@ -376,6 +501,7 @@ async function switchSession(sessionId) {
   currentTitle.value = session ? (session.title || "新对话") : "知识问答";
 
   await loadMessages(sessionId);
+  historyOpen.value = false;
 }
 
 async function loadMessages(sessionId) {
@@ -402,9 +528,17 @@ async function deleteSession(sessionId, e) {
     await deleteChatSession(sessionId);
     sessions.value = sessions.value.filter(s => s.sessionId !== sessionId);
     if (currentSessionId.value === sessionId) {
-      currentSessionId.value = null;
-      currentTitle.value = "知识问答";
-      messages.value = [];
+      if (sessions.value.length > 0) {
+        // 删除当前会话后自动切到最近的一个，避免停留在空会话
+        const next = sessions.value[0];
+        currentSessionId.value = next.sessionId;
+        currentTitle.value = next.title || "新对话";
+        await loadMessages(next.sessionId);
+      } else {
+        currentSessionId.value = null;
+        currentTitle.value = "知识问答";
+        messages.value = [];
+      }
     }
     message.success("已删除");
   } catch (err) {
@@ -460,9 +594,191 @@ async function loadModels() {
   }
 }
 
+// ── 问答能力开关（页面可配，配置文件为默认值）──
+
+async function loadQaSettings() {
+  try {
+    const resp = await getQaSettings();
+    const data = resp.data?.data || {};
+    const sw = data.switches || {};
+    const boolOf = (key) => sw[key]?.value === "true";
+    const intOf = (key, fallback) => {
+      const n = Number(sw[key]?.value);
+      return Number.isFinite(n) ? n : fallback;
+    };
+    qaSettings.value = {
+      available: data.available !== false,
+      enabled: boolOf("rag.ask.multimodal-enabled"),
+      maxImages: intOf("rag.ask.multimodal-max-images", 9),
+      maxBytes: intOf("rag.ask.multimodal-max-bytes", 20971520),
+    };
+  } catch (e) {
+    console.error("Failed to load QA settings", e);
+    qaSettings.value = null;
+  }
+}
+
+async function refreshQaAdmin() {
+  try {
+    const resp = await getUserInfo();
+    const u = resp.data?.data || {};
+    const tr = String(u.teamRole || "").toLowerCase();
+    const platform = u.role === "admin" || u.role === "super_admin" || u.platformAdmin === true;
+    isQaAdmin.value = platform || tr === "owner" || tr === "admin";
+  } catch (e) {
+    isQaAdmin.value = false;
+  }
+}
+
+async function toggleQaSetting(key, value) {
+  qaSettingSaving.value = true;
+  try {
+    await setQaSetting(key, String(value));
+    message.success("已更新，后续问答立即生效");
+    await loadQaSettings();
+  } catch (e) {
+    message.error("更新失败：" + (e?.response?.data?.message || e?.message || "未知错误"));
+    await loadQaSettings();
+  } finally {
+    qaSettingSaving.value = false;
+  }
+}
+
+// ── 图文问答（/rag/ask POST 流式）──
+
+function toggleImageQaMode() {
+  imageQaMode.value = !imageQaMode.value;
+  if (!imageQaMode.value) {
+    imageFiles.value = [];
+    imageInputs.value = [];
+  }
+}
+
+async function beforeImageUpload(file) {
+  const isImage = file.type && file.type.startsWith("image/");
+  if (!isImage) {
+    message.error("仅支持图片文件");
+    return false;
+  }
+  if (file.size > 20 * 1024 * 1024) {
+    message.error("单张图片不能超过 20MB");
+    return false;
+  }
+  if (imageInputs.value.length >= 9) {
+    message.error("最多上传 9 张图片");
+    return false;
+  }
+  try {
+    const input = await fileToImageInput(file);
+    imageInputs.value.push(input);
+    return false; // 手动管理 file-list，阻止 a-upload 自动上传
+  } catch (e) {
+    message.error("图片读取失败");
+    return false;
+  }
+}
+
+function removeImage(file) {
+  const uid = file.uid;
+  const idx = imageFiles.value.findIndex((f) => f.uid === uid);
+  if (idx >= 0) {
+    imageFiles.value.splice(idx, 1);
+    imageInputs.value.splice(idx, 1);
+  }
+}
+
+function sendImageQaMessage() {
+  const text = (inputText.value || "").trim();
+  if (!text && !imageInputs.value.length) {
+    return;
+  }
+  if (abortController) abortController.abort();
+  const userMsg = {
+    messageId: "local-" + Date.now(),
+    sessionId: currentSessionId.value,
+    role: "user",
+    content: text || "[图片提问]",
+    references: null,
+    seq: messages.value.length + 1,
+  };
+  messages.value.push(userMsg);
+  inputText.value = "";
+  const snapshotImages = imageInputs.value.slice();
+  imageFiles.value = [];
+  imageInputs.value = [];
+  sending.value = true;
+  streaming.value = true;
+  streamingText.value = "";
+  thinking.value = true;
+  streamingRefs.value = [];
+  scrollToBottom();
+
+  const baseUrl = window._env_ && window._env_.BASE_API ? window._env_.BASE_API : "";
+  const url = `${baseUrl}rag/ask/stream`;
+  abortController = new AbortController();
+  streamFinished = false;
+
+  fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Requested-With": "XMLHttpRequest",
+    },
+    body: JSON.stringify({
+      query: text,
+      images: snapshotImages,
+      imageMode: imageMode.value,
+      ocrEnabled: true,
+      conversationId: currentSessionId.value || undefined,
+      needReferences: true,
+    }),
+    signal: abortController.signal,
+    credentials: "include",
+  })
+    .then((response) => {
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      // eventType 跨 read 分片保持，避免 event/data 被 TCP 拆开后事件类型丢失、text 被静默忽略
+      let eventType = "";
+      function processChunk() {
+        reader.read().then(({ done, value }) => {
+          if (done) { finishStream(); return; }
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() || "";
+          for (const line of lines) {
+            const clean = line.endsWith("\r") ? line.slice(0, -1) : line;
+            if (clean.startsWith("event:")) eventType = clean.slice(6).trim();
+            else if (clean.startsWith("data:")) {
+              handleSseEvent(eventType, clean.slice(5).trim());
+              eventType = "";
+            }
+          }
+          processChunk();
+        }).catch((err) => {
+          if (err.name !== "AbortError") { console.error("SSE read error", err); finishStream(); }
+        });
+      }
+      processChunk();
+    })
+    .catch((err) => {
+      if (err.name !== "AbortError") {
+        console.error("SSE fetch error", err);
+        message.error("连接失败: " + (err.message || "未知错误"));
+      }
+      stopStreaming();
+    });
+}
+
 // ── SSR 流式对话 ──
 
 function sendMessage() {
+  if (imageQaMode.value) {
+    sendImageQaMessage();
+    return;
+  }
   const text = inputText.value.trim();
   if (!text || !currentSessionId.value) return;
 
@@ -517,6 +833,10 @@ function sendMessage() {
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
+      // eventType 必须跨 read 分片保持：Spring SseEmitter 的 "event:xxx" 与 "data:{...}"
+      // 可能被 TCP 拆到两个 chunk，若放在 read 回调内部，data 到来时事件类型已丢失，
+      // handleSseEvent 收到空类型会被 switch 静默忽略 —— 表现为后台不断出数据、前台不出字。
+      let eventType = "";
 
       function processChunk() {
         reader
@@ -529,20 +849,21 @@ function sendMessage() {
             }
 
             buffer += decoder.decode(value, { stream: true });
-            // 解析 SSE 事件
+            // 解析 SSE 事件：按行切分，最后一行可能不完整，留在 buffer 下次续接。
+            // 行尾可能是 \n 或 \r\n，统一去掉 \r。
             const lines = buffer.split("\n");
-            buffer = lines.pop() || ""; // 最后一行可能不完整
+            buffer = lines.pop() || "";
 
-            let eventType = "";
             for (const line of lines) {
-              if (line.startsWith("event:")) {
-                eventType = line.slice(6).trim();
-              } else if (line.startsWith("data:")) {
-                const dataStr = line.slice(5).trim();
+              const clean = line.endsWith("\r") ? line.slice(0, -1) : line;
+              if (clean.startsWith("event:")) {
+                eventType = clean.slice(6).trim();
+              } else if (clean.startsWith("data:")) {
+                const dataStr = clean.slice(5).trim();
                 handleSseEvent(eventType, dataStr);
                 eventType = "";
               }
-              // 忽略空行和注释行
+              // 空行是一个事件的结束；若 event/data 已配对，eventType 上面已清空。
             }
 
             processChunk();
@@ -569,7 +890,19 @@ function sendMessage() {
 function handleSseEvent(eventType, dataStr) {
   console.log("[SSE]", eventType, dataStr);
   try {
-    const data = JSON.parse(dataStr);
+    let data = JSON.parse(dataStr);
+    // 兼容后端 SseEmitter 的 String 双重序列化：
+    // 后端若先把对象 writeValueAsString 成字符串再交给 .data(String)，
+    // 线上实际发出的 data 是 "{\"delta\":\"xxx\"}"（外层多一层引号/转义），
+    // 这里 JSON.parse 得到的是字符串而非对象，需再解一层，否则 data.delta/stage 全为 undefined —— 表现为
+    // 后台有数据、前台只闪图标不输出文字、最后空白。正确的根治在后端发对象，此处仅做兼容兜底。
+    if (typeof data === "string") {
+      try {
+        data = JSON.parse(data);
+      } catch {
+        // 确实是非 JSON 的纯字符串，保持原样
+      }
+    }
     switch (eventType) {
       case "thinking":
         thinking.value = true;
@@ -588,6 +921,9 @@ function handleSseEvent(eventType, dataStr) {
         break;
       case "references":
         streamingRefs.value = data.hits || [];
+        break;
+      case "title":
+        applySessionTitle(data.title);
         break;
       case "error":
         message.error(data.message || "服务错误");
@@ -611,7 +947,7 @@ function finishStream() {
   }
   streamFinished = true;
   console.log("[SSE] finishStream called, finalText.length=" + (streamingText.value || "").length);
-  const finalText = streamingText.value;
+  let finalText = streamingText.value;
   const refs = streamingRefs.value;
 
   // 不要添加空消息
@@ -620,28 +956,27 @@ function finishStream() {
     return;
   }
 
+  // 图文问答 image_only：显著标注答案未检索知识库（治理要求）
+  if (imageQaMode.value && imageMode.value === "image_only") {
+    finalText = "⚠️ 未检索知识库（只看图模式），请自行核对内容。\n\n" + finalText;
+  }
+
   // 添加助手消息
   const assistantMsg = {
     messageId: "local-" + Date.now(),
     sessionId: currentSessionId.value,
     role: "assistant",
     content: finalText,
-    references: refs || [],
+    references: imageQaMode.value ? [] : (refs || []),
     seq: messages.value.length + 1,
   };
   messages.value.push(assistantMsg);
 
-  // 更新会话列表中的标题和消息计数
-  const session = sessions.value.find(s => s.sessionId === currentSessionId.value);
-  if (session) {
-    session.messageCount = (session.messageCount || 0) + 2;
-    if (session.title === "新对话" && messages.value.length <= 2) {
-      // 自动设置标题
-      const firstWords = finalText.slice(0, 20).replace(/\n/g, " ");
-      if (firstWords) {
-        session.title = firstWords + "...";
-        currentTitle.value = session.title;
-      }
+  // 图文问答不写入 chatbot 会话历史，不计入会话消息数（标题由后端 title 事件驱动）
+  if (!imageQaMode.value) {
+    const session = sessions.value.find(s => s.sessionId === currentSessionId.value);
+    if (session) {
+      session.messageCount = (session.messageCount || 0) + 2;
     }
   }
 
@@ -657,6 +992,17 @@ function stopStreaming() {
   thinkingText.value = "检索中…";
   toolStatus.value = "";
   streamingRefs.value = [];
+}
+
+// 会话标题由后端下发：首句占位（placeholder）-> LLM 改写（generated）
+// 若用户已手动改名（editing 或本机改过），不要覆盖用户意图
+function applySessionTitle(title) {
+  if (!title || !currentSessionId.value) return;
+  const session = sessions.value.find(s => s.sessionId === currentSessionId.value);
+  if (session) {
+    session.title = title;
+  }
+  currentTitle.value = title;
 }
 
 // ── SSE 事件 → UI 文本映射 ──
@@ -698,42 +1044,6 @@ function scrollToBottom() {
   });
 }
 
-// ── Markdown 渲染 ──
-
-function renderMarkdown(text) {
-  if (!text) return "";
-  // 安全转义 HTML
-  let html = text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-
-  // 代码块 ```...```
-  html = html.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => {
-    return `<pre><code class="lang-${lang}">${code}</code></pre>`;
-  });
-
-  // 行内代码 `...`
-  html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
-
-  // 粗体 **...**
-  html = html.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
-
-  // 斜体 *...*
-  html = html.replace(/\*(.+?)\*/g, "<em>$1</em>");
-
-  // 链接 [text](url)
-  html = html.replace(
-    /\[([^\]]+)\]\(([^)]+)\)/g,
-    '<a href="$2" target="_blank" rel="noopener">$1</a>'
-  );
-
-  // 换行
-  html = html.replace(/\n/g, "<br>");
-
-  return html;
-}
-
 function parseReferences(refsJson) {
   if (!refsJson) return null;
   try {
@@ -760,37 +1070,31 @@ function parseReferences(refsJson) {
 }
 
 .chat-container {
-  display: flex;
-  height: calc(100vh - 112px);
+  height: 100%;
+  min-height: 560px;
   background: #fff;
-  border-radius: 8px;
-  overflow: hidden;
-}
-
-// 左侧会话列表
-.chat-sidebar {
-  width: 260px;
-  min-width: 260px;
-  border-right: 1px solid #f0f0f0;
   display: flex;
   flex-direction: column;
-  background: #fafafa;
-  transition: width 0.2s, min-width 0.2s;
-
-  &.collapsed {
-    width: 48px;
-    min-width: 48px;
-  }
 }
 
-.sidebar-header {
+.new-session-btn {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  padding: 12px;
-  font-weight: bold;
-  font-size: 14px;
-  border-bottom: 1px solid #f0f0f0;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  padding: 9px;
+  border: 1px solid var(--brand-primary, #2f6b52);
+  border-radius: 8px;
+  background: #eaf3ee;
+  color: var(--brand-primary, #2f6b52);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  font-family: inherit;
+  transition: .15s;
+  &:hover { background: var(--brand-primary, #2f6b52); color: #fff; }
+  &:disabled { opacity: .6; cursor: default; }
 }
 
 .sidebar-body {
@@ -811,18 +1115,21 @@ function parseReferences(refsJson) {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 8px 10px;
-  margin-bottom: 4px;
-  border-radius: 6px;
+  padding: 9px 10px;
+  margin-bottom: 3px;
+  border-radius: 8px;
   cursor: pointer;
   transition: background 0.2s;
+  color: var(--ink-700, #35424a);
 
   &:hover {
-    background: #eef2f7;
+    background: var(--surface-hover, #f2f6f3);
   }
 
   &.active {
-    background: #dce6f0;
+    background: #eaf3ee;
+    color: var(--brand-primary, #2f6b52);
+    font-weight: 500;
   }
 
   .session-title {
@@ -849,58 +1156,52 @@ function parseReferences(refsJson) {
   display: flex;
   flex-direction: column;
   min-width: 0;
-}
-
-.chat-header {
-  padding: 12px 20px;
-  border-bottom: 1px solid #f0f0f0;
-  font-weight: bold;
-  font-size: 15px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.chat-header-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  min-height: 0;
 }
 
 .chat-messages {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 16px 20px;
-  background: #fafafa;
+  padding: 24px 28px;
+  background: #fff;
 }
 
 .welcome-area {
   text-align: center;
-  padding: 60px 20px;
-  color: #666;
+  padding: 11vh 20px 40px;
+  color: var(--ink-500, #7a8694);
+
+  .welcome-mark {
+    width: 56px; height: 56px; border-radius: 15px; margin: 0 auto 18px;
+    background: #eaf3ee; color: var(--brand-primary, #2f6b52);
+    display: flex; align-items: center; justify-content: center;
+    svg { width: 32px; height: 32px; }
+  }
 
   h2 {
-    font-size: 24px;
-    margin-bottom: 16px;
-    color: #333;
+    font-size: 21px;
+    margin-bottom: 10px;
+    color: var(--ink-900, #1f2733);
+    font-weight: 600;
   }
 
-  ul {
-    display: inline-block;
-    text-align: left;
-    margin: 12px 0;
-    padding-left: 24px;
-
-    li {
-      margin: 6px 0;
-      line-height: 1.6;
-    }
-  }
+  p { font-size: 13px; margin: 0; }
 
   .welcome-hint {
-    margin-top: 20px;
-    color: #999;
-    font-size: 13px;
+    margin-top: 16px;
+    color: var(--ink-400, #9aa6b2);
+    font-size: 12px;
+  }
+
+  .welcome-suggest {
+    display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 26px;
+    button {
+      padding: 9px 14px; border: 1px solid var(--line, #e8edf0); border-radius: 18px;
+      background: #fff; color: var(--ink-700, #35424a); font-size: 12.5px;
+      cursor: pointer; font-family: inherit; transition: .15s;
+      &:hover { border-color: var(--brand-primary, #2f6b52); color: var(--brand-primary, #2f6b52); background: #f4f9f6; }
+    }
   }
 }
 
@@ -913,12 +1214,13 @@ function parseReferences(refsJson) {
     flex-direction: row-reverse;
 
     .message-content {
-      background: #2f5c8f;
+      background: var(--brand-primary, #2f6b52);
       color: #fff;
     }
 
     .message-avatar {
-      background: #eaf0f6;
+      background: #eaf3ee;
+      color: var(--brand-primary, #2f6b52);
     }
   }
 
@@ -974,12 +1276,65 @@ function parseReferences(refsJson) {
   }
 
   :deep(a) {
-    color: #2f5c8f;
+    color: var(--brand-primary, #2f6b52);
     text-decoration: none;
 
     &:hover {
       text-decoration: underline;
     }
+  }
+
+  :deep(h1), :deep(h2), :deep(h3), :deep(h4), :deep(h5), :deep(h6) {
+    margin: 10px 0 6px;
+    font-weight: 600;
+    line-height: 1.4;
+  }
+  :deep(h1) { font-size: 1.5em; }
+  :deep(h2) { font-size: 1.3em; }
+  :deep(h3) { font-size: 1.15em; }
+
+  :deep(p) {
+    margin: 6px 0;
+  }
+
+  :deep(ul), :deep(ol) {
+    margin: 6px 0;
+    padding-left: 22px;
+  }
+  :deep(li) {
+    margin: 2px 0;
+  }
+
+  :deep(blockquote) {
+    margin: 8px 0;
+    padding: 4px 12px;
+    border-left: 3px solid rgba(0, 0, 0, 0.2);
+    background: rgba(0, 0, 0, 0.03);
+    color: rgba(0, 0, 0, 0.65);
+  }
+
+  :deep(hr) {
+    border: none;
+    border-top: 1px solid rgba(0, 0, 0, 0.1);
+    margin: 12px 0;
+  }
+
+  :deep(table) {
+    border-collapse: collapse;
+    margin: 10px 0;
+    font-size: 13px;
+    max-width: 100%;
+    display: block;
+    overflow-x: auto;
+  }
+  :deep(th), :deep(td) {
+    border: 1px solid rgba(0, 0, 0, 0.12);
+    padding: 6px 10px;
+    text-align: left;
+  }
+  :deep(th) {
+    background: rgba(0, 0, 0, 0.04);
+    font-weight: 600;
   }
 }
 
@@ -1039,7 +1394,7 @@ function parseReferences(refsJson) {
 .streaming-cursor {
   display: inline-block;
   animation: blink 1s step-end infinite;
-  color: #2f5c8f;
+  color: var(--brand-primary, #2f6b52);
   font-weight: bold;
 }
 
@@ -1057,7 +1412,7 @@ function parseReferences(refsJson) {
 
 .tool-status-hint {
   padding: 4px 16px;
-  color: #2f5c8f;
+  color: var(--brand-primary, #2f6b52);
   font-size: 12px;
   animation: pulse 1.5s ease-in-out infinite;
 }
@@ -1069,12 +1424,107 @@ function parseReferences(refsJson) {
 
 // 输入区
 .chat-input-area {
-  padding: 12px 20px;
-  border-top: 1px solid #f0f0f0;
+  padding: 10px 20px 16px;
+  border-top: 1px solid var(--line, #eef1f3);
   background: #fff;
 
   :deep(textarea) {
     resize: none;
+  }
+}
+
+.input-toolbar {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 10px;
+  .tool-left { display: flex; align-items: center; gap: 4px; }
+  .tool-title { font-size: 13px; font-weight: 500; color: var(--ink-500, #7a8694); }
+  .tool-right { display: flex; align-items: center; gap: 8px; }
+  .hist-count {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 16px; height: 16px; padding: 0 4px; margin-left: 2px;
+    background: #eaf3ee; color: var(--brand-primary, #2f6b52);
+    border-radius: 8px; font-size: 10px;
+  }
+  .tool-btn {
+    display: flex; align-items: center; gap: 5px;
+    border: none; background: transparent; cursor: pointer;
+    font-size: 12px; color: var(--ink-500, #7a8694); font-family: inherit;
+    padding: 5px 7px; border-radius: 6px;
+    svg { width: 15px; height: 15px; }
+    &:hover { background: var(--surface-hover, #f2f6f3); color: var(--brand-primary, #2f6b52); }
+    &.tool-btn-active { background: var(--brand-primary, #2f6b52); color: #fff; }
+  }
+  .model-select { width: 150px; }
+}
+.image-qa-bar {
+  display: flex; align-items: flex-start; gap: 16px;
+  margin-bottom: 10px; padding: 10px 12px;
+  background: var(--surface-hover, #f7faf8); border-radius: 8px;
+  .image-qa-modes {
+    display: flex; flex-direction: column; gap: 6px; padding-top: 4px;
+  }
+  .image-qa-hint { font-size: 11px; color: #d48806; }
+}
+.qa-settings-bar {
+  display: flex; flex-direction: column; gap: 8px;
+  margin-bottom: 10px; padding: 10px 12px;
+  background: #fffbe6; border: 1px solid #ffe58f; border-radius: 8px;
+  .qa-settings-title { font-size: 12px; font-weight: 600; color: #ad6800; }
+  .qa-settings-sub { font-size: 11px; font-weight: 400; color: #b58900; margin-left: 8px; }
+  .qa-settings-row { display: flex; align-items: center; gap: 8px; }
+  .qa-settings-label { font-size: 12px; color: #595959; }
+  .qa-settings-hint { font-size: 11px; color: #bfbfbf; }
+}
+</style>
+
+<style lang="less">
+/* 会话页：只有中间历史消息区滚动，整页不滚。
+   .wb-shell / .content 属于父布局组件，需全局样式覆盖。
+   关键点：
+   1) workbench 的 .wb-shell 只有 min-height:100vh、.content 是 flex:1 + overflow-y:auto，
+      整条链没有确定高度，导致 chat-container 的 height:100% 与 chat-messages 的 flex 滚动
+      失去参照，退化成整页滚动。故这里把布局链钉成确定的视口高度。
+   2) .content 的 overflow:hidden 必须加 !important —— workbench 是 scoped 样式，
+      编译后 .content[data-v] 与本规则同优先级且后加载，会反过来盖掉本规则。 */
+.wb-shell:has(> .main > .content > .chat-container) {
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+}
+.wb-shell:has(> .main > .content > .chat-container) > .main {
+  min-height: 0;
+  overflow: hidden;
+}
+.content:has(> .chat-container) {
+  padding: 0;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden !important;
+}
+/* 覆盖 chat-container scoped 里的 min-height:560px，避免矮屏撑破视口、把输入区挤出屏幕 */
+.content:has(> .chat-container) > .chat-container {
+  min-height: 0;
+}
+
+/* 历史会话抽屉渲染在 body 下，用全局样式 */
+.history-drawer {
+  .ant-drawer-body { padding: 16px; }
+  .new-session-btn {
+    display: flex; align-items: center; justify-content: center; gap: 7px;
+    width: 100%; padding: 10px; margin-bottom: 14px;
+    border: 1px solid #2f6b52; border-radius: 8px;
+    background: #eaf3ee; color: #2f6b52;
+    font-size: 13px; font-weight: 500; cursor: pointer; font-family: inherit;
+    &:hover { background: #2f6b52; color: #fff; }
+  }
+  .session-item {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 10px; margin-bottom: 3px; border-radius: 8px; cursor: pointer; color: #35424a;
+    &:hover { background: #f2f6f3; }
+    &.active { background: #eaf3ee; color: #2f6b52; font-weight: 500; }
+    .session-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+    .delete-btn { opacity: 0; }
+    &:hover .delete-btn { opacity: 1; }
   }
 }
 </style>

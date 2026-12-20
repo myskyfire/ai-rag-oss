@@ -1,7 +1,7 @@
 """文档身份测试：外部 ID 稳定、内容变化不改变身份。"""
 
 import pytest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 from app.worker.sync.confluence_connector import ConfluenceConnector, ConfluencePage
 from app.worker.sync.sync_orchestrator import SyncOrchestrator
@@ -63,19 +63,26 @@ def test_连接器转换应把外部ID写入source_ref():
 @pytest.mark.anyio
 async def test_Confluence同步无内联items时应按pageId拉取并入库():
     database = 内存数据库()
-    worker = SyncOrchestrator(database)
-    worker._fetch_via_confluence = AsyncMock(return_value=[{
-        "knowledgeType": "document", "kbId": "kb-1", "itemTitle": "Confluence 页面",
-        "contentText": "正文", "sourceType": "confluence", "sourceRef": "cf_7788",
-        "sourceUrl": "https://example/wiki/7788",
-    }])
+    from app.worker.sync.base_connector import SyncItem
+
+    adapter = AsyncMock()
+    adapter.CAPABILITIES = frozenset({"syncable"})
+    adapter.fetch_sync_items.return_value = [
+        SyncItem(kb_id=1, item_title="Confluence 页面", content_text="正文",
+                 source_type="confluence", source_ref="cf_7788",
+                 source_url="https://example/wiki/7788")
+    ]
+    registry = MagicMock()
+    registry.contains.return_value = True
+    registry.get.return_value = adapter
+    worker = SyncOrchestrator(database, connector_registry=registry)
 
     result = await worker.run_sync({
         "task_code": "SYNC-CF-1",
         "payload": {"sourceType": "confluence", "kbId": 1},
     })
 
-    worker._fetch_via_confluence.assert_awaited_once()
+    adapter.fetch_sync_items.assert_awaited_once()
     assert result["syncedCount"] == 1
     assert database.items[0]["sourceRef"] == "cf_7788"
 
@@ -83,19 +90,26 @@ async def test_Confluence同步无内联items时应按pageId拉取并入库():
 @pytest.mark.anyio
 async def test_URL同步无内联items时应按规范化URL拉取并入库():
     database = 内存数据库()
-    worker = SyncOrchestrator(database)
-    worker._fetch_via_url = AsyncMock(return_value=[{
-        "knowledgeType": "document", "kbId": "kb-1", "itemTitle": "网页",
-        "contentText": "正文", "sourceType": "url_import",
-        "sourceRef": WebUrlConnector.document_key("https://example.com/docs/1"),
-        "sourceUrl": "https://example.com/docs/1",
-    }])
+    from app.worker.sync.base_connector import SyncItem
+
+    adapter = AsyncMock()
+    adapter.CAPABILITIES = frozenset({"syncable"})
+    adapter.fetch_sync_items.return_value = [
+        SyncItem(kb_id=1, item_title="网页", content_text="正文",
+                 source_type="url_import",
+                 source_ref=WebUrlConnector.document_key("https://example.com/docs/1"),
+                 source_url="https://example.com/docs/1")
+    ]
+    registry = MagicMock()
+    registry.contains.return_value = True
+    registry.get.return_value = adapter
+    worker = SyncOrchestrator(database, connector_registry=registry)
 
     result = await worker.run_sync({
         "task_code": "SYNC-URL-1",
         "payload": {"sourceType": "url_import", "kbId": 1},
     })
 
-    worker._fetch_via_url.assert_awaited_once()
+    adapter.fetch_sync_items.assert_awaited_once()
     assert result["syncedCount"] == 1
     assert database.items[0]["sourceRef"].startswith("url_")

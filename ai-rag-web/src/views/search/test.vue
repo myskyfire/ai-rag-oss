@@ -1,5 +1,6 @@
 <template>
   <div class="search-test-page">
+    <PageBackButton fallback="/kb/list" />
     <a-breadcrumb style="margin-bottom: 16px">
       <a-breadcrumb-item>
         <router-link to="/kb/list">知识库管理</router-link>
@@ -466,6 +467,7 @@ import { ref, onMounted } from "vue";
 import { useRoute } from "vue-router";
 import { message } from "ant-design-vue";
 import { searchData, askData, getKbConfig, getItemList, submitFeedback as submitFeedbackApi } from "@/api";
+import PageBackButton from "@/components/PageBackButton.vue";
 
 const route = useRoute();
 const kbId = ref(route.params.kbId || "");

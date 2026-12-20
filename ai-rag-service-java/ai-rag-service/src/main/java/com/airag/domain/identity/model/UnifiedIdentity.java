@@ -74,6 +74,15 @@ public class UnifiedIdentity {
     /** JWT 携带的 keyId：验签时据此校验 API Key 是否撤销/过期。null 表示未绑定（存量兼容）。 */
     private Long boundKeyId;
 
+    // ========== API Key 细粒度权限（V1.72 团队级 key）==========
+    /**
+     * API Key 声明的细粒度能力（retrieve/chat/ingest/...）。
+     * null 表示未声明——不做能力校验（内部登录/存量 JWT 兼容）。
+     */
+    private List<String> apiKeyCapabilities;
+    /** API Key 是否为全量权限（存量 key）。true 时跳过能力校验。 */
+    private boolean apiKeyFullAccess;
+
     // ========== 扩展信息 ==========
     private Map<String, Object> metadata;   // 扩展字段
 
@@ -245,6 +254,35 @@ public class UnifiedIdentity {
 
     public void setBoundKeyId(Long boundKeyId) {
         this.boundKeyId = boundKeyId;
+    }
+
+    public List<String> getApiKeyCapabilities() {
+        return apiKeyCapabilities;
+    }
+
+    public void setApiKeyCapabilities(List<String> apiKeyCapabilities) {
+        this.apiKeyCapabilities = apiKeyCapabilities;
+    }
+
+    public boolean isApiKeyFullAccess() {
+        return apiKeyFullAccess;
+    }
+
+    public void setApiKeyFullAccess(boolean apiKeyFullAccess) {
+        this.apiKeyFullAccess = apiKeyFullAccess;
+    }
+
+    /**
+     * 是否具备指定能力。
+     *
+     * <p>内部登录用户（无 apiKeyCapabilities 声明）与全量 key 一律放行；
+     * 受限 key 按声明的能力清单判定。</p>
+     */
+    public boolean hasCapability(String capability) {
+        if (apiKeyFullAccess || apiKeyCapabilities == null || apiKeyCapabilities.isEmpty()) {
+            return true; // 未声明能力 = 不校验（内部用户/存量兼容）
+        }
+        return apiKeyCapabilities.contains("*") || apiKeyCapabilities.contains(capability);
     }
 
     public Map<String, Object> getMetadata() {

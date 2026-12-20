@@ -125,6 +125,21 @@ public class FeedbackController {
     }
 
     /**
+     * 反馈列表（分页）。
+     * <p>与 triage 队列的区别：本接口按提交时间倒序返回全部反馈，不带 triage 过滤；
+     * 管理端分诊处理请使用 {@link #queue}。</p>
+     */
+    @GetMapping
+    public ApiResponse<PageVO<FeedbackLogEntity>> list(
+            @RequestParam(required = false, defaultValue = "1") Integer pageNo,
+            @RequestParam(required = false, defaultValue = "20") Integer pageSize) {
+        List<FeedbackLogEntity> items = feedbackLogRepository.findAll(pageNo, pageSize);
+        items.forEach(feedbackRoutingService::enrich);
+        long total = feedbackLogRepository.countAll();
+        return ApiResponse.success(PageVO.of(pageNo, pageSize, total, items), TraceIdHolder.getOrCreate());
+    }
+
+    /**
      * 管理端 triage 队列（分页）。
      */
     @GetMapping("/queue")
@@ -241,7 +256,7 @@ public class FeedbackController {
     }
 
     private void requireAdmin() {
-        if (!PermissionHelper.isAdmin()) {
+        if (!PermissionHelper.isTeamAdmin()) {
             throw new BizException(ErrorCodes.FORBIDDEN, "仅管理员可执行该操作");
         }
     }

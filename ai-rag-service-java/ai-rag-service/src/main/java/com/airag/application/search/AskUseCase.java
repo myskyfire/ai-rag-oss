@@ -13,6 +13,7 @@ import com.airag.domain.resilience.ResilienceCircuitBreaker;
 import com.airag.domain.resilience.ResilienceRegistry;
 import org.springframework.ai.content.Media;
 import com.airag.domain.search.dto.AskCommand;
+import com.airag.domain.search.dto.ImageInput;
 import com.airag.domain.search.dto.SearchOverrides;
 import com.airag.domain.search.dto.SearchRequest;
 import com.airag.domain.search.service.SearchDomainService;
@@ -28,6 +29,7 @@ import com.airag.infrastructure.entity.AnswerProvenanceEntity;
 import com.airag.infrastructure.entity.AnswerProvenanceSourceEntity;
 import com.airag.infrastructure.entity.QueryLogEntity;
 import com.airag.infrastructure.gateway.ImageUrlBackfillService;
+import com.airag.infrastructure.gateway.PythonServiceGateway;
 import com.airag.infrastructure.observability.AgentObservability;
 import com.airag.infrastructure.observability.GenAiSpan;
 import com.airag.infrastructure.repository.AnswerProvenanceRepository;
@@ -39,6 +41,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -96,6 +99,18 @@ public class AskUseCase {
     private final ImageUrlBackfillService imageUrlBackfillService;
     private final AgentObservability observability;
 
+    /** 平台试用额度：可选注入，缺失时跳过限额校验与用量记录，保持向后兼容。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.airag.application.quota.TrialQuotaUseCase trialQuotaUseCase;
+
+    /** 平台试用用量仓储：可选注入，用于记录 trial 模型 token 消耗。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.airag.infrastructure.repository.TrialUsageRepository trialUsageRepository;
+
+    /** 模型仓储：用于落库时判断问答模型是否为平台试用来源。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.airag.infrastructure.repository.ModelRepository trialModelRepository;
+
     /** FAQ 优先匹配（口径层）。可选注入，缺失时跳过 FAQ 增强，保持向后兼容。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.airag.application.faq.FaqMatchService faqMatchService;
@@ -103,6 +118,10 @@ public class AskUseCase {
     /** 资源级 ACL 过滤：可选注入，缺失时跳过，保持向后兼容。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private SearchItemAclFilter itemAclFilter;
+
+    /** 源端文档级 ACL 过滤（P3，fail-closed）：可选注入，缺失时跳过。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private SourceAclFilter sourceAclFilter;
 
     /** 文档级密级强制过滤（v2.2）：可选注入，缺失时跳过，保持向后兼容。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -132,6 +151,10 @@ public class AskUseCase {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private MultimodalImageSupport multimodalImageSupport;
 
+    /** 查询侧图片 OCR（图文问答模式2）：可选注入，缺失时跳过 OCR 增强。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private PythonServiceGateway pythonServiceGateway;
+
     /** 答案人工审核（P2-16）：可选注入，缺失时跳过，保持向后兼容。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.airag.application.review.AnswerReviewUseCase answerReviewUseCase;
@@ -143,6 +166,10 @@ public class AskUseCase {
     /** 审批发布态过滤（P1-7）：可选注入，缺失时跳过，保持向后兼容。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private SearchItemReviewFilter itemReviewFilter;
+
+    /** 答案输出脱敏：可选注入，缺失时跳过，保持既有构造签名与单测兼容。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.airag.domain.search.service.OutputDesensitizer outputDesensitizer;
 
     public AskUseCase(SearchDomainService searchDomainService,
                       QueryLogRepository queryLogRepository,
@@ -170,7 +197,15 @@ public class AskUseCase {
 
     public AskResponse ask(AskCommand command) {
         long startMs = System.currentTimeMillis();
+        // 0a. 图文问答：规范化空问题 + 查询侧 OCR 前置。
+        //     query 允许为空（只传图）；OCR 文字写回 command.query，使其同时经过护栏、检索与 LLM。
+        boolean imageOnlyMode = isImageOnlyMode(command);
+        applyQueryOcr(command);
+        if (command.getQuery() == null) {
+            command.setQuery("");
+        }
         // 0. 提示词注入护栏：命中则拒绝，不进入检索与 LLM
+        //     OCR 文字属于不可信输入，随 query 一起过护栏。
         if (promptInjectionGuard != null) {
             PromptInjectionGuard.Result guardResult = promptInjectionGuard.check(command.getQuery());
             if (guardResult.rejected()) {
@@ -202,7 +237,12 @@ public class AskUseCase {
         boolean intentApplied = intentDecision != null && intentDecision.isApplied();
         boolean chatMode = intentApplied
             && intentDecision.getIntent() == com.airag.domain.search.vo.SearchIntent.CHAT;
-        boolean webMode = intentApplied
+        // 图文问答模式1（image_only）：只看图不查库，强制走 chatMode 语义（跳过检索）。
+        // 此时 OCR 文字仍保留在 query 中作为 LLM 上下文，但不触发知识库召回。
+        if (imageOnlyMode) {
+            chatMode = true;
+        }
+        boolean webMode = !imageOnlyMode && intentApplied
             && intentDecision.getIntent() == com.airag.domain.search.vo.SearchIntent.WEB;
 
         // 4. Run search chain (rewrite + retrieve + rerank)
@@ -319,26 +359,22 @@ public class AskUseCase {
                     llmSpan.attr("rag.cache.prompt_prefix_fp", promptPrefixFp);
                 }
                 ChatClient chatClient = ChatClient.builder(chatModel).build();
-                // P2-15: 图片提问——有图片且开启多模态时，构造带 media 的 user message
-                final Media imageMedia = resolveImageMedia(command);
+                // P2-15: 图片提问——有图片且开启多模态时，构造带 media 的 user message（支持多图）
+                final List<Media> imageMedias = resolveImageMedias(command);
+                final Media[] imageMediaArray = imageMedias.toArray(new Media[0]);
                 final String finalPrompt = prompt;
-                var callSpec = imageMedia == null
-                    ? chatClient.prompt().user(finalPrompt).call()
-                    : chatClient.prompt().user(u -> u.text(finalPrompt).media(imageMedia)).call();
                 // v2.3: 单次调用同时取答案与 usage。
                 // Spring AI 中 content() 与 chatResponse() 各自会发起一次独立 LLM 请求，
                 // 原实现两者都调 = 每次问答实际计费/请求两次，且 answer 来自第一次、usage 来自第二次。
                 // 改为只调 chatResponse() 一次，答案从同一响应里提取，usage 也取自它。
-                // P2-9: LLM 调用走熔断器；熔断打开时抛 CircuitOpenException 由下方 catch 统一降级
-                final ChatResponse[] chatResponseRef = new ChatResponse[1];
+                // P2-9: LLM 调用走熔断器；熔断打开时抛 CircuitOpenException。
+                // 主备切换：主模型异常/熔断且配置了可用备用时，用备用模型重试一次。
                 ResilienceCircuitBreaker llmBreaker = resilienceRegistry != null
                     ? resilienceRegistry.get(ResilienceRegistry.LLM) : null;
-                if (llmBreaker != null && resilienceRegistry.isEnabled()) {
-                    chatResponseRef[0] = llmBreaker.call(callSpec::chatResponse);
-                } else {
-                    chatResponseRef[0] = callSpec.chatResponse();
-                }
-                ChatResponse chatResponse = chatResponseRef[0];
+                FailoverResult failover = invokeChatWithFailover(
+                        chatClient, llmBreaker, resolved, imageMediaArray, finalPrompt, llmSpan);
+                ChatResponse chatResponse = failover.response();
+                resolvedModelCode = failover.modelCode();
                 if (chatResponse != null) {
                     usage = chatResponse.getMetadata() != null ? chatResponse.getMetadata().getUsage() : null;
                     if (chatResponse.getResult() != null && chatResponse.getResult().getOutput() != null) {
@@ -432,6 +468,7 @@ public class AskUseCase {
         }
         // P2-16: 答案人工审核（默认关闭）。开启后答案先入队，响应不返回正文。
         applyAnswerReview(response, command, queryLogId);
+        applyOutputDesensitization(response);
         return response;
     }
 
@@ -478,6 +515,12 @@ public class AskUseCase {
         long startMs = System.currentTimeMillis();
         List<SearchHitVO> contextHits = Collections.emptyList();
         String resolvedModelCode = null;
+        // 0a. 图文问答：与 ask() 同口径——规范化空问题 + 查询侧 OCR 前置
+        boolean imageOnlyMode = isImageOnlyMode(command);
+        applyQueryOcr(command);
+        if (command.getQuery() == null) {
+            command.setQuery("");
+        }
         // 0. 提示词注入护栏：命中则拒绝，不进入检索与 LLM
         if (promptInjectionGuard != null) {
             PromptInjectionGuard.Result guardResult = promptInjectionGuard.check(command.getQuery());
@@ -502,7 +545,11 @@ public class AskUseCase {
             boolean intentApplied = intentDecision != null && intentDecision.isApplied();
             boolean chatMode = intentApplied
                 && intentDecision.getIntent() == com.airag.domain.search.vo.SearchIntent.CHAT;
-            boolean webMode = intentApplied
+            // image_only：只看图不查库，强制跳过检索（OCR 文字仍留在 query 作为 LLM 上下文）
+            if (imageOnlyMode) {
+                chatMode = true;
+            }
+            boolean webMode = !imageOnlyMode && intentApplied
                 && intentDecision.getIntent() == com.airag.domain.search.vo.SearchIntent.WEB;
 
             List<SearchHitVO> hits;
@@ -587,18 +634,37 @@ public class AskUseCase {
                 llmSpan.attr("gen_ai.prompt", truncate(command.getQuery(), 2000));
             }
             final GenAiSpan streamSpan = llmSpan;
-            ChatClient chatClient = ChatClient.builder(resolved.chatModel()).build();
+            // 主备切换（流式）：建流前若主模型熔断已打开且有可用备用，直接用备用建流，
+            // 避免向已故障的主供应商发流。中途错误维持 doOnError 原语义（不重复推送已输出的 delta）。
+            ResilienceCircuitBreaker streamBreaker = resilienceRegistry != null
+                    ? resilienceRegistry.get(ResilienceRegistry.LLM) : null;
+            boolean useFallbackForStream = resolved.fallbackChatModel() != null
+                    && streamBreaker != null
+                    && resilienceRegistry.isEnabled()
+                    && streamBreaker.state() == ResilienceCircuitBreaker.State.OPEN;
+            ChatClient chatClient = ChatClient.builder(
+                    useFallbackForStream ? resolved.fallbackChatModel() : resolved.chatModel()).build();
+            if (useFallbackForStream) {
+                resolvedModelCode = resolved.fallbackModelCode();
+                llmSpan.attr("rag.llm.failover", "primary_to_fallback")
+                       .attr("rag.llm.fallback_model", resolved.fallbackModelCode());
+                LOGGER.warn("【主备切换·流式】主模型熔断打开，改用备用建流 | fallback={}", resolved.fallbackModelCode());
+            }
             StringBuilder fullAnswer = new StringBuilder();
             final String modelCodeRef = resolvedModelCode;
             final List<SearchHitVO> refs = contextHits;
             final Usage[] lastUsage = new Usage[1];
+            // 输出脱敏：流式尾缓冲，保证跨 chunk 的 PII 不被拆断后漏脱；缺失时原样透传
+            final com.airag.domain.search.service.OutputDesensitizer.StreamMasker streamMasker =
+                outputDesensitizer == null ? null : outputDesensitizer.newStreamMasker();
 
-            // P2-15: 图片提问（流式）——非法输入抛 IllegalArgumentException，由外层 catch 明确提示
-            final Media streamImageMedia = resolveImageMedia(command);
+            // P2-15: 图片提问（流式，支持多图）——非法输入抛 IllegalArgumentException，由外层 catch 明确提示
+            final List<Media> streamImageMedias = resolveImageMedias(command);
+            final Media[] streamImageMediaArray = streamImageMedias.toArray(new Media[0]);
             final String finalStreamPrompt = prompt;
-            var streamPromptSpec = streamImageMedia == null
+            var streamPromptSpec = streamImageMediaArray.length == 0
                 ? chatClient.prompt().user(finalStreamPrompt)
-                : chatClient.prompt().user(u -> u.text(finalStreamPrompt).media(streamImageMedia));
+                : chatClient.prompt().user(u -> u.text(finalStreamPrompt).media(streamImageMediaArray));
 
             streamPromptSpec
                 .stream()
@@ -626,12 +692,23 @@ public class AskUseCase {
                             ? am.getText() : generation.getOutput().getText();
                         if (delta != null && !delta.isEmpty()) {
                             fullAnswer.append(delta);
-                            sendSseEvent(emitter, "text", java.util.Map.of("delta", delta));
+                            // 输出脱敏：仅改写推送给用户的增量，fullAnswer 保留原文用于落库/评分
+                            String outDelta = streamMasker == null ? delta : streamMasker.push(delta);
+                            if (outDelta != null && !outDelta.isEmpty()) {
+                                sendSseEvent(emitter, "text", java.util.Map.of("delta", outDelta));
+                            }
                         }
                     }
                 })
                 .doOnComplete(() -> {
                     try {
+                        // 输出脱敏：冲刷尾部缓冲，推送最后一段增量
+                        if (streamMasker != null) {
+                            String tail = streamMasker.finish();
+                            if (tail != null && !tail.isEmpty()) {
+                                sendSseEvent(emitter, "text", java.util.Map.of("delta", tail));
+                            }
+                        }
                         // 引用推送
                         if (!refs.isEmpty()) {
                             List<java.util.Map<String, Object>> refList = new ArrayList<>();
@@ -732,9 +809,11 @@ public class AskUseCase {
                                      long startMs) {
         SearchHitVO faqHit = faqMatchService.toHit(faqMatch);
         String answer = faqMatch.faq().getAnswer() == null ? "" : faqMatch.faq().getAnswer();
+        // 输出脱敏：仅改写推送给用户的正文，落库 answer 保留原文用于审计溯源
+        String outAnswer = outputDesensitizer == null ? answer : outputDesensitizer.apply(answer);
         // 一次性推送答案（作为单个 text 增量，前端 SSE 累积逻辑无需改动）
-        if (!answer.isEmpty()) {
-            sendSseEvent(emitter, "text", java.util.Map.of("delta", answer));
+        if (!outAnswer.isEmpty()) {
+            sendSseEvent(emitter, "text", java.util.Map.of("delta", outAnswer));
         }
         // 引用
         List<java.util.Map<String, Object>> refList = new ArrayList<>();
@@ -788,8 +867,14 @@ public class AskUseCase {
         }
     }
 
-    /** 解析结果：聊天模型 + 模型编码（编码用于 usage 落库与成本估算） */
-    private record ResolvedChatModel(OpenAiChatModel chatModel, String modelCode) {}
+    /**
+     * 解析结果：聊天模型 + 模型编码（编码用于 usage 落库与成本估算）+ 可选备用模型。
+     *
+     * <p>备用模型来自主模型的 {@code ext_config.fallbackModelCode}，未配置时为 null。
+     * 主模型熔断/异常时可切到备用重试；切换后 usage 落库用备用模型编码。</p>
+     */
+    private record ResolvedChatModel(OpenAiChatModel chatModel, String modelCode, ModelVO model,
+                                     OpenAiChatModel fallbackChatModel, String fallbackModelCode) {}
 
     /**
      * 解析 LLM 模型，构建 Spring AI {@link OpenAiChatModel}。
@@ -823,8 +908,9 @@ public class AskUseCase {
         // 2. 查找匹配的模型
         final String resolvedCode = modelCode;
         ModelVO model = null;
+        List<ModelVO> llmModels = null;
         try {
-            List<ModelVO> llmModels = modelDomainService.listByType("llm");
+            llmModels = modelDomainService.listByType("llm");
             // 2a. 按 modelCode 精确匹配
             if (resolvedCode != null && !resolvedCode.isBlank()) {
                 model = llmModels.stream()
@@ -851,8 +937,112 @@ public class AskUseCase {
             return null;
         }
 
+        // 2c. 平台试用额度校验：trial 模型按团队额度判断，ENFORCE 超限直接拒绝
+        if (trialQuotaUseCase != null && "trial".equals(model.getSource())) {
+            Long teamId = PermissionHelper.getCurrentUserTeamId();
+            java.util.Map<String, Object> check = trialQuotaUseCase.checkQuota(teamId, "llm");
+            if (Boolean.FALSE.equals(check.get("allowed"))) {
+                throw new com.airag.common.exception.BizException(
+                        com.airag.common.constant.ErrorCodes.FORBIDDEN,
+                        String.valueOf(check.get("reason")));
+            }
+        }
+
         // 3. 构建 OpenAiChatModel（与 ChatbotAgent.buildChatModel 一致），注入问答 think 开关
-        return new ResolvedChatModel(buildChatModel(model, thinkingQa), model.getModelCode());
+        OpenAiChatModel primary = buildChatModel(model, thinkingQa);
+
+        // 4. 主备切换（可选）：从 ext_config.fallbackModelCode 解析备用模型。
+        //    未配置 / 备用码无效 / 构建失败一律返回 null，主链路行为不变（fail-open）。
+        OpenAiChatModel fallbackChatModel = null;
+        String fallbackModelCode = null;
+        String fallbackCode = com.airag.domain.model.service.ModelFailoverConfig
+                .fallbackModelCode(model.getExtConfig());
+        if (fallbackCode != null && !fallbackCode.equals(model.getModelCode())) {
+            try {
+                ModelVO fallbackModel = llmModels == null ? null : llmModels.stream()
+                    .filter(m -> fallbackCode.equals(m.getModelCode()))
+                    .findFirst().orElse(null);
+                if (fallbackModel != null && allowTrialOrNot(fallbackModel)) {
+                    fallbackChatModel = buildChatModel(fallbackModel, thinkingQa);
+                    fallbackModelCode = fallbackModel.getModelCode();
+                    LOGGER.info("LLM 备用模型已就绪 | primary={} | fallback={}",
+                            model.getModelCode(), fallbackModelCode);
+                } else if (fallbackModel == null) {
+                    LOGGER.warn("备用模型编码在 kb_model 中不存在，主备切换不可用 | fallbackCode={}", fallbackCode);
+                }
+            } catch (Exception e) {
+                LOGGER.warn("构建备用模型失败，本次不启用主备切换 | fallbackCode={}", fallbackCode, e);
+            }
+        }
+        return new ResolvedChatModel(primary, model.getModelCode(), model,
+                fallbackChatModel, fallbackModelCode);
+    }
+
+    /** 主备调用结果：LLM 响应 + 实际使用的模型编码（切换后为备用编码）。 */
+    private record FailoverResult(ChatResponse response, String modelCode) {}
+
+    /**
+     * 带主备切换的同步 LLM 调用。
+     *
+     * <p>主模型走熔断器；主调用抛异常（含熔断打开）且配置了可用备用时，用备用模型重试一次。
+     * 备用调用<b>绕过</b>同一熔断器——熔断保护的是主供应商链路，备用是逃生通道，若也被同一
+     * 熔断器挡住则切换失去意义。重试仍失败则异常上抛，由调用方 catch 统一降级。</p>
+     *
+     * <p>fail-open：备用未配置时行为与原来完全一致（一次主调用）。</p>
+     */
+    private FailoverResult invokeChatWithFailover(ChatClient primaryClient,
+                                                  ResilienceCircuitBreaker breaker,
+                                                  ResolvedChatModel resolved, Media[] imageMedias,
+                                                  String prompt, GenAiSpan span) throws Exception {
+        String primaryCode = resolved.modelCode();
+        boolean hasImages = imageMedias != null && imageMedias.length > 0;
+        var primarySpec = !hasImages
+                ? primaryClient.prompt().user(prompt).call()
+                : primaryClient.prompt().user(u -> u.text(prompt).media(imageMedias)).call();
+        try {
+            ChatResponse resp = breaker != null && resilienceRegistry != null && resilienceRegistry.isEnabled()
+                    ? breaker.call(primarySpec::chatResponse)
+                    : primarySpec.chatResponse();
+            return new FailoverResult(resp, primaryCode);
+        } catch (Exception primaryError) {
+            if (resolved.fallbackChatModel() == null) {
+                throw primaryError; // 无备用：保持原行为，异常上抛
+            }
+            LOGGER.warn("【主备切换】主模型调用失败，改用备用 | primary={} | fallback={} | reason={}",
+                    primaryCode, resolved.fallbackModelCode(), primaryError.getMessage());
+            try {
+                ChatClient fallbackClient = ChatClient.builder(resolved.fallbackChatModel()).build();
+                var fallbackSpec = !hasImages
+                        ? fallbackClient.prompt().user(prompt).call()
+                        : fallbackClient.prompt().user(u -> u.text(prompt).media(imageMedias)).call();
+                // 备用绕过熔断器，直接调用
+                ChatResponse resp = fallbackSpec.chatResponse();
+                if (span != null) {
+                    span.attr("rag.llm.failover", "primary_to_fallback")
+                        .attr("rag.llm.fallback_model", resolved.fallbackModelCode());
+                }
+                LOGGER.info("【主备切换】备用模型调用成功 | model={}", resolved.fallbackModelCode());
+                return new FailoverResult(resp, resolved.fallbackModelCode());
+            } catch (Exception fallbackError) {
+                LOGGER.warn("【主备切换】备用模型也失败，本次问答降级 | fallback={} | reason={}",
+                        resolved.fallbackModelCode(), fallbackError.getMessage());
+                // 备用也失败：抛主异常（保留主链路的错误语义，避免暴露备用细节）
+                throw primaryError;
+            }
+        }
+    }
+
+    /**
+     * 备用模型的试用额度校验，与主模型口径一致：trial 模型超限则不允许作为备用。
+     * 备用不合规时静默禁用主备，不能因为备用模型绕过额度策略。
+     */
+    private boolean allowTrialOrNot(ModelVO model) {
+        if (trialQuotaUseCase != null && "trial".equals(model.getSource())) {
+            Long teamId = PermissionHelper.getCurrentUserTeamId();
+            java.util.Map<String, Object> check = trialQuotaUseCase.checkQuota(teamId, "llm");
+            return !Boolean.FALSE.equals(check.get("allowed"));
+        }
+        return true;
     }
 
     /**
@@ -877,7 +1067,10 @@ public class AskUseCase {
             .apiKey(apiKey)
             .build();
 
+        // Spring AI 2.1.0：流式实际走 options 的 baseUrl + apiKey，需配全
         OpenAiChatOptions.Builder optionsBuilder = OpenAiChatOptions.builder()
+            .baseUrl(baseUrl)
+            .apiKey(apiKey)
             .model(model.getModelCode())
             .temperature(0.7);
         if (model.getMaxTokens() != null) {
@@ -1108,11 +1301,93 @@ public class AskUseCase {
 
     /** 解析图片输入为 Media；未开启/无图片返回 null，非法输入抛 IllegalArgumentException。 */
     private Media resolveImageMedia(AskCommand command) {
-        if (multimodalImageSupport == null || !multimodalImageSupport.isEnabled()
-                || command.getImageBase64() == null || command.getImageBase64().isBlank()) {
-            return null;
+        List<Media> medias = resolveImageMedias(command);
+        return medias.isEmpty() ? null : medias.get(0);
+    }
+
+    /** 是否有图片输入（多图或单图）。 */
+    private boolean hasImages(AskCommand command) {
+        boolean multi = command.getImages() != null && !command.getImages().isEmpty();
+        boolean single = command.getImageBase64() != null && !command.getImageBase64().isBlank();
+        return multi || single;
+    }
+
+    /** image_only 模式：只看图不查库（显式 imageMode=image_only 才生效）。 */
+    private boolean isImageOnlyMode(AskCommand command) {
+        return "image_only".equalsIgnoreCase(command.getImageMode()) && hasImages(command);
+    }
+
+    /**
+     * 解析所有图片为 Media 列表（支持多图）；未开启/无图片返回空列表。
+     *
+     * <p>多图优先：images 非空时走 resolveAll；否则兼容单图 imageBase64。</p>
+     */
+    private List<Media> resolveImageMedias(AskCommand command) {
+        if (multimodalImageSupport == null || !multimodalImageSupport.isEnabled()) {
+            return List.of();
         }
-        return multimodalImageSupport.resolve(command.getImageBase64(), command.getImageMime());
+        if (command.getImages() != null && !command.getImages().isEmpty()) {
+            return multimodalImageSupport.resolveAll(command.getImages());
+        }
+        Media single = multimodalImageSupport.resolve(command.getImageBase64(), command.getImageMime());
+        return single == null ? List.of() : List.of(single);
+    }
+
+    /**
+     * 查询侧 OCR 前置（图文问答模式2）：把图片文字并入 query，使其同时参与护栏/检索/生成。
+     *
+     * <p>仅在 ocr_rag 模式（默认）、有图片、ocrEnabled 未显式关闭时执行。
+     * fail-soft：网关缺失/无视觉模型/OCR 失败都不影响问答，query 保持不变。</p>
+     *
+     * @return OCR 文字（便于日志/测试观测），无则空串
+     */
+    private String applyQueryOcr(AskCommand command) {
+        if (isImageOnlyMode(command) || Boolean.FALSE.equals(command.getOcrEnabled())) {
+            return "";
+        }
+        if (!hasImages(command) || pythonServiceGateway == null) {
+            return "";
+        }
+        Map<String, Object> modelConfig = buildOcrModelConfig();
+        if (modelConfig.isEmpty()) {
+            LOGGER.debug("【查询侧OCR】未配置视觉模型，跳过 OCR 增强");
+            return "";
+        }
+        List<ImageInput> images = command.getImages() != null && !command.getImages().isEmpty()
+                ? command.getImages()
+                : List.of(new ImageInput(command.getImageBase64(), command.getImageMime()));
+        String ocrText = pythonServiceGateway.ocrImages(images, modelConfig);
+        if (ocrText == null || ocrText.isBlank()) {
+            return "";
+        }
+        String original = command.getQuery() == null ? "" : command.getQuery();
+        String merged = original.isBlank() ? ocrText : original + "\n\n" + ocrText;
+        command.setQuery(merged);
+        LOGGER.info("【查询侧OCR】文字已并入 query | ocrLen={}", ocrText.length());
+        return ocrText;
+    }
+
+    /** 构建视觉模型明文配置（供 Python OCR 复用）；无 multimodal 模型时返回空 map。 */
+    private Map<String, Object> buildOcrModelConfig() {
+        try {
+            List<ModelVO> models = modelDomainService.listByType("multimodal");
+            if (models == null || models.isEmpty()) {
+                return Map.of();
+            }
+            ModelVO model = models.stream().filter(m -> Boolean.TRUE.equals(m.getIsDefault()))
+                    .findFirst().orElse(models.get(0));
+            Map<String, Object> config = new java.util.LinkedHashMap<>();
+            config.put("model", model.getModelCode());
+            config.put("api_url", model.getApiUrl());
+            config.put("api_key", apiKeyResolver.resolve(model.getApiKeyRef()));
+            if (model.getMaxTokens() != null) {
+                config.put("max_tokens", model.getMaxTokens());
+            }
+            return config;
+        } catch (Exception e) {
+            LOGGER.warn("【查询侧OCR】解析视觉模型配置失败，跳过 OCR | reason={}", e.getMessage());
+            return Map.of();
+        }
     }
 
     /** 加载多轮历史文本；服务缺失/关闭/归属不符时返回 null（不注入），不影响主链路。 */
@@ -1160,6 +1435,10 @@ public class AskUseCase {
         }
         if (itemAclFilter != null) {
             hits = itemAclFilter.filterItems(hits);
+        }
+        // 源端 ACL（P3）：平台规则之后叠加，fail-closed。
+        if (sourceAclFilter != null) {
+            hits = sourceAclFilter.filter(hits);
         }
         if (itemReviewFilter != null) {
             hits = itemReviewFilter.filter(hits);
@@ -1215,7 +1494,23 @@ public class AskUseCase {
         LOGGER.info("【FAQ直接回答】命中标准口径 | query={} | score={} | kbId={}",
             command.getQuery() == null ? "" : command.getQuery().substring(0, Math.min(command.getQuery().length(), 40)),
             faqMatch.score(), faqMatch.faq().getKbId());
+        applyOutputDesensitization(response);
         return response;
+    }
+
+    /**
+     * 对返回给用户的答案正文做输出脱敏（非流式出口统一收口）。
+     *
+     * <p>仅处理 response 中最终展示的 answer，不触碰落库的 query_log / 会话历史原文
+     * （那是合规审计溯源用途，改写会破坏证据链）。脱敏器缺失时原样返回，保持向后兼容。</p>
+     *
+     * @param response 问答响应
+     */
+    private void applyOutputDesensitization(AskResponse response) {
+        if (outputDesensitizer == null || response == null || response.getAnswer() == null) {
+            return;
+        }
+        response.setAnswer(outputDesensitizer.apply(response.getAnswer()));
     }
 
     /** FAQ 优先增强：把命中的 FAQ 置于上下文最前（口径层先于文档）。
@@ -1475,10 +1770,36 @@ public class AskUseCase {
                 }
             }
             queryLogRepository.save(log);
+
+            // 平台试用用量：仅 trial 模型 + 有用量时累加（失败静默，不影响问答主流程）
+            recordTrialUsageIfNeeded(modelCode, usage);
+
             return log.getId();
         } catch (Exception e) {
             LOGGER.warn("Failed to save ask query log", e);
             return null;
+        }
+    }
+
+    /** 平台试用模型 token 用量累加（仅 source=trial）。 */
+    private void recordTrialUsageIfNeeded(String modelCode, Usage usage) {
+        if (trialUsageRepository == null || trialModelRepository == null
+                || modelCode == null || usage == null || usage.getTotalTokens() == null) {
+            return;
+        }
+        try {
+            com.airag.infrastructure.entity.ModelEntity model = trialModelRepository.findByCode(modelCode);
+            if (model == null || !"trial".equals(model.getSource())) {
+                return;
+            }
+            Long teamId = PermissionHelper.getCurrentUserTeamId();
+            if (teamId == null) teamId = 0L;
+            long prompt = usage.getPromptTokens() == null ? 0L : usage.getPromptTokens();
+            long completion = usage.getCompletionTokens() == null ? 0L : usage.getCompletionTokens();
+            trialUsageRepository.accumulate(teamId, model.getId(), model.getModelType(),
+                    prompt, completion, usage.getTotalTokens());
+        } catch (Exception e) {
+            LOGGER.debug("Failed to record trial usage", e);
         }
     }
 

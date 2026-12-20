@@ -11,6 +11,8 @@ public class CreateModelCommand {
     private Long teamId;
     /** 归属用户 ID（可选；>0 表示用户私有，默认 0=团队级） */
     private Long userId;
+    /** 模型来源：team=团队自带Key(默认)，trial=平台试用；仅平台管理员可创建 trial */
+    private String source;
 
     private String modelCode;
     private String modelName;
@@ -29,6 +31,9 @@ public class CreateModelCommand {
 
     public Long getUserId() { return userId; }
     public void setUserId(Long userId) { this.userId = userId; }
+
+    public String getSource() { return source; }
+    public void setSource(String source) { this.source = source; }
 
     public String getModelCode() { return modelCode; }
     public void setModelCode(String modelCode) { this.modelCode = modelCode; }

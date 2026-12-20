@@ -1,3 +1,11 @@
+<!--
+  ⚠️ DEPRECATED / 已废弃（2026-12-18 核实）
+  本组件与 ChatFloatingBtn.vue 组成的「右下角浮窗 + 抽屉面板」方案已不再使用：
+  全项目源码中 ChatFloatingBtn 零引用，未挂载到 App.vue / layout/main.vue / workbench.vue，
+  其监听的 open-chat 事件也无任何发送方。当前在用入口为 /chat 路由的 views/chat/index.vue
+  （侧边栏「会话」菜单，全页聊天，调用同一套 /rag/chatbot API）。
+  本文件仅为历史留档保留，请勿在其上新增功能；新需求一律改 views/chat/index.vue。
+-->
 <template>
   <div class="chat-widget">
     <!-- 左侧会话列表 -->
@@ -156,6 +164,7 @@
 <script setup>
 import { ref, nextTick, onMounted, onBeforeUnmount, watch } from "vue";
 import { message } from "ant-design-vue";
+import { renderMarkdown } from "@/utils/markdown";
 import {
   createChatSession,
   listChatSessions,
@@ -598,35 +607,6 @@ function scrollToBottom() {
   });
 }
 
-// ── Markdown 渲染 ──
-
-function renderMarkdown(text) {
-  if (!text) return "";
-  let html = text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-
-  html = html.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => {
-    return `<pre><code class="lang-${lang}">${code}</code></pre>`;
-  });
-
-  html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
-
-  html = html.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
-
-  html = html.replace(/\*(.+?)\*/g, "<em>$1</em>");
-
-  html = html.replace(
-    /\[([^\]]+)\]\(([^)]+)\)/g,
-    '<a href="$2" target="_blank" rel="noopener">$1</a>'
-  );
-
-  html = html.replace(/\n/g, "<br>");
-
-  return html;
-}
-
 function parseReferences(refsJson) {
   if (!refsJson) return null;
   try {
@@ -860,6 +840,59 @@ defineExpose({ initIfNeeded });
     &:hover {
       text-decoration: underline;
     }
+  }
+
+  :deep(h1), :deep(h2), :deep(h3), :deep(h4), :deep(h5), :deep(h6) {
+    margin: 10px 0 6px;
+    font-weight: 600;
+    line-height: 1.4;
+  }
+  :deep(h1) { font-size: 1.5em; }
+  :deep(h2) { font-size: 1.3em; }
+  :deep(h3) { font-size: 1.15em; }
+
+  :deep(p) {
+    margin: 6px 0;
+  }
+
+  :deep(ul), :deep(ol) {
+    margin: 6px 0;
+    padding-left: 22px;
+  }
+  :deep(li) {
+    margin: 2px 0;
+  }
+
+  :deep(blockquote) {
+    margin: 8px 0;
+    padding: 4px 12px;
+    border-left: 3px solid rgba(0, 0, 0, 0.2);
+    background: rgba(0, 0, 0, 0.03);
+    color: rgba(0, 0, 0, 0.65);
+  }
+
+  :deep(hr) {
+    border: none;
+    border-top: 1px solid rgba(0, 0, 0, 0.1);
+    margin: 12px 0;
+  }
+
+  :deep(table) {
+    border-collapse: collapse;
+    margin: 10px 0;
+    font-size: 13px;
+    max-width: 100%;
+    display: block;
+    overflow-x: auto;
+  }
+  :deep(th), :deep(td) {
+    border: 1px solid rgba(0, 0, 0, 0.12);
+    padding: 6px 10px;
+    text-align: left;
+  }
+  :deep(th) {
+    background: rgba(0, 0, 0, 0.04);
+    font-weight: 600;
   }
 }
 

@@ -13,7 +13,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.mcp.SyncMcpToolCallbackProvider;
@@ -22,25 +21,18 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
- * 外部 MCP Client 管理器（L3 侧载：本项目作为 MCP client 挂载社区外部工具）。
+ * 外部 MCP Client 管理器（团队级隔离）。
  *
- * <p>与 {@code McpToolConfig}（本项目作为 MCP Server 对外暴露工具）方向相反：
- * 本类读取 DB 中启用的外部 MCP Server 配置，经 Streamable HTTP 建立
+ * <p>读取 DB 中当前团队启用的外部 MCP Server 配置，经 Streamable HTTP 建立
  * {@link McpSyncClient} 连接，把外部工具转成 Spring AI {@link ToolCallback}，
- * 合并进 Chatbot Agent 的工具集，使 LLM 可调用社区外部工具。</p>
+ * 合并进对应团队 Chatbot Agent 的工具集。</p>
  *
- * <p>可靠性设计（对齐项目"旁路失败不阻断主流程"惯例）：</p>
- * <ul>
- *   <li>总开关 {@code rag.mcp.client.enabled} 默认关闭，关闭时不建立任何连接；</li>
- *   <li>懒加载 + 缓存：首次取工具时连接，成功后缓存 client 与工具，避免每请求重连；</li>
- *   <li>单个 server 连接失败只降级该 server（记状态 + WARN），不影响其它 server；</li>
- *   <li>连接/重连在任何异常下都不向调用方抛出，Chatbot 无外部工具也能正常工作。</li>
- * </ul>
+ * <p><b>团队隔离</b>：连接缓存与工具缓存按 teamId 分桶（{@code TeamBucket}），
+ * A 团队的连接/工具绝不出现在 B 团队。配置版本按团队计算，A 团队改配置只触发
+ * A 团队重连。teamId 为 null（旧 admin 身份）时返回空工具集，不做全量聚合。</p>
  *
- * <p>依赖均为 Spring AI 2.1.0 / MCP SDK 2.2.0 传递依赖，无需新增 Maven 依赖。</p>
- *
- * @author Copilot
- * @since 2026-12-16
+ * <p>可靠性：旁路失败不阻断主流程——总开关关闭、连接失败、无配置一律降级为空，
+ * 绝不抛异常给 chat。单个 server 失败只降级该 server。</p>
  */
 @Component
 public class ExternalMcpClientManager {
@@ -55,12 +47,8 @@ public class ExternalMcpClientManager {
     @Value("${rag.mcp.client.connect-timeout-ms:5000}")
     private int connectTimeoutMs;
 
-    /** 缓存：serverId -> 已连接的 client。 */
-    private final Map<String, McpSyncClient> clients = new ConcurrentHashMap<>();
-    /** 缓存的聚合工具，随配置版本失效。 */
-    private volatile List<ToolCallback> cachedCallbacks = List.of();
-    private volatile long cachedConfigVersion = -1;
-    private final AtomicLong refreshSerial = new AtomicLong();
+    /** 按团队分桶的缓存：teamId -> 该团队的连接与工具。 */
+    private final Map<Long, TeamBucket> buckets = new ConcurrentHashMap<>();
 
     public ExternalMcpClientManager(ExternalMcpServerService serverService) {
         this.serverService = serverService;
@@ -71,116 +59,191 @@ public class ExternalMcpClientManager {
     }
 
     /**
-     * 返回当前可用的外部工具集合（供 Chatbot Agent 合并）。
+     * 返回指定团队当前可用的外部工具集合（供 Chatbot Agent 合并）。
      *
-     * <p>开关关闭或连接失败时返回空列表，绝不抛异常。</p>
+     * <p>开关关闭、teamId 为空、连接失败时返回空列表，绝不抛异常。</p>
      */
-    public ToolCallback[] externalToolCallbacks() {
-        if (!enabled) {
+    public ToolCallback[] externalToolCallbacks(Long teamId) {
+        if (!enabled || teamId == null) {
             return new ToolCallback[0];
         }
         try {
-            ensureConnected();
-            List<ToolCallback> snapshot = cachedCallbacks;
+            TeamBucket bucket = buckets.computeIfAbsent(teamId, k -> new TeamBucket());
+            bucket.ensureConnected(teamId, serverService, connectTimeoutMs);
+            List<ToolCallback> snapshot = bucket.cachedCallbacks;
             return snapshot.toArray(new ToolCallback[0]);
         } catch (Exception e) {
-            LOGGER.warn("【外部MCP】获取工具失败，降级为空 | msg={}", e.getMessage());
+            LOGGER.warn("【外部MCP】获取团队工具失败，降级为空 | teamId={} | msg={}", teamId, e.getMessage());
             return new ToolCallback[0];
         }
     }
 
-    /** 强制刷新连接与工具（管理页"重连"触发）。 */
-    public synchronized Map<String, Object> refresh() {
-        long serial = refreshSerial.incrementAndGet();
-        closeAllClients();
-        cachedCallbacks = List.of();
-        cachedConfigVersion = -1;
+    /** 强制刷新指定团队的连接与工具（管理页"重连"触发）。 */
+    public Map<String, Object> refresh(Long teamId) {
         Map<String, Object> result = new LinkedHashMap<>();
-        if (!enabled) {
-            result.put("enabled", false);
-            result.put("message", "外部 MCP Client 未启用（rag.mcp.client.enabled=false）");
+        if (teamId == null) {
+            result.put("enabled", enabled);
+            result.put("message", "无法确定当前工作空间团队，未执行重连");
             return result;
         }
-        List<ServerDefinition> defs = serverService.activeDefinitions();
-        int connected = 0;
-        List<Map<String, Object>> details = new ArrayList<>();
-        for (ServerDefinition def : defs) {
-            Map<String, Object> one = new LinkedHashMap<>();
-            one.put("serverId", def.serverId());
-            one.put("name", def.name());
-            one.put("url", def.url());
-            try {
-                McpSyncClient client = connect(def);
-                clients.put(def.serverId(), client);
-                int toolCount = client.listTools().tools().size();
-                serverService.updateStatus(def.serverId(), "connected", null);
-                one.put("status", "connected");
-                one.put("tools", toolCount);
-                connected++;
-                LOGGER.info("【外部MCP】连接成功 | serverId={} | name={} | tools={}",
-                        def.serverId(), def.name(), toolCount);
-            } catch (Exception e) {
-                String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-                serverService.updateStatus(def.serverId(), "failed", msg);
-                one.put("status", "failed");
-                one.put("error", msg);
-                LOGGER.warn("【外部MCP】连接失败（已降级）| serverId={} | name={} | msg={}",
-                        def.serverId(), def.name(), msg);
-            }
-            details.add(one);
-        }
-        // 重建聚合工具
-        rebuildCallbacks();
-        result.put("enabled", true);
-        result.put("configured", defs.size());
-        result.put("connected", connected);
-        result.put("serial", serial);
-        result.put("details", details);
-        return result;
+        TeamBucket bucket = buckets.computeIfAbsent(teamId, k -> new TeamBucket());
+        return bucket.refresh(teamId, serverService, enabled, connectTimeoutMs);
     }
 
-    /** 当前连接状态快照（管理页展示，不触发连接）。 */
-    public Map<String, Object> status() {
+    /** 指定团队的连接状态快照（管理页展示，不触发连接）。 */
+    public Map<String, Object> status(Long teamId) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("enabled", enabled);
-        result.put("connectedClients", clients.size());
-        result.put("cachedTools", cachedCallbacks.size());
-        result.put("configVersion", cachedConfigVersion);
-        result.put("servers", serverService.statusView());
+        if (teamId == null) {
+            result.put("message", "无法确定当前工作空间团队");
+            result.put("servers", List.of());
+            return result;
+        }
+        TeamBucket bucket = buckets.get(teamId);
+        result.put("connectedClients", bucket == null ? 0 : bucket.clients.size());
+        result.put("cachedTools", bucket == null ? 0 : bucket.cachedCallbacks.size());
+        result.put("configVersion", serverService.configVersion(teamId));
+        result.put("servers", serverService.statusView(teamId));
         return result;
     }
 
-    private synchronized void ensureConnected() {
-        long version = serverService.configVersion();
-        if (cachedConfigVersion == version && !cachedCallbacks.isEmpty()) {
-            return;
+    /** 仅测试单台 server 连通性（管理页"测试连接"，不污染缓存）。 */
+    public Map<String, Object> testConnection(ServerDefinition def) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        try (McpSyncClient client = connect(def, connectTimeoutMs)) {
+            int tools = client.listTools().tools().size();
+            result.put("status", "connected");
+            result.put("tools", tools);
+        } catch (Exception e) {
+            result.put("status", "failed");
+            result.put("error", e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
         }
-        // 配置版本变化：重连
-        if (cachedConfigVersion != version) {
-            refresh();
-        }
+        return result;
     }
 
-    private void rebuildCallbacks() {
-        if (clients.isEmpty()) {
+    /** 供日志诊断：指定团队已连接 server 的 endpoint（不含密钥）。 */
+    public List<String> connectedEndpoints(Long teamId) {
+        List<String> out = new ArrayList<>();
+        TeamBucket bucket = teamId == null ? null : buckets.get(teamId);
+        if (bucket == null) {
+            return out;
+        }
+        for (String serverId : bucket.clients.keySet()) {
+            ServerDefinition def = serverService.definitionById(teamId, serverId);
+            if (def != null) {
+                out.add(def.name() + " -> " + safeEndpoint(def.url()));
+            }
+        }
+        return out;
+    }
+
+    /** Spring 容器关闭时释放所有团队的连接。 */
+    public void shutdown() {
+        for (TeamBucket bucket : buckets.values()) {
+            bucket.closeAllClients();
+        }
+        buckets.clear();
+    }
+
+    // ── 内部：单团队缓存桶 ──
+
+    private static final class TeamBucket {
+        private final Map<String, McpSyncClient> clients = new ConcurrentHashMap<>();
+        private volatile List<ToolCallback> cachedCallbacks = List.of();
+        private volatile long cachedConfigVersion = -1;
+
+        synchronized void ensureConnected(Long teamId, ExternalMcpServerService service, int connectTimeoutMs) {
+            long version = service.configVersion(teamId);
+            if (cachedConfigVersion == version && !cachedCallbacks.isEmpty()) {
+                return;
+            }
+            if (cachedConfigVersion != version) {
+                refresh(teamId, service, true, connectTimeoutMs);
+            }
+        }
+
+        synchronized Map<String, Object> refresh(Long teamId, ExternalMcpServerService service,
+                                                 boolean enabled, int connectTimeoutMs) {
+            closeAllClients();
             cachedCallbacks = List.of();
-            return;
+            cachedConfigVersion = -1;
+            Map<String, Object> result = new LinkedHashMap<>();
+            if (!enabled) {
+                result.put("enabled", false);
+                result.put("message", "外部 MCP Client 未启用（rag.mcp.client.enabled=false）");
+                return result;
+            }
+            List<ServerDefinition> defs = service.activeDefinitions(teamId);
+            int connected = 0;
+            List<Map<String, Object>> details = new ArrayList<>();
+            for (ServerDefinition def : defs) {
+                Map<String, Object> one = new LinkedHashMap<>();
+                one.put("serverId", def.serverId());
+                one.put("name", def.name());
+                one.put("url", def.url());
+                try {
+                    McpSyncClient client = connect(def, connectTimeoutMs);
+                    clients.put(def.serverId(), client);
+                    int toolCount = client.listTools().tools().size();
+                    service.updateStatus(teamId, def.serverId(), "connected", null);
+                    one.put("status", "connected");
+                    one.put("tools", toolCount);
+                    connected++;
+                    LOGGER.info("【外部MCP】连接成功 | teamId={} | serverId={} | name={} | tools={}",
+                            teamId, def.serverId(), def.name(), toolCount);
+                } catch (Exception e) {
+                    String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                    service.updateStatus(teamId, def.serverId(), "failed", msg);
+                    one.put("status", "failed");
+                    one.put("error", msg);
+                    LOGGER.warn("【外部MCP】连接失败（已降级）| teamId={} | serverId={} | msg={}",
+                            teamId, def.serverId(), msg);
+                }
+                details.add(one);
+            }
+            rebuildCallbacks(teamId, service);
+            result.put("enabled", true);
+            result.put("teamId", String.valueOf(teamId));
+            result.put("configured", defs.size());
+            result.put("connected", connected);
+            result.put("details", details);
+            return result;
         }
-        List<ToolCallback> aggregated = new ArrayList<>();
-        SyncMcpToolCallbackProvider provider = SyncMcpToolCallbackProvider.builder()
-                .mcpClients(new ArrayList<>(clients.values()))
-                .build();
-        Collections.addAll(aggregated, provider.getToolCallbacks());
-        cachedCallbacks = List.copyOf(aggregated);
-        cachedConfigVersion = serverService.configVersion();
-        LOGGER.info("【外部MCP】工具聚合完成 | servers={} | tools={}", clients.size(), aggregated.size());
+
+        private void rebuildCallbacks(Long teamId, ExternalMcpServerService service) {
+            if (clients.isEmpty()) {
+                cachedCallbacks = List.of();
+                return;
+            }
+            List<ToolCallback> aggregated = new ArrayList<>();
+            SyncMcpToolCallbackProvider provider = SyncMcpToolCallbackProvider.builder()
+                    .mcpClients(new ArrayList<>(clients.values()))
+                    .build();
+            Collections.addAll(aggregated, provider.getToolCallbacks());
+            cachedCallbacks = List.copyOf(aggregated);
+            cachedConfigVersion = service.configVersion(teamId);
+            LOGGER.info("【外部MCP】团队工具聚合完成 | teamId={} | servers={} | tools={}",
+                    teamId, clients.size(), aggregated.size());
+        }
+
+        void closeAllClients() {
+            for (McpSyncClient client : clients.values()) {
+                try {
+                    client.close();
+                } catch (Exception e) {
+                    LOGGER.debug("【外部MCP】关闭 client 时异常 | msg={}", e.getMessage());
+                }
+            }
+            clients.clear();
+        }
     }
 
-    private McpSyncClient connect(ServerDefinition def) {
+    // ── 连接工厂 ──
+
+    private static McpSyncClient connect(ServerDefinition def, int connectTimeoutMs) {
         HttpClientStreamableHttpTransport.Builder transportBuilder =
                 HttpClientStreamableHttpTransport.builder(def.url())
                         .connectTimeout(Duration.ofMillis(connectTimeoutMs));
-        // 可选鉴权 header：将 "Name: Value" 原样注入每个 MCP 请求
         if (def.authHeader() != null && !def.authHeader().isBlank()
                 && def.authValue() != null && !def.authValue().isBlank()) {
             String headerName = def.authHeader().trim();
@@ -195,48 +258,6 @@ public class ExternalMcpClientManager {
                 .build();
         client.initialize();
         return client;
-    }
-
-    private void closeAllClients() {
-        for (McpSyncClient client : clients.values()) {
-            try {
-                client.close();
-            } catch (Exception e) {
-                LOGGER.debug("【外部MCP】关闭 client 时异常 | msg={}", e.getMessage());
-            }
-        }
-        clients.clear();
-    }
-
-    /** Spring 容器关闭时释放连接。 */
-    public void shutdown() {
-        closeAllClients();
-    }
-
-    /** 仅测试单台 server 连通性（管理页"测试连接"，不污染缓存）。 */
-    public Map<String, Object> testConnection(ServerDefinition def) {
-        Map<String, Object> result = new LinkedHashMap<>();
-        try (McpSyncClient client = connect(def)) {
-            int tools = client.listTools().tools().size();
-            result.put("status", "connected");
-            result.put("tools", tools);
-        } catch (Exception e) {
-            result.put("status", "failed");
-            result.put("error", e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
-        }
-        return result;
-    }
-
-    /** 供日志诊断：已连接 server 的 endpoint（不含密钥）。 */
-    public List<String> connectedEndpoints() {
-        List<String> out = new ArrayList<>();
-        for (String serverId : clients.keySet()) {
-            ServerDefinition def = serverService.definitionById(serverId);
-            if (def != null) {
-                out.add(def.name() + " -> " + safeEndpoint(def.url()));
-            }
-        }
-        return out;
     }
 
     private static String safeEndpoint(String url) {

@@ -6,6 +6,7 @@ import com.airag.framework.auth.config.CrossSystemProperties;
 import com.airag.framework.auth.service.UserInfoResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Tag;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -20,6 +21,7 @@ import static org.mockito.Mockito.*;
  * <p>锁定修复：历史上 /mcp/** 解析失败无条件放行（fail-open），越权靠"数据过滤为空"兜底。
  * 本测试确保无身份请求在拦截器直接 401，且正常带 token 的请求仍放行。</p>
  */
+@Tag("security-regression")
 class McpFailClosedTest {
 
     private CrossSystemAuthInterceptor interceptor;

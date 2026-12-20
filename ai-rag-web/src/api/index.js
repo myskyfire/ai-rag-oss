@@ -15,6 +15,9 @@ export const leaveTeam = (teamId) => API.post(`/rag/teams/${teamId}/leave`);
 /** 我加入的团队（创建知识库时的团队选择器数据源） */
 export const getMyTeams = () => API.get("/rag/teams/mine");
 
+/** 当前登录用户（含当前工作空间 teamId、memberships），用于展示建库归属 */
+export const getUserInfo = () => API.get("/rag/auth/userinfo");
+
 /** 团队详情（仅成员） */
 export const getTeam = (teamId) => API.get(`/rag/teams/${teamId}`);
 
@@ -40,6 +43,32 @@ export const getTeamReviewRequired = (teamId) =>
 /** 团队审批开关：设置是否需要审批（仅团队 ADMIN+） */
 export const setTeamReviewRequired = (teamId, required) =>
   API.put(`/rag/teams/${teamId}/settings/review`, null, { params: { required: !!required } });
+
+/** 团队级 S3 存储后端配置（仅团队 ADMIN+） */
+export const getTeamStorageBackend = (teamId) =>
+  API.get(`/rag/teams/${teamId}/settings/storage-backend`);
+export const saveTeamStorageBackend = (teamId, data) =>
+  API.put(`/rag/teams/${teamId}/settings/storage-backend`, data);
+export const deleteTeamStorageBackend = (teamId) =>
+  API.delete(`/rag/teams/${teamId}/settings/storage-backend`);
+export const testTeamStorageBackend = (teamId, data) =>
+  API.post(`/rag/teams/${teamId}/settings/storage-backend/test`, data);
+
+/** 修改成员角色（ADMIN+，防提权）：memberRole = owner/admin/member/readonly */
+export const updateMemberRole = (teamId, userId, memberRole) =>
+  API.put(`/rag/teams/${teamId}/members/${userId}/role`, { memberRole });
+/** 移除成员（ADMIN+，不能移除 owner） */
+export const removeTeamMember = (teamId, userId) =>
+  API.delete(`/rag/teams/${teamId}/members/${userId}`);
+/** 任命管理员（仅 owner） */
+export const appointAdmin = (teamId, userId) =>
+  API.post(`/rag/teams/${teamId}/admins/${userId}`);
+/** 撤销管理员（仅 owner） */
+export const revokeAdmin = (teamId, userId) =>
+  API.delete(`/rag/teams/${teamId}/admins/${userId}`);
+/** 转让所有权（仅 owner，需确认） */
+export const transferTeamOwner = (teamId, newOwnerId, confirm = true) =>
+  API.post(`/rag/teams/${teamId}/transfer`, { newOwnerId, confirm });
 
 // ============ 文档审批流 ============
 
@@ -186,6 +215,14 @@ export const getPresets = () =>
 export const getGraphConfigPresets = () =>
   API.get("/rag/system/graph-config-presets");
 
+/** 问答能力开关：查看多模态等开关的当前生效值与配置默认值 */
+export const getQaSettings = () =>
+  API.get("/rag/system/qa-settings");
+
+/** 问答能力开关：设置一个开关（仅管理员），key 见后端白名单 */
+export const setQaSetting = (key, value) =>
+  API.post("/rag/system/qa-settings", null, { params: { key, value } });
+
 // ============ 模型管理 (Admin) ============
 
 /** 查询模型列表（可选按类型过滤） */
@@ -216,9 +253,13 @@ export const setModelDefault = (id) =>
 export const cancelModelDefault = (id) =>
   API.delete(`/rag/models/${id}/default`);
 
-/** 测试模型连通性 */
+/** 测试模型连通性（已保存的模型） */
 export const testModelConnection = (id) =>
   API.post(`/rag/models/${id}/test`);
+
+/** 保存前用临时参数测试模型连通性（不落库，明文 key 仅本次使用） */
+export const testModelConnectionDraft = (data) =>
+  API.post("/rag/models/test", data);
 
 /** 拉取远程可用模型列表（baseUrl + apiKey） */
 export const discoverModels = (data) =>
@@ -412,6 +453,15 @@ export const searchData = (data) =>
 export const askData = (data) =>
   API.post("/rag/ask", data);
 
+/** 把浏览器 File 转成 { base64, mime }（data URI 前缀保留，服务端会解析）。 */
+export const fileToImageInput = (file) =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve({ base64: reader.result, mime: file.type || "image/png" });
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+
 // ============ 任务中心 ============
 
 /** 查询任务列表 */
@@ -537,6 +587,18 @@ export const suggestFaqAliases = (data) =>
   API.post("/rag/faqs/suggest-aliases", data);
 
 // ============ 数据源管理 ============
+
+/** 查询数据源连接器类型与配置表单 Schema（动态下拉，新增源前端零改） */
+export const getDataSourceConnectors = () =>
+  API.get("/rag/data-sources/connectors");
+
+/** 外部身份映射核对（P3）：列表 / 保存 / 删除 */
+export const getIdentityMappings = (params) =>
+  API.get("/rag/identity-mappings", { params });
+export const saveIdentityMapping = (data) =>
+  API.post("/rag/identity-mappings", data);
+export const deleteIdentityMapping = (id) =>
+  API.delete(`/rag/identity-mappings/${id}`);
 
 /** 查询数据源列表 */
 export const getDataSourceList = (params) =>
@@ -670,8 +732,153 @@ export const deleteStructuredSourceGrant = (id) =>
 export const getAuditLogs = (params) =>
   API.get("/rag/audit-logs", { params });
 
+/** 导出操作审计日志（管理员）：JSON/CSV，返回 blob */
+export const exportAuditLogs = (params) =>
+  API.get("/rag/audit-logs/export", { params, responseType: "blob" });
+
 // ============ 评测候选池（管理员） ============
 export const getEvalCandidates = (params) => API.get("/rag/eval/candidates", { params });
 export const createEvalCandidateFromQueryLog = (queryLogId, params) => API.post(`/rag/eval/candidates/from-query-log/${queryLogId}`, null, { params });
 export const triageEvalCandidate = (id, data) => API.post(`/rag/eval/candidates/${id}/triage`, data);
 export const convertEvalCandidate = (id, data) => API.post(`/rag/eval/candidates/${id}/convert`, data);
+
+// ============ 外部 MCP Server（团队级，Chat 外部工具） ============
+
+/** 当前团队的外部 MCP Server 列表 */
+export const listMcpServers = () => API.get("/rag/mcp-client/servers");
+/** 新增外部 MCP Server */
+export const createMcpServer = (data) => API.post("/rag/mcp-client/servers", data);
+/** 更新外部 MCP Server */
+export const updateMcpServer = (serverId, data) => API.put(`/rag/mcp-client/servers/${serverId}`, data);
+/** 删除外部 MCP Server */
+export const deleteMcpServer = (serverId) => API.delete(`/rag/mcp-client/servers/${serverId}`);
+/** 测试单台 server 连通性 */
+export const testMcpServer = (serverId) => API.post(`/rag/mcp-client/servers/${serverId}/test`);
+/** 重连并重建本团队工具缓存 */
+export const refreshMcpServers = () => API.post("/rag/mcp-client/refresh");
+/** 当前团队连接状态快照 */
+export const getMcpStatus = () => API.get("/rag/mcp-client/status");
+
+// ============ 出站 Webhook 订阅（团队级） ============
+
+/** 订阅列表 + 全局启用状态 */
+export const listWebhookSubscriptions = () => API.get("/rag/webhook/subscriptions");
+/** 新建订阅 */
+export const createWebhookSubscription = (data) => API.post("/rag/webhook/subscriptions", data);
+/** 更新订阅 */
+export const updateWebhookSubscription = (id, data) => API.put(`/rag/webhook/subscriptions/${id}`, data);
+/** 删除订阅 */
+export const deleteWebhookSubscription = (id) => API.delete(`/rag/webhook/subscriptions/${id}`);
+/** 发送一条测试事件 */
+export const testWebhookSubscription = (id) => API.post(`/rag/webhook/subscriptions/${id}/test`);
+/** 支持的事件类型下拉 */
+export const getWebhookEventTypes = () => API.get("/rag/webhook/event-types");
+/** 投递死信列表 */
+export const getWebhookDeadLetters = (size = 50) => API.get("/rag/webhook/dead-letters", { params: { size } });
+
+// ============ 问答 Prompt 模板（知识库级，配置入口在知识库详情） ============
+
+/** 模板列表（平台 admin 看全部，团队管理员看本团队） */
+export const listPromptTemplates = () => API.get("/rag/prompts");
+/** 模板详情 */
+export const getPromptTemplate = (id) => API.get(`/rag/prompts/${id}`);
+/** 新建模板 */
+export const createPromptTemplate = (data) => API.post("/rag/prompts", data);
+/** 模板版本列表 */
+export const listPromptVersions = (id) => API.get(`/rag/prompts/${id}/versions`);
+/** 新增版本 */
+export const createPromptVersion = (id, data) => API.post(`/rag/prompts/${id}/versions`, data);
+/** 激活版本到知识库（id 为版本 ID） */
+export const activatePromptVersion = (versionId, kbId) => API.post(`/rag/prompts/${versionId}/activate`, { kbId });
+
+// ============ ACL 变更审批 / 复核 / 可见范围（并入内容审批，P1） ============
+
+/** ACL 变更待审批列表 */
+export const listAclApprovals = () => API.get("/rag/acl-approvals/pending");
+/** 通过 ACL 变更（需 checksum 防篡改） */
+export const approveAclChange = (id, checksum) => API.post(`/rag/acl-approvals/${id}/approve`, { checksum });
+/** 驳回 ACL 变更 */
+export const rejectAclChange = (id) => API.post(`/rag/acl-approvals/${id}/reject`);
+/** ACL 定期复核清单导出 */
+export const exportAclReview = () => API.get("/rag/acl-review/export");
+/** 权限可视化：谁能看该资源 */
+export const listAclGrantees = (resourceType, resourceId) =>
+  API.get("/rag/acl-visibility/grantees", { params: { resourceType, resourceId } });
+
+// ============ 答案人工审核（并入内容审批，P1） ============
+
+/** 答案审核队列 */
+export const listAnswerReviews = (params) => API.get("/rag/answer-review/queue", { params });
+/** 通过答案 */
+export const approveAnswer = (id, comment) => API.post(`/rag/answer-review/${id}/approve`, null, { params: { comment } });
+/** 驳回答案 */
+export const rejectAnswer = (id, comment) => API.post(`/rag/answer-review/${id}/reject`, null, { params: { comment } });
+
+// ============ 平台管理员操作审计（并入操作审计，P1） ============
+
+/** 平台超级管理员操作审计（仅平台超管） */
+export const getPlatformAdminAuditLogs = (params) => API.get("/rag/audit-logs/platform-admin", { params });
+
+// ============ 平台运维面板（平台级，P2） ============
+
+/** 检索质量指标（from/to 为 yyyy-MM-dd，kbId 可空表示全部） */
+export const getSearchQuality = (params) => API.get("/rag/system/search-quality", { params });
+/** 平台管理员：列出所有团队的存储额度与已用 */
+export const getTeamStorageQuotas = () => API.get("/rag/system/team-storage-quotas");
+/** 平台管理员：调整某团队存储额度（付费扩容入口，改动即时生效） */
+export const updateTeamStorageQuota = (data) => API.put("/rag/system/team-storage-quota", data);
+
+// ---- 团队额度扩容申请（轻量留痕，非审批流） ----
+/** 团队成员：提交扩容申请 */
+export const submitQuotaRequest = (data) => API.post("/rag/system/quota-request", data);
+/** 团队成员：查看自己团队的申请历史 */
+export const getMyQuotaRequests = (teamId) => API.get("/rag/system/quota-request/my", { params: { teamId } });
+/** 平台管理员：扩容申请列表（status 可空） */
+export const listQuotaRequests = (status) => API.get("/rag/system/quota-requests", { params: status ? { status } : {} });
+/** 平台管理员：批准扩容申请 */
+export const approveQuotaRequest = (id, data) => API.post(`/rag/system/quota-request/${id}/approve`, data || {});
+/** 平台管理员：驳回扩容申请 */
+export const rejectQuotaRequest = (id, data) => API.post(`/rag/system/quota-request/${id}/reject`, data || {});
+/** 全量重建索引（危险操作，confirm=true 才执行） */
+export const reindexAllItems = (params) => API.post("/rag/system/reindex-all", null, { params });
+/** 保留期与归档策略 */
+export const getRetentionPolicy = () => API.get("/rag/system/retention-policy");
+/** 手动触发一轮保留期策略 */
+export const runRetentionOnce = () => API.post("/rag/system/retention-run");
+/** 动态配置快照 */
+export const getDynamicConfig = () => API.get("/rag/system/dynamic-config");
+/** 更新一个动态配置并广播 */
+export const setDynamicConfig = (key, value) => API.post("/rag/system/dynamic-config", null, { params: { key, value } });
+/** 可动态配置项目录：列出所有支持页面热改的配置项及其元数据 */
+export const getConfigItems = () => API.get("/rag/system/config-items");
+/** 修改一个可动态配置项（按类型/范围校验，即时生效） */
+export const setConfigItem = (key, value) => API.put("/rag/system/config-items", null, { params: { key, value } });
+/** 按 traceId 查询统一可观测视图 */
+export const getTraceView = (traceId, limit = 20) => API.get("/rag/ops/observability/by-trace", { params: { traceId, limit } });
+
+// ============ 评测门禁 / 候选详情（平台级，P2） ============
+
+/** 候选详情（含问题、证据、建议等完整字段） */
+export const getEvalCandidate = (id) => API.get(`/rag/eval/candidates/${id}`);
+/** 查询知识库门禁配置 */
+export const getEvalGate = (kbId) => API.get("/rag/eval/gates", { params: { kbId } });
+/** 配置知识库门禁（policyJson + reportOnly） */
+export const configureEvalGate = (data) => API.post("/rag/eval/gates", data);
+
+// ============ 参数微调实验（平台级，P2） ============
+
+export const getTuningTasks = (params) => API.get("/rag/tuning", { params });
+export const createTuningTask = (data) => API.post("/rag/tuning", data);
+export const getTuningTask = (id) => API.get(`/rag/tuning/${id}`);
+
+// ============ 个人级收藏 / 分享 / 试用明细（P2） ============
+
+export const toggleFavorite = (itemId) => API.post(`/rag/social/favorite/${itemId}/toggle`);
+export const isFavorited = (itemId) => API.get(`/rag/social/favorite/${itemId}`);
+export const listFavorites = (params) => API.get("/rag/social/favorites", { params });
+export const createShare = (itemId, data) => API.post(`/rag/social/share/${itemId}`, data);
+export const listShares = (itemId) => API.get(`/rag/social/share/item/${itemId}`);
+export const revokeShare = (shareId) => API.post(`/rag/social/share/${shareId}/revoke`);
+export const resolveShare = (token) => API.get("/rag/social/share/resolve", { params: { token } });
+/** 试用模型个人/团队用量明细（按当前登录团队） */
+export const getTrialUsageDetail = (limit = 100) => API.get("/rag/trial/my-usage/detail", { params: { limit } });

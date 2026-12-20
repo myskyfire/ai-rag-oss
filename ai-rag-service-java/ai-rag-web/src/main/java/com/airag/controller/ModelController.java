@@ -8,6 +8,7 @@ import com.airag.domain.model.dto.CreateModelCommand;
 import com.airag.domain.model.dto.ModelConnectionTestResult;
 import com.airag.domain.model.dto.ModelDiscoveryRequest;
 import com.airag.domain.model.dto.ModelDiscoveryResult;
+import com.airag.domain.model.dto.ModelTestRequest;
 import com.airag.domain.model.dto.UpdateModelCommand;
 import com.airag.domain.model.vo.ModelVO;
 import java.util.List;
@@ -109,6 +110,21 @@ public class ModelController {
         LOGGER.info("【模型】测试连接 | modelId={}", id);
         ModelConnectionTestResult result = modelUseCase.testConnection(id);
         LOGGER.info("【模型】连接测试完成 | modelId={} | success={}", id, result.isSuccess());
+        return ApiResponse.success(result, TraceIdHolder.getOrCreate());
+    }
+
+    /**
+     * 保存前用临时参数测试模型连通性（不落库）。
+     *
+     * <p>供"新增模型"弹窗在填写表单阶段验证模型是否可用；API Key 仅用于本次请求，不落库。</p>
+     */
+    @PostMapping("/test")
+    @SaCheckLogin
+    public ApiResponse<ModelConnectionTestResult> testConnectionDirect(
+            @RequestBody ModelTestRequest request) {
+        LOGGER.info("【模型】临时参数测试连接 | modelCode={} | modelType={}",
+                request == null ? null : request.getModelCode(), request == null ? null : request.getModelType());
+        ModelConnectionTestResult result = modelUseCase.testConnectionDirect(request);
         return ApiResponse.success(result, TraceIdHolder.getOrCreate());
     }
 

@@ -22,6 +22,8 @@ public class ModelEntity {
     private Long teamId;
     /** 归属用户 ID：0=团队级共享，>0=用户私有（优先级最高） */
     private Long userId;
+    /** 模型来源：team=团队自带 Key（默认，存量兼容），trial=平台试用（平台登记 Key，团队按额度使用） */
+    private String source;
 
     private String modelCode;
     private String modelName;
@@ -48,6 +50,9 @@ public class ModelEntity {
 
     public Long getUserId() { return userId; }
     public void setUserId(Long userId) { this.userId = userId; }
+
+    public String getSource() { return source; }
+    public void setSource(String source) { this.source = source; }
 
     public String getModelCode() { return modelCode; }
     public void setModelCode(String modelCode) { this.modelCode = modelCode; }

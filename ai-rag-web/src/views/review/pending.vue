@@ -8,7 +8,7 @@
     <div class="page-header">
       <div>
         <h2>待审工作台</h2>
-        <span class="page-desc">普通成员上传的文档与新建的 FAQ 会进入待审，只有审批通过后才会进入检索与问答。驳回后回到草稿，可修改后重新提交。</span>
+        <span class="page-desc">集中处理文档/FAQ/删除审批，以及授权变更审批、答案复核、授权定期复核与权限可视化。</span>
       </div>
       <div class="header-actions">
         <a-button @click="fetchList" :loading="loading">刷新</a-button>
@@ -19,8 +19,19 @@
       <a-tab-pane key="item" tab="文档" />
       <a-tab-pane key="faq" tab="FAQ" />
       <a-tab-pane key="delete" tab="删除审批" />
+      <a-tab-pane key="aclApproval" tab="授权变更审批" />
+      <a-tab-pane key="answerReview" tab="答案复核" />
+      <a-tab-pane key="aclReview" tab="授权复核/可见性" />
     </a-tabs>
 
+    <!-- 授权变更审批 -->
+    <AclApprovals v-if="activeType === 'aclApproval'" />
+    <!-- 答案复核 -->
+    <AnswerReviews v-else-if="activeType === 'answerReview'" />
+    <!-- 授权复核与权限可视化 -->
+    <AclReview v-else-if="activeType === 'aclReview'" />
+
+    <template v-else>
     <a-card :bordered="false" class="filter-card">
       <a-form layout="inline">
         <a-form-item label="团队">
@@ -145,6 +156,7 @@
       </a-timeline>
       <a-empty v-else description="暂无审批记录" />
     </a-drawer>
+    </template>
   </div>
 </template>
 
@@ -157,6 +169,13 @@ import {
   listPendingDelete, approveDelete, cancelDelete,
   getMyTeams, getKbList, getScanReport,
 } from "@/api";
+import { isPlatformAdmin, isTeamAdminPlus } from "@/composables/modelConfigPermission";
+import AclApprovals from "./AclApprovals.vue";
+import AnswerReviews from "./AnswerReviews.vue";
+import AclReview from "./AclReview.vue";
+
+// 新增的三个 tab 由独立子组件自行加载数据，不走本页的文档/FAQ/删除审批逻辑
+const EXTRA_TABS = new Set(["aclApproval", "answerReview", "aclReview"]);
 
 const activeType = ref("item");
 const loading = ref(false);
@@ -166,6 +185,8 @@ const kbs = ref([]);
 const filterTeamId = ref(undefined);
 const filterKbId = ref(undefined);
 const filterKeyword = ref("");
+// 非平台超管进入时自动选一个"我可管理"的团队作为默认条件，避免空条件查询报错
+const defaultManagedTeamId = ref(undefined);
 
 const pagination = reactive({ current: 1, pageSize: 20, total: 0, showSizeChanger: true });
 
@@ -229,8 +250,22 @@ function actionLabel(code) { return ACTION_LABELS[code] || code || "-"; }
 function formatTime(v) { return v ? String(v).replace("T", " ").slice(0, 19) : "-"; }
 
 async function fetchList() {
+  if (EXTRA_TABS.has(activeType.value)) return; // 扩展 tab 数据由子组件自行加载
+  // 非平台超管若既没选条件、也无任何可管理团队，说明其没有审批范围，直接给空态不发请求
+  if (filterKbId.value == null && filterTeamId.value == null
+      && defaultManagedTeamId.value == null && !isPlatformAdmin()) {
+    list.value = [];
+    pagination.total = 0;
+    return;
+  }
   loading.value = true;
   try {
+    // 后端权限模型：平台超管可查全部；非超管必须指定团队/知识库才能做 ADMIN+ 校验。
+    // 用户尚未选条件时，用默认可管理团队兜底，避免一进页面就抛"请指定团队或知识库"。
+    if (filterKbId.value == null && filterTeamId.value == null
+        && defaultManagedTeamId.value != null) {
+      filterTeamId.value = defaultManagedTeamId.value;
+    }
     const params = {
       pageNo: pagination.current,
       pageSize: pagination.pageSize,
@@ -335,11 +370,17 @@ async function loadOptions() {
     const [teamRes, kbRes] = await Promise.all([getMyTeams(), getKbList({ pageSize: 500 })]);
     teams.value = teamRes.data?.data || [];
     kbs.value = kbRes.data?.data?.list || kbRes.data?.data || [];
+    // 平台超管后端允许查全部，无需默认条件；其余用户取第一个 admin/owner 团队兜底，
+    // 避免选到普通成员团队后触发 403。
+    if (!isPlatformAdmin()) {
+      defaultManagedTeamId.value = teams.value.find((t) => isTeamAdminPlus(t.myRole))?.id;
+    }
   } catch { /* 筛选项失败不影响主列表 */ }
 }
 
-onMounted(() => {
-  loadOptions();
+onMounted(async () => {
+  // 先加载团队选项，确定默认可管理团队，再发列表请求（否则空条件会被后端拒绝）
+  await loadOptions();
   fetchList();
 });
 </script>

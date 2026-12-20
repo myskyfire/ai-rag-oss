@@ -846,7 +846,7 @@ class MySQLClient:
         assert self._pool is not None
         lookup_sql = """
         SELECT id, title, source_url, content_hash, version_no, summary, content_text, parse_mode,
-               parse_status, vector_status, index_status, current_version, effective_version
+               parse_status, vector_status, index_status, current_version, effective_version, acl_json
         FROM kb_item
         WHERE kb_id = %s AND source_type = %s AND source_ref = %s AND is_deleted = 0
         LIMIT 1
@@ -855,11 +855,11 @@ class MySQLClient:
         INSERT INTO kb_item (
             id, kb_id, team_id, title, knowledge_type, ingest_mode, source_type, source_ref,
             content_hash, source_url, version_no, summary, content_text, status, parse_mode, parse_status,
-            vector_status, index_status, current_version, effective_version
+            vector_status, index_status, current_version, effective_version, acl_json
         ) VALUES (
             %s, %s, %s, %s, %s, %s, %s, %s,
             %s, %s, %s, %s, %s, %s, %s, %s,
-            %s, %s, %s, %s
+            %s, %s, %s, %s, %s
         )
         """
         update_sql = """
@@ -876,6 +876,7 @@ class MySQLClient:
             index_status = %s,
             current_version = %s,
             effective_version = %s,
+            acl_json = %s,
             updated_at = CURRENT_TIMESTAMP
         WHERE id = %s
         """
@@ -900,7 +901,8 @@ class MySQLClient:
                         "parse_mode", "parse_status", "vector_status", "index_status",
                         "current_version", "effective_version",
                     )
-                    if all(existing.get(field) == candidate[field] for field in comparable_fields):
+                    acl_changed = self._acl_changed(existing.get("acl_json"), candidate["acl_json"])
+                    if all(existing.get(field) == candidate[field] for field in comparable_fields) and not acl_changed:
                         disposition = "unchanged"
                     else:
                         await cursor.execute(
@@ -918,6 +920,7 @@ class MySQLClient:
                                 candidate["index_status"],
                                 candidate["current_version"],
                                 candidate["effective_version"],
+                                json.dumps(candidate["acl_json"], ensure_ascii=False),
                                 item_id,
                             ),
                         )
@@ -946,6 +949,7 @@ class MySQLClient:
                             normalized["index_status"],
                             normalized["current_version"],
                             normalized["effective_version"],
+                            json.dumps(normalized["acl_json"], ensure_ascii=False),
                         ),
                     )
                     item_id = str(cursor.lastrowid)
@@ -1123,7 +1127,53 @@ class MySQLClient:
             "index_status": record.get("indexStatus", "pending"),
             "current_version": int(record.get("currentVersion", 1)),
             "effective_version": int(record.get("effectiveVersion", 1)),
+            # 文档级 ACL（P3）：源连接器产出的 acl dict，落 kb_item.acl_json。
+            # 无 ACL 信息时写 inherit，表示继承知识库可见范围（fail-closed 由检索侧保证）。
+            "acl_json": self._normalize_acl(record.get("acl")),
         }
+
+    @staticmethod
+    def _normalize_acl(value: Any) -> dict[str, Any]:
+        """把连接器产出的 acl（dict 或 Acl.to_payload()）规范为入库 JSON。
+
+        缺字段一律按 inherit 处理，不 fail-open 为 public。
+        """
+        mode = "inherit"
+        result: dict[str, Any] = {
+            "mode": mode,
+            "allowUsers": [],
+            "denyUsers": [],
+            "allowGroups": [],
+            "denyGroups": [],
+        }
+        if not isinstance(value, dict):
+            return result
+        raw_mode = str(value.get("mode") or "inherit").lower()
+        if raw_mode in ("inherit", "public", "restricted"):
+            result["mode"] = raw_mode
+        for key in ("allowUsers", "denyUsers", "allowGroups", "denyGroups"):
+            raw = value.get(key) or []
+            if isinstance(raw, (list, tuple)):
+                result[key] = [str(x) for x in raw]
+        return result
+
+    @classmethod
+    def _acl_changed(cls, existing: Any, candidate: dict[str, Any]) -> bool:
+        """比较 DB 中的 acl_json（可能是 dict 或 JSON 字符串）与候选值。"""
+        if existing is None:
+            # 存量文档没有 ACL：默认 inherit 空名单视为未变，避免全量重灌。
+            return candidate.get("mode", "inherit") != "inherit" or any(
+                candidate.get(k) for k in ("allowUsers", "denyUsers", "allowGroups", "denyGroups")
+            )
+        if isinstance(existing, str):
+            try:
+                existing = json.loads(existing)
+            except (ValueError, TypeError):
+                return True
+        if not isinstance(existing, dict):
+            return True
+        normalized_existing = cls._normalize_acl(existing)
+        return normalized_existing != candidate
 
     def _normalize_sync_faq(self, record: dict[str, Any]) -> dict[str, Any]:
         return {

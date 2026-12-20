@@ -294,7 +294,7 @@ public class LifecycleReviewUseCase {
     /** 分配 steward（仅 admin）。 */
     public void assignSteward(Long itemId, String steward) {
         requireItem(itemId);
-        if (!PermissionHelper.isAdmin()) {
+        if (!PermissionHelper.isTeamAdmin()) {
             throw new BizException(ErrorCodes.FORBIDDEN, "仅管理员可分配内容责任人");
         }
         itemRepository.assignSteward(itemId, steward);

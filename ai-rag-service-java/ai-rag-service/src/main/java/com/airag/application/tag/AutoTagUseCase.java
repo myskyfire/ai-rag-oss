@@ -172,11 +172,15 @@ public class AutoTagUseCase {
                 return null;
             }
             String baseUrl = com.airag.framework.config.OpenAiBaseUrlNormalizer.normalize(model.getApiUrl());
+            String apiKey = apiKeyResolver.resolve(model.getApiKeyRef());
             OpenAIClient client = OpenAIOkHttpClient.builder()
                 .baseUrl(baseUrl)
-                .apiKey(apiKeyResolver.resolve(model.getApiKeyRef()))
+                .apiKey(apiKey)
                 .build();
+            // Spring AI 2.1.0：流式实际走 options 的 baseUrl + apiKey，需配全
             OpenAiChatOptions.Builder options = OpenAiChatOptions.builder()
+                .baseUrl(baseUrl)
+                .apiKey(apiKey)
                 .model(model.getModelCode())
                 .temperature(0.2)
                 .maxTokens(300);

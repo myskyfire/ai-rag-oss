@@ -618,4 +618,38 @@ class TuningExecuteResponse(BaseModel):
     """微调执行响应 — fire-and-forget 模式，立即返回受理状态。"""
     accepted: bool = Field(default=True)
     task_code: str = Field(default="")
+
+
+# ================================================================
+#  查询侧图片 OCR 接口 schemas（图文问答模式2）
+# ================================================================
+
+class OcrImageItem(BaseModel):
+    """单张待 OCR 图片：base64（可带 data URI 前缀），mime 可选。"""
+    base64: str = Field(..., description="图片内容 base64，可带 data:image/...;base64, 前缀")
+    mime: str | None = Field(default=None, description="图片 MIME，可为空（从 data URI 解析或默认 image/png）")
+
+
+class OcrRequest(InternalBaseRequest):
+    """查询侧 OCR 请求：把 N 张图里的文字抽出来，供问答侧并入 query。"""
+    images: list[OcrImageItem] = Field(..., min_length=1, description="待 OCR 图片列表")
+    model_params: dict | None = Field(
+        default=None,
+        description="视觉模型配置（model/api_url/api_key/timeout），来自 Java 模型管理页解析后的明文；未传则保守降级为空结果",
+    )
+
+
+class OcrImageResult(BaseModel):
+    """单张图片的 OCR 结果。"""
+    index: int = Field(..., description="对应请求 images 下标")
+    text: str = Field(default="", description="OCR 文字；无文字或失败为空串")
+    ok: bool = Field(default=True, description="是否成功；失败时为 False 并给出 error")
+
+    error: str | None = Field(default=None, description="失败原因（fail-soft，不阻断其他图片）")
+
+
+class OcrResponse(BaseModel):
+    """查询侧 OCR 响应：按图片顺序返回结果，并给出合并文字。"""
+    results: list[OcrImageResult] = Field(default_factory=list)
+    merged_text: str = Field(default="", description="按图片顺序合并的非空 OCR 文字，段落间以空行分隔")
     message: str = Field(default="accepted")

@@ -162,6 +162,17 @@ public class UnifiedIdentityProvider implements CurrentIdentityProvider {
      * @return 内部团队ID，如果未认证则返回null
      */
     public Long getCurrentTeamId() {
+        // 内部登录用户：teamId 以 session 里的 user 为实时准绳。
+        // switchTeam 改写的是 session.user.teamId，而 UNIFIED_IDENTITY 会缓存旧值，
+        // 若读缓存会导致"切换工作空间后仍按旧团队建库"。跨系统调用无 session，回退到 identity。
+        try {
+            Object userObj = StpUtil.getSession().get("user");
+            if (userObj instanceof SimpleLoginUser) {
+                return ((SimpleLoginUser) userObj).getTeamId();
+            }
+        } catch (Exception ignored) {
+            // 无 Sa-Token 会话的跨系统调用，走下方 identity 兜底
+        }
         UnifiedIdentity identity = getCurrentIdentity();
         return identity != null ? identity.getInternalTeamId() : null;
     }

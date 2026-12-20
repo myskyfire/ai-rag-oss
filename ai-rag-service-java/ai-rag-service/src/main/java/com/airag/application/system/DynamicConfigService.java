@@ -189,4 +189,51 @@ public class DynamicConfigService implements MessageListener {
     }
 
     public boolean isEnabled() { return enabled; }
+
+    // ── 页面可配业务开关 ──────────────────────────────────────────────
+    // 与 P2-10「配置热更新」总闸解耦：那套默认关闭、用于灰度/回滚时动态覆盖静态配置；
+    // 这里服务于「管理员在页面上开关某个能力」，必须开箱即用，故不检查 enabled。
+    // 读取优先 Redis（多实例一致），失败降级本地内存仍未命中则用调用方默认值。
+
+    /** 读取一个页面开关；未配置或读取失败时返回 defaultValue。 */
+    public String getSwitch(String key, String defaultValue) {
+        if (key == null || key.isBlank()) return defaultValue;
+        try {
+            Object v = redisTemplate.opsForHash().get(CONFIG_KEY, key);
+            if (v != null) return String.valueOf(v);
+        } catch (Exception e) {
+            LOGGER.debug("【业务开关】读取 Redis 失败，降级本地 | key={} | reason={}", key, e.getMessage());
+        }
+        String localValue = local.get(key);
+        return localValue == null ? defaultValue : localValue;
+    }
+
+    public boolean getBooleanSwitch(String key, boolean defaultValue) {
+        String v = getSwitch(key, null);
+        return v == null ? defaultValue : Boolean.parseBoolean(v);
+    }
+
+    public int getIntSwitch(String key, int defaultValue) {
+        String v = getSwitch(key, null);
+        if (v == null) return defaultValue;
+        try {
+            return Integer.parseInt(v);
+        } catch (NumberFormatException e) {
+            return defaultValue;
+        }
+    }
+
+    /** 写入一个页面开关并广播；Redis 不可用时仅本地生效。始终可用，不受 enabled 限制。 */
+    public void setSwitch(String key, String value) {
+        if (key == null || key.isBlank()) {
+            throw new IllegalArgumentException("key 不能为空");
+        }
+        try {
+            redisTemplate.opsForHash().put(CONFIG_KEY, key, value);
+            redisTemplate.convertAndSend(CHANNEL, "refresh:" + key);
+        } catch (Exception e) {
+            local.put(key, value);
+            LOGGER.warn("【业务开关】广播失败，仅本地生效 | key={} | reason={}", key, e.getMessage());
+        }
+    }
 }

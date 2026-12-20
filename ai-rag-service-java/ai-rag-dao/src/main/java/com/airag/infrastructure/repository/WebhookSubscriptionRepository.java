@@ -22,6 +22,18 @@ public class WebhookSubscriptionRepository {
                 .orderByAsc(WebhookSubscriptionEntity::getCreatedAt));
     }
 
+    /**
+     * 管理页按团队过滤：teamId == null 表示平台 admin 跨团队看全部；
+     * 否则仅返回该团队的订阅（team_id 精确匹配）。
+     */
+    public List<WebhookSubscriptionEntity> findByTeam(Long teamId) {
+        LambdaQueryWrapper<WebhookSubscriptionEntity> q = new LambdaQueryWrapper<WebhookSubscriptionEntity>();
+        if (teamId != null) {
+            q.eq(WebhookSubscriptionEntity::getTeamId, teamId);
+        }
+        return mapper.selectList(q.orderByAsc(WebhookSubscriptionEntity::getCreatedAt));
+    }
+
     public List<WebhookSubscriptionEntity> findActive() {
         return mapper.selectList(new LambdaQueryWrapper<WebhookSubscriptionEntity>()
                 .eq(WebhookSubscriptionEntity::getIsActive, 1)
@@ -32,6 +44,16 @@ public class WebhookSubscriptionRepository {
         return mapper.selectOne(new LambdaQueryWrapper<WebhookSubscriptionEntity>()
                 .eq(WebhookSubscriptionEntity::getSubscriptionId, subscriptionId)
                 .last("LIMIT 1"));
+    }
+
+    /** 管理操作按团队校验归属：teamId == null 平台 admin 不限团队。 */
+    public WebhookSubscriptionEntity findBySubscriptionIdAndTeam(String subscriptionId, Long teamId) {
+        LambdaQueryWrapper<WebhookSubscriptionEntity> q = new LambdaQueryWrapper<WebhookSubscriptionEntity>()
+                .eq(WebhookSubscriptionEntity::getSubscriptionId, subscriptionId);
+        if (teamId != null) {
+            q.eq(WebhookSubscriptionEntity::getTeamId, teamId);
+        }
+        return mapper.selectOne(q.last("LIMIT 1"));
     }
 
     public WebhookSubscriptionEntity insert(WebhookSubscriptionEntity entity) {

@@ -13,6 +13,8 @@ public class WebhookDeadLetterEntity {
     private Long id;
     private String deadLetterId;
     private String subscriptionId;
+    /** 所属团队ID（冗余自订阅，便于按团队过滤死信）。 */
+    private Long teamId;
     private String eventId;
     private String eventType;
     private String url;
@@ -29,6 +31,8 @@ public class WebhookDeadLetterEntity {
     public void setDeadLetterId(String deadLetterId) { this.deadLetterId = deadLetterId; }
     public String getSubscriptionId() { return subscriptionId; }
     public void setSubscriptionId(String subscriptionId) { this.subscriptionId = subscriptionId; }
+    public Long getTeamId() { return teamId; }
+    public void setTeamId(Long teamId) { this.teamId = teamId; }
     public String getEventId() { return eventId; }
     public void setEventId(String eventId) { this.eventId = eventId; }
     public String getEventType() { return eventType; }

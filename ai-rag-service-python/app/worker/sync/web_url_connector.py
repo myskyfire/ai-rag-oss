@@ -134,17 +134,7 @@ class WebPage:
     links: list[str] = field(default_factory=list)
 
 
-@dataclass
-class SyncItem:
-    kb_id: int
-    source_type: str = "url_import"
-    source_ref: str = ""
-    source_url: str = ""
-    item_title: str = ""
-    content_text: str = ""
-    knowledge_type: str = "document"
-    parse_mode: str = "text"
-    ext_attrs: dict = field(default_factory=dict)
+from app.worker.sync.base_connector import SyncItem  # 统一契约：字段为旧定义的超集，向下兼容
 
 
 class WebUrlConnector:

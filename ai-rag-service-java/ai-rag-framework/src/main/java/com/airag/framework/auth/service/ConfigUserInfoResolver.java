@@ -32,7 +32,7 @@ public class ConfigUserInfoResolver implements UserInfoResolver {
         return authProperties.allUsers().stream()
                 .filter(u -> u.getUserId() != null && u.getUserId().equals(userIdStr))
                 .findFirst()
-                .map(u -> new UserInfo(u.getTeamId(), u.getRole()))
+                .map(u -> new UserInfo(u.getTeamId(), u.getRole(), u.getTeamRole()))
                 .orElse(null);
     }
 }

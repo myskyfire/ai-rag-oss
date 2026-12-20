@@ -1,14 +1,17 @@
 <template>
   <div class="chunk-preview-page">
-    <a-breadcrumb style="margin-bottom: 16px">
-      <a-breadcrumb-item>
-        <router-link to="/kb/list">知识库管理</router-link>
-      </a-breadcrumb-item>
-      <a-breadcrumb-item>
-        <router-link :to="`/kb/${kbId}/items`">知识对象列表</router-link>
-      </a-breadcrumb-item>
-      <a-breadcrumb-item>切片预览</a-breadcrumb-item>
-    </a-breadcrumb>
+    <div class="preview-nav-bar">
+      <a-breadcrumb>
+        <a-breadcrumb-item>
+          <router-link to="/kb/list">知识库管理</router-link>
+        </a-breadcrumb-item>
+        <a-breadcrumb-item>
+          <router-link :to="`/kb/${kbId}/items`">知识对象列表</router-link>
+        </a-breadcrumb-item>
+        <a-breadcrumb-item>切片预览</a-breadcrumb-item>
+      </a-breadcrumb>
+      <a-button size="small" @click="goBack">← 返回上一级</a-button>
+    </div>
 
     <!-- 文档基本信息 -->
     <a-card v-if="itemInfo" title="文档信息" :bordered="false" style="margin-bottom: 16px">
@@ -143,7 +146,7 @@
 
 <script setup>
 import { ref, onMounted } from "vue";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { message } from "ant-design-vue";
 import {
   getItemDetail,
@@ -155,8 +158,18 @@ import {
 } from "@/api";
 
 const route = useRoute();
+const router = useRouter();
 const kbId = route.params.kbId;
 const itemId = route.params.itemId;
+
+// 返回上一级：优先回浏览器历史（即从哪个页面点进来的），无历史时回知识对象列表
+function goBack() {
+  if (window.history.state?.back) {
+    router.back();
+  } else {
+    router.push(`/kb/${kbId}/items`);
+  }
+}
 
 const statusMap = {
   active: { color: "green", label: "生效中" },
@@ -358,10 +371,34 @@ onMounted(() => {
   min-height: calc(100vh - 96px);
 }
 
+.preview-nav-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+// ant-design-vue 的 collapse header-text 是 flex item，默认 min-width:auto 会被长文本撑开，
+// 导致内层 .chunk-preview 的 ellipsis 失效、右侧 tokens/操作按钮被挤出容器。
+:deep(.ant-collapse-header-text) {
+  min-width: 0;
+  overflow: hidden;
+}
+
+// 展开态切片正文：长文本及无空格的英文串/URL 都能折行，不撑破卡片
+.chunk-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+}
+
 .chunk-header {
   display: flex;
   align-items: center;
   width: 100%;
+  min-width: 0;
   gap: 12px;
   overflow: hidden;
 
@@ -369,10 +406,13 @@ onMounted(() => {
     font-weight: bold;
     color: #1677ff;
     min-width: 32px;
+    flex-shrink: 0;
   }
 
   .chunk-preview {
     flex: 1;
+    // 关键：flex item 默认 min-width:auto 无法收缩，省略号不生效、内容溢出
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -384,10 +424,12 @@ onMounted(() => {
     font-size: 12px;
     color: #999;
     white-space: nowrap;
+    flex-shrink: 0;
   }
 
   .chunk-actions {
     margin-left: auto;
+    flex-shrink: 0;
   }
 }
 

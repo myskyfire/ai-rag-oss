@@ -5,8 +5,8 @@
 | 项目 | 内容 |
 |---|---|
 | 文档名称 | RAG平台 HTTP 接口文档（对外） |
-| 版本 | V1.9 |
-| 日期 | 2026-12-17 |
+| 版本 | V1.10 |
+| 日期 | 2026-12-18 |
 | 适用范围 | 第三方系统通过 HTTP REST 接口调用 RAG 平台（检索、问答、知识库/知识对象管理、结构化推送、定时生效、评测、Webhook 等） |
 | 总览 | [对外 API 总览](external-api.md)（接入方唯一入口，能力全景与鉴权说明） |
 | 配套文档 | [MCP API 参考](mcp-api.md)、[MCP 客户端接入指南](mcp-client-guide.md)、[PRD 接入说明](prd-source-http.md)、[FAQ API](faq-api.md) |
@@ -25,6 +25,7 @@
 |---|---|---|
 | `/ai-rag-service-java/rag/search` | POST | 语义检索 |
 | `/ai-rag-service-java/rag/ask` | POST | 知识问答 |
+| `/ai-rag-service-java/rag/ask/stream` | POST | SSE 流式问答（支持图文多图 / OCR；v1.10） |
 | `/ai-rag-service-java/rag/graph-query` | POST | 通用图谱分析（只读；确认关系、参考线索与正文补充分区返回） |
 | `/ai-rag-service-java/rag/kbs` | GET | 知识库列表（支持 parentId / kbCode 筛选） |
 | `/ai-rag-service-java/rag/kbs` | POST | 创建知识库 |
@@ -606,13 +607,20 @@ POST /ai-rag-service-java/rag/ask
 
 | 字段 | 类型 | 必填 | 默认值 | 说明 |
 |---|---|---|---|---|
-| `query` | String | **是** | - | 用户问题，长度 1-500 |
+| `query` | String | 否* | - | 用户问题，最长 500。*图文问答下可为空，但要求 `query` 与 `images` 至少一个非空 |
 | `kbIds` | String[] | 否 | 全部可见 | 限定知识库 ID 列表（Snowflake 19 位字符串） |
 | `topK` | Integer | 否 | 8 | 检索召回条数，即送入 LLM 的上下文条数 |
 | `contextLimit` | Integer | 否 | 6 | 送入 LLM 的上下文条数上限，取 `min(topK, contextLimit)` |
 | `needSearchOnly` | Boolean | 否 | `false` | 设为 `true` 时**仅返回检索结果，不调用 LLM 生成答案** |
 | `needReferences` | Boolean | 否 | `true` | 是否返回引用来源列表 |
 | `searchOverrides` | Object | 否 | - | **v1.9 新增** 检索参数覆写（可选）。仅非 null 字段生效，null 字段保持服务端默认行为。子字段见下表 |
+| `images` | Object[] | 否 | - | **v1.10 新增** 图文问答图片列表（多图），每项 `{ "base64": "data:image/png;base64,...", "mime": "image/png" }`。`mime` 可空（从 data URI 解析或默认 `image/png`）。单张 ≤20MB、单轮 ≤9 张（`rag.ask.multimodal-max-images`）。优先于单图字段 |
+| `imageBase64` / `imageMime` | String | 否 | - | 单图输入（向后兼容）；`images` 非空时忽略 |
+| `imageMode` | String | 否 | `ocr_rag` | 图文问答模式：`ocr_rag`=OCR 文字并入检索与生成（默认）；`image_only`=只看图不查库，答案标注"未检索知识库" |
+| `ocrEnabled` | Boolean | 否 | `true` | 是否执行查询侧 OCR（`image_only` 模式忽略） |
+| `conversationId` | String | 否 | - | 多轮会话 ID（需服务端开启 `rag.ask.conversation`）；**图片不落历史**，后续轮次需重新带图 |
+
+> **图文问答开关**：图片能力需在服务端开启 `rag.ask.multimodal-enabled=true` 且当前 LLM 支持 vision；OCR 需在系统"模型管理"配置 multimodal 视觉模型（`modelDomainService.listByType("multimodal")`，取默认或首个）。未开启时图片/OCR 被忽略，走纯文本链路。
 
 **`searchOverrides` 子字段**：
 
@@ -674,6 +682,37 @@ curl -X POST https://your-rag-platform.com/ai-rag-service-java/rag/ask \
     "topK": 8
   }'
 ```
+
+#### 3.2.1 SSE 流式问答（v1.10 新增 POST 版，支持图文多图）
+
+```
+POST /ai-rag-service-java/rag/ask/stream
+```
+
+与 `POST /rag/ask` 共用请求体与管线，仅答案以 SSE 增量推送。事件类型：`text`（delta）/`references`（hits）/`done`（queryLogId + usage）/`error`（message）。
+
+> 旧的 `GET /rag/ask/stream`（query/kbIds/topK 查询参数）保留兼容，但**无法传图片**；图文问答须用本 POST 端点。
+
+**图文问答 cURL 示例（OCR + 知识库检索）**：
+
+```bash
+curl -X POST https://your-rag-platform.com/ai-rag-service-java/rag/ask/stream \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>" \
+  -d '{
+    "query": "这两张截图里的报错怎么解决",
+    "images": [
+      { "base64": "data:image/png;base64,iVBORw0KGgo..." },
+      { "base64": "data:image/jpeg;base64,/9j/4AAQ..." }
+    ],
+    "imageMode": "ocr_rag",
+    "needReferences": true
+  }'
+```
+
+**只看图、不查库**：把 `imageMode` 设为 `image_only`、`query` 可留空（仅凭图片提问），答案会标注"未检索知识库"。
+
+> **前置条件**：图文问答需服务端启用多模态能力。管理员可在 Web 聊天页的「问答设置」面板开启（`rag.ask.multimodal-enabled`），未开启时图片/OCR 被忽略、走纯文本链路。该开关支持页面配置（优先级高于配置文件默认值），属管理 UI 能力，不通过本对外 API 暴露；平台管理员亦需在模型管理页配置一个支持 vision 的多模态模型。
 
 ---
 

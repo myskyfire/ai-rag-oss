@@ -14,10 +14,15 @@ public class NotificationEntity {
     public static final String TYPE_REVIEW_APPROVED = "review_approved";
     public static final String TYPE_REVIEW_REJECTED = "review_rejected";
     public static final String TYPE_REVIEW_DELETE_REQUESTED = "review_delete_requested";
+    /** 团队存储额度扩容申请：提交通知平台管理员 / 结果通知申请人。 */
+    public static final String TYPE_QUOTA_REQUEST_SUBMITTED = "quota_request_submitted";
+    public static final String TYPE_QUOTA_REQUEST_APPROVED = "quota_request_approved";
+    public static final String TYPE_QUOTA_REQUEST_REJECTED = "quota_request_rejected";
 
     /** 关联资源类型常量。 */
     public static final String RESOURCE_ITEM = "item";
     public static final String RESOURCE_FAQ = "faq";
+    public static final String RESOURCE_QUOTA_REQUEST = "quota_request";
 
     @TableId(value = "id", type = IdType.ASSIGN_ID)
     private Long id;

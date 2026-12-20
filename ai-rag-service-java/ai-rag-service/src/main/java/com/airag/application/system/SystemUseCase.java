@@ -3,7 +3,15 @@ package com.airag.application.system;
 import com.airag.domain.model.service.ModelDomainService;
 import com.airag.domain.model.vo.ModelVO;
 import com.airag.domain.system.vo.ModelRegistryVO;
+import com.airag.infrastructure.entity.AuditLogEntity;
+import com.airag.infrastructure.entity.ModelEntity;
+import com.airag.infrastructure.entity.TeamEntity;
+import com.airag.infrastructure.entity.UserEntity;
+import com.airag.infrastructure.mapper.AuditLogMapper;
+import com.airag.infrastructure.mapper.ModelMapper;
 import com.airag.infrastructure.mapper.QueryLogMapper;
+import com.airag.infrastructure.mapper.TeamMapper;
+import com.airag.infrastructure.mapper.UserMapper;
 import com.airag.infrastructure.entity.QueryLogEntity;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import org.springframework.beans.factory.annotation.Value;
@@ -30,10 +38,47 @@ public class SystemUseCase {
 
     private final ModelDomainService modelDomainService;
     private final QueryLogMapper queryLogMapper;
+    private final UserMapper userMapper;
+    private final TeamMapper teamMapper;
+    private final ModelMapper modelMapper;
+    private final AuditLogMapper auditLogMapper;
 
-    public SystemUseCase(ModelDomainService modelDomainService, QueryLogMapper queryLogMapper) {
+    public SystemUseCase(ModelDomainService modelDomainService, QueryLogMapper queryLogMapper,
+                         UserMapper userMapper, TeamMapper teamMapper,
+                         ModelMapper modelMapper, AuditLogMapper auditLogMapper) {
         this.modelDomainService = modelDomainService;
         this.queryLogMapper = queryLogMapper;
+        this.userMapper = userMapper;
+        this.teamMapper = teamMapper;
+        this.modelMapper = modelMapper;
+        this.auditLogMapper = auditLogMapper;
+    }
+
+    /**
+     * 平台概览四项计数：用户数 / 团队数 / 模型数 / 审计条数。
+     *
+     * <p>专供平台管理员概览页统计卡片使用，替代前端用各分页接口 pageSize=1 取 total 的做法。
+     * 单项查询失败不影响其它项，降级为 0，保证概览页始终可渲染。</p>
+     */
+    public Map<String, Object> getPlatformStats() {
+        Map<String, Object> stats = new LinkedHashMap<>();
+        stats.put("users", safeCount(() -> userMapper.selectCount(new LambdaQueryWrapper<UserEntity>()) + 1L)); // +1：内置 admin（user_id=0，不在 sys_user 表）
+        stats.put("teams", safeCount(() -> teamMapper.selectCount(
+                new LambdaQueryWrapper<TeamEntity>().eq(TeamEntity::getStatus, "active"))));
+        stats.put("models", safeCount(() -> modelMapper.selectCount(
+                new LambdaQueryWrapper<ModelEntity>().eq(ModelEntity::getIsEnabled, 1))));
+        stats.put("audits", safeCount(() -> auditLogMapper.selectCount(new LambdaQueryWrapper<AuditLogEntity>())));
+        return stats;
+    }
+
+    private long safeCount(java.util.function.Supplier<Long> supplier) {
+        try {
+            Long n = supplier.get();
+            return n == null ? 0L : n;
+        } catch (Exception e) {
+            log.warn("平台统计计数失败: {}", e.getMessage());
+            return 0L;
+        }
     }
 
     public ModelRegistryVO getModelRegistry() {

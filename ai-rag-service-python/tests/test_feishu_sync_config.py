@@ -71,3 +71,60 @@ async def test_飞书缺少文档标识必须失败而不是伪成功():
             "task_code": "SYNC-invalid",
             "payload": {"sourceType": "feishu", "sourceConfig": {"credentialCipher": "v1.invalid.invalid"}},
         })
+
+
+def _v2_credential_cipher(key: bytes, key_id: str, credentials: dict[str, str]) -> str:
+    nonce = bytes(range(12))
+    ciphertext = AESGCM(key).encrypt(
+        nonce, json.dumps(credentials, separators=(",", ":")).encode("utf-8"), None
+    )
+    return "v2.{}.{}.{}".format(
+        key_id,
+        base64.urlsafe_b64encode(nonce).rstrip(b"=").decode(),
+        base64.urlsafe_b64encode(ciphertext).rstrip(b"=").decode(),
+    )
+
+
+def test_v2信封凭据可按keyId解密(monkeypatch: pytest.MonkeyPatch):
+    old_key = bytes(range(32))
+    new_key = bytes(range(32, 64))
+    monkeypatch.setenv("RAG_SECRETS_KMS", "local")
+    monkeypatch.setenv(
+        "RAG_SECRET_KEYRING",
+        json.dumps({
+            "active": "kNew",
+            "keys": {
+                "kOld": base64.b64encode(old_key).decode(),
+                "kNew": base64.b64encode(new_key).decode(),
+            },
+        }),
+    )
+
+    old_cipher = _v2_credential_cipher(old_key, "kOld", {"appId": "cli_old", "appSecret": "s1"})
+    new_cipher = _v2_credential_cipher(new_key, "kNew", {"appId": "cli_new", "appSecret": "s2"})
+
+    assert decrypt_credential_cipher(old_cipher) == {"appId": "cli_old", "appSecret": "s1"}
+    assert decrypt_credential_cipher(new_cipher) == {"appId": "cli_new", "appSecret": "s2"}
+
+
+def test_v1凭据在密钥环启用后仍可解密(monkeypatch: pytest.MonkeyPatch):
+    key = bytes(range(32))
+    monkeypatch.setenv("RAG_DATASOURCE_CRYPTO_KEY", base64.b64encode(key).decode())
+    monkeypatch.setenv("RAG_SECRET_KEYRING", json.dumps({"active": "kNew", "keys": {"kNew": "x"}}))
+
+    assert decrypt_credential_cipher(
+        _credential_cipher(key, {"appId": "cli_v1", "appSecret": "s3"})
+    ) == {"appId": "cli_v1", "appSecret": "s3"}
+
+
+def test_v2未知keyId被拒绝(monkeypatch: pytest.MonkeyPatch):
+    key = bytes(range(32))
+    monkeypatch.setenv("RAG_SECRETS_KMS", "local")
+    monkeypatch.setenv(
+        "RAG_SECRET_KEYRING",
+        json.dumps({"active": "kNew", "keys": {"kNew": base64.b64encode(key).decode()}}),
+    )
+    cipher = _v2_credential_cipher(key, "kUnknown", {"appId": "x", "appSecret": "y"})
+
+    with pytest.raises(DataSourceCredentialError, match="unavailable or invalid"):
+        decrypt_credential_cipher(cipher)

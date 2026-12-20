@@ -73,6 +73,10 @@ public class SearchUseCase {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private SearchItemAclFilter itemAclFilter;
 
+    /** 源端文档级 ACL 过滤（P3，fail-closed）：field 注入，缺失时跳过，保持构造签名兼容。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private SourceAclFilter sourceAclFilter;
+
     /** 审批发布态过滤（P1-7）：field 注入，缺失时跳过，保持向后兼容。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private SearchItemReviewFilter itemReviewFilter;
@@ -324,6 +328,14 @@ public class SearchUseCase {
         if (filtered != response.getHits()) {
             response.setHits(filtered);
             response.setTotal(filtered.size());
+        }
+        // 源端 ACL（P3）：在平台显式 deny 之后叠加，任一层拒绝即剔除。
+        if (sourceAclFilter != null && response.getHits() != null) {
+            List<SearchHitVO> sourceFiltered = sourceAclFilter.filter(response.getHits());
+            if (sourceFiltered != response.getHits()) {
+                response.setHits(sourceFiltered);
+                response.setTotal(sourceFiltered.size());
+            }
         }
         applyItemReviewFilter(response);
     }

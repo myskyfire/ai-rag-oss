@@ -188,11 +188,15 @@ public class FaqNegativeGenerator {
     }
 
     private OpenAiChatModel buildChatModel(ModelVO model) {
+        String apiKey = apiKeyResolver.resolve(model.getApiKeyRef());
         OpenAIClient openAIClient = OpenAIOkHttpClient.builder()
                 .baseUrl(model.getApiUrl())
-                .apiKey(apiKeyResolver.resolve(model.getApiKeyRef()))
+                .apiKey(apiKey)
                 .build();
+        // Spring AI 2.1.0：流式实际走 options 的 baseUrl + apiKey，需配全
         OpenAiChatOptions.Builder options = OpenAiChatOptions.builder()
+                .baseUrl(model.getApiUrl())
+                .apiKey(apiKey)
                 .model(model.getModelCode())
                 .temperature(0.3);
         if (model.getMaxTokens() != null) {

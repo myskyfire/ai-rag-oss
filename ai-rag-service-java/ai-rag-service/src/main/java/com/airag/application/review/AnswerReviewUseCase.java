@@ -61,7 +61,7 @@ public class AnswerReviewUseCase {
     }
 
     private void requireAdmin() {
-        if (!PermissionHelper.isAdmin()) {
+        if (!PermissionHelper.isTeamAdmin()) {
             throw new BizException(ErrorCodes.FORBIDDEN, "仅管理员可操作审核队列");
         }
     }

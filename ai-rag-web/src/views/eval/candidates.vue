@@ -44,6 +44,7 @@
         </template>
         <template v-else-if="column.key === 'actions'">
           <a-space>
+            <a @click="openDetail(record)">详情</a>
             <a
               v-if="record.triageStatus === 'new' || record.triageStatus === 'reviewing'"
               @click="triage(record, 'accepted')"
@@ -92,13 +93,20 @@
         </a-form-item>
       </a-form>
     </a-modal>
+
+    <!-- 候选详情：完整字段由 GET /rag/eval/candidates/{id} 返回 -->
+    <a-modal v-model:visible="detailVisible" title="候选详情" :footer="null" width="720px" :destroy-on-close="true">
+      <a-spin :spinning="detailLoading">
+        <pre class="detail-json">{{ detailText }}</pre>
+      </a-spin>
+    </a-modal>
   </div>
 </template>
 
 <script setup>
 import { ref, reactive, computed, onMounted } from 'vue';
 import { message } from 'ant-design-vue';
-import { getEvalCandidates, triageEvalCandidate, convertEvalCandidate, getEvalDatasetList } from '@/api';
+import { getEvalCandidates, getEvalCandidate, triageEvalCandidate, convertEvalCandidate, getEvalDatasetList } from '@/api';
 
 const list = ref([]);
 const loading = ref(false);
@@ -187,6 +195,25 @@ function statusColor(v) {
   );
 }
 
+const detailVisible = ref(false);
+const detailLoading = ref(false);
+const detailText = ref('');
+async function openDetail(r) {
+  detailText.value = '';
+  detailVisible.value = true;
+  detailLoading.value = true;
+  try {
+    const res = await getEvalCandidate(r.id);
+    detailText.value = res.data?.code === '200'
+      ? JSON.stringify(res.data.data || {}, null, 2)
+      : (res.data?.msg || '读取失败');
+  } catch (e) {
+    detailText.value = e?.response?.data?.message || '读取失败';
+  } finally {
+    detailLoading.value = false;
+  }
+}
+
 async function triage(r, s) {
   try {
     await triageEvalCandidate(r.id, { status: s });
@@ -248,5 +275,18 @@ onMounted(() => {
 h2 {
   margin: 0;
   font-size: 20px;
+}
+.detail-json {
+  background: #f6f8fa;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 12px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  max-height: 60vh;
+  overflow: auto;
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 </style>

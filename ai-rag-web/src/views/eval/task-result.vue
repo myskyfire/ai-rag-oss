@@ -1,5 +1,6 @@
 <template>
   <div class="eval-task-result-page">
+    <PageBackButton fallback="/eval/task" />
     <!-- 面包屑 -->
     <a-breadcrumb style="margin-bottom: 16px">
       <a-breadcrumb-item>
@@ -208,6 +209,7 @@ import { ref, reactive, computed, onMounted } from "vue";
 import { useRoute } from "vue-router";
 import { message } from "ant-design-vue";
 import { getEvalTaskDetail, getEvalTaskResults, promoteEvalBaseline, compareEvalBaseline, getEvalGateVerdict } from "@/api";
+import PageBackButton from "@/components/PageBackButton.vue";
 
 const route = useRoute();
 const taskId = route.params.taskId;

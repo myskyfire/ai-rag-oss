@@ -159,6 +159,15 @@ public class SearchPermissionFilterService {
                         .filter(allowed::contains)
                         .distinct()
                         .collect(Collectors.toList());
+                if (userAuthorized.isEmpty()) {
+                    // 安全修复：请求指定了 kbIds 但无一在白名单内时，必须用哨兵而非空列表。
+                    // 下游 QdrantGateway/LexicalStore 对空 kbIds 会跳过 kb_id 过滤退化为全库检索，
+                    // 返回空列表等于把"越权请求"放行成"检索全部可见库之外的文档"，造成越权泄露。
+                    // 与"用户无任何可见库"分支同口径，统一用 -1 让下游自然返回空结果。
+                    LOGGER.debug("【知识库授权】请求的 kbIds 均不在白名单，返回无命中哨兵 | userId={} | requested={}",
+                            filter.getUserId(), requestedKbIds);
+                    return List.of(NO_ACCESS_SENTINEL);
+                }
             }
         }
 

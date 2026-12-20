@@ -274,6 +274,10 @@ public class KnowledgeBaseController {
      */
     @GetMapping("/{kbId}/config")
     public ApiResponse<KbConfigVO> getConfig(@PathVariable("kbId") Long kbId) {
+        KnowledgeBaseDetailVO kb = knowledgeBaseQueryUseCase.get(kbId);
+        // 权限检查：配置含模型等敏感信息，与详情接口保持一致校验访问权
+        permissionCheckService.requireAccess(
+            "kb", kb.getId(), kb.getVisibilityScope(), kb.getTeamId(), kb.getOwnerId());
         return ApiResponse.success(knowledgeBaseQueryUseCase.getConfig(kbId), TraceIdHolder.getOrCreate());
     }
 
@@ -283,6 +287,9 @@ public class KnowledgeBaseController {
     @GetMapping("/by-code/{code}/config")
     public ApiResponse<KbConfigVO> getConfigByCode(@PathVariable("code") String code) {
         KnowledgeBaseDetailVO kb = knowledgeBaseQueryUseCase.getByCode(code);
+        // 权限检查：与详情接口保持一致
+        permissionCheckService.requireAccess(
+            "kb", kb.getId(), kb.getVisibilityScope(), kb.getTeamId(), kb.getOwnerId());
         return ApiResponse.success(knowledgeBaseQueryUseCase.getConfig(kb.getId()), TraceIdHolder.getOrCreate());
     }
 
@@ -334,6 +341,10 @@ public class KnowledgeBaseController {
      */
     @GetMapping("/{kbId}/members")
     public ApiResponse<List<KbMemberVO>> listMembers(@PathVariable("kbId") Long kbId) {
+        KnowledgeBaseDetailVO kb = knowledgeBaseQueryUseCase.get(kbId);
+        // 权限检查：成员列表含成员身份信息，与详情接口保持一致校验访问权
+        permissionCheckService.requireAccess(
+            "kb", kb.getId(), kb.getVisibilityScope(), kb.getTeamId(), kb.getOwnerId());
         return ApiResponse.success(knowledgeBaseQueryUseCase.listMembers(kbId), TraceIdHolder.getOrCreate());
     }
 

@@ -1,5 +1,6 @@
 <template>
   <div class="import-wizard">
+    <PageBackButton :fallback="`/kb/${kbId}/items`" />
     <a-breadcrumb style="margin-bottom: 16px">
       <a-breadcrumb-item>
         <router-link to="/kb/list">知识库管理</router-link>
@@ -582,6 +583,7 @@
 <script setup>
 import { ref, reactive, computed, watch, onMounted } from "vue";
 import UploadProgressPanel from "@/components/UploadProgressPanel.vue";
+import PageBackButton from "@/components/PageBackButton.vue";
 import { useRoute, useRouter } from "vue-router";
 import { message } from "ant-design-vue";
 import SparkMD5 from "spark-md5";

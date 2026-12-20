@@ -1,5 +1,6 @@
 <template>
   <div class="graph-query-page">
+    <PageBackButton fallback="/kb/list" />
     <a-breadcrumb style="margin-bottom: 16px">
       <a-breadcrumb-item><router-link to="/kb/list">知识库管理</router-link></a-breadcrumb-item>
       <a-breadcrumb-item>图谱分析</a-breadcrumb-item>
@@ -123,6 +124,7 @@ import { computed, defineComponent, h, reactive, ref, resolveComponent } from "v
 import { useRoute, useRouter } from "vue-router";
 import { message } from "ant-design-vue";
 import { graphQuery } from "@/api";
+import PageBackButton from "@/components/PageBackButton.vue";
 
 const route = useRoute();
 const router = useRouter();

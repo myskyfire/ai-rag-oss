@@ -264,6 +264,21 @@ public class AuditTrailInterceptor implements HandlerInterceptor {
             case "upstream":
                 return new Classification("upstream",
                     segs.length > 1 ? segs[1] : null, "upstream." + verb, null);
+            // 平台试用模型池 / 试用额度：/rag/trial/models[{/id}[/enabled]]、/rag/trial/quota[{/id}]
+            case "trial":
+                String trialSub = segs.length > 1 ? segs[1] : "";
+                if ("models".equals(trialSub)) {
+                    String mid = segs.length > 2 && !segs[2].isBlank() ? segs[2] : null;
+                    // 启停走 PUT /models/{id}/enabled，语义为 update 而非 create
+                    String tVerb = (mid != null && segs.length >= 4 && "enabled".equals(segs[3]))
+                        ? "update" : verb;
+                    return new Classification("trial_model", mid, "trial." + tVerb, null);
+                }
+                if ("quota".equals(trialSub)) {
+                    String qid = segs.length > 2 && !segs[2].isBlank() ? segs[2] : null;
+                    return new Classification("trial_quota", qid, "trial_quota." + verb, null);
+                }
+                return new Classification("trial", null, "trial." + verb, null);
             default:
                 return new Classification(base, null, base + "." + verb, null);
         }

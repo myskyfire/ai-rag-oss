@@ -18,6 +18,43 @@ from app.infra.observability import get_observability
 logger = logging.getLogger(__name__)
 
 
+# OpenAI 兼容服务的各能力端点。用户只需把 api_url 配到 base（如 .../v1），
+# 由本函数按模型类型补齐具体端点；已配全的保持原样，兼容历史配置。
+_ENDPOINT_BY_KIND = {
+    "embeddings": "/embeddings",
+    "rerank": "/rerank",
+    "chat": "/chat/completions",
+}
+_ALL_ENDPOINTS = tuple(_ENDPOINT_BY_KIND.values())
+
+
+def ensure_model_endpoint(api_url: str | None, kind: str) -> str | None:
+    """把模型 base URL 规范成具体能力端点，兼容「只配到 /v1」与「已配全端点」两种写法。
+
+    - 空值原样返回（调用方有未配置降级逻辑）；
+    - 已以任一 OpenAI 兼容端点结尾（/embeddings、/rerank、/chat/completions）→ 原样返回，
+      不重复拼接；
+    - 否则按 ``kind`` 补上对应端点：embeddings / rerank / chat。
+
+    例：{@code https://host/v1} + kind=embeddings -> {@code https://host/v1/embeddings}；
+    {@code https://host/v1/embeddings} + kind=embeddings -> 原样。
+    """
+    if not api_url:
+        return api_url
+    url = api_url.strip()
+    if not url:
+        return api_url
+    while url.endswith("/") and not url.endswith("://"):
+        url = url[:-1]
+    lower = url.lower()
+    if any(lower.endswith(ep) for ep in _ALL_ENDPOINTS):
+        return url
+    suffix = _ENDPOINT_BY_KIND.get(kind)
+    if not suffix:
+        return url
+    return url + suffix
+
+
 def _is_zero_vector(vec: list[float]) -> bool:
     """判断单个向量是否为零向量（所有维度均为 0.0）。"""
     return all(v == 0.0 for v in vec)
@@ -145,7 +182,7 @@ class EmbeddingClient:
                 if api_key:
                     headers["Authorization"] = f"Bearer {api_key}"
                 response = await self._client.post(
-                    active_api_url,
+                    ensure_model_endpoint(active_api_url, "embeddings"),
                     json={
                         "model": active_model,
                         "input": batch,
@@ -270,7 +307,7 @@ class RerankClient:
             if api_key:
                 headers["Authorization"] = f"Bearer {api_key}"
             response = await self._client.post(
-                active_api_url,
+                ensure_model_endpoint(active_api_url, "rerank"),
                 json={
                     "model": active_model,
                     "query": query,
@@ -376,7 +413,7 @@ class LLMClient:
             if timeout_seconds is not None and timeout_seconds > 0:
                 request_kwargs["timeout"] = timeout_seconds
             response = await self._client.post(
-                active_api_url,
+                ensure_model_endpoint(active_api_url, "chat"),
                 **request_kwargs,
             )
             if response.status_code != 200:
@@ -513,7 +550,7 @@ class MultimodalEmbeddingClient:
                 if api_key:
                     headers["Authorization"] = f"Bearer {api_key}"
                 response = await self._client.post(
-                    api_url,
+                    ensure_model_endpoint(api_url, "chat"),
                     json={
                         "model": active_model,
                         "messages": [{"role": "user", "content": text}],
@@ -616,7 +653,7 @@ class MultimodalEmbeddingClient:
                 if api_key:
                     headers["Authorization"] = f"Bearer {api_key}"
                 response = await self._client.post(
-                    api_url,
+                    ensure_model_endpoint(api_url, "chat"),
                     json={
                         "model": active_model,
                         "messages": [

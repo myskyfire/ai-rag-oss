@@ -87,7 +87,8 @@ public class EvalController {
     public static class CandidateTriageRequest { private String status; private String reviewReason; public String getStatus(){return status;} public void setStatus(String v){status=v;} public String getReviewReason(){return reviewReason;} public void setReviewReason(String v){reviewReason=v;} }
     public static class CandidateConvertRequest { private Long datasetId; private String question; private String expectedAnswer; private String expectedDocIds; private String expectedChunkIds; private String difficulty; public Long getDatasetId(){return datasetId;} public void setDatasetId(Long v){datasetId=v;} public void setQuestion(String v){question=v;} public void setExpectedAnswer(String v){expectedAnswer=v;} public void setExpectedDocIds(String v){expectedDocIds=v;} public void setExpectedChunkIds(String v){expectedChunkIds=v;} public void setDifficulty(String v){difficulty=v;} public com.airag.domain.eval.dto.AddCaseCommand toAddCaseCommand(){var c=new com.airag.domain.eval.dto.AddCaseCommand();c.setQuestion(question);c.setExpectedAnswer(expectedAnswer);c.setExpectedDocIds(expectedDocIds);c.setExpectedChunkIds(expectedChunkIds);c.setDifficulty(difficulty);return c;} }
 
-    private void requireAdmin() { if (!PermissionHelper.isAdmin()) throw new com.airag.common.exception.BizException(com.airag.common.constant.ErrorCodes.FORBIDDEN, "仅管理员可执行该操作"); }
+    /** D1：评测为平台级能力，团队 owner/admin 不可访问候选池。 */
+    private void requireAdmin() { if (!PermissionHelper.isPlatformAdmin()) throw new com.airag.common.exception.BizException(com.airag.common.constant.ErrorCodes.FORBIDDEN, "仅平台管理员可执行该操作"); }
 
     // ==================== 数据集管理 ====================
 

@@ -20,6 +20,10 @@
           <dashboard-outlined />
           <span>仪表盘</span>
         </a-menu-item>
+        <a-menu-item key="/chat">
+          <message-outlined />
+          <span>会话</span>
+        </a-menu-item>
         <a-menu-item key="/kb/list">
           <database-outlined />
           <span>知识库</span>
@@ -40,9 +44,26 @@
           <audit-outlined />
           <span>内容审批</span>
         </a-menu-item>
-        <a-menu-item key="/task/center" v-if="isAdmin">
+        <!-- 全局任务中心为平台管理员专属：任务表无 teamId、全平台维度，团队 owner/admin 不可访问 -->
+        <a-menu-item key="/task/center" v-if="isPlatformAdmin">
           <clock-circle-outlined />
           <span>任务中心</span>
+        </a-menu-item>
+        <a-menu-item key="/platform/storage-quotas" v-if="isPlatformAdmin">
+          <setting-outlined />
+          <span>团队存储额度</span>
+        </a-menu-item>
+        <a-menu-item key="/platform/quota-requests" v-if="isPlatformAdmin">
+          <setting-outlined />
+          <span>扩容申请</span>
+        </a-menu-item>
+        <a-menu-item key="/platform/retrieval-analysis" v-if="isPlatformAdmin">
+          <bar-chart-outlined />
+          <span>检索分析</span>
+        </a-menu-item>
+        <a-menu-item key="/team/storage-backend" v-if="isAdmin">
+          <database-outlined />
+          <span>存储后端</span>
         </a-menu-item>
         <a-menu-item key="/admin/models" v-if="isAdmin">
           <setting-outlined />
@@ -51,6 +72,14 @@
         <a-menu-item key="/admin/apikeys" v-if="isAdmin">
           <key-outlined />
           <span>API Key</span>
+        </a-menu-item>
+        <a-menu-item key="/admin/apps" v-if="isAdmin">
+          <appstore-outlined />
+          <span>接入应用</span>
+        </a-menu-item>
+        <a-menu-item key="/webhook/list" v-if="isAdmin">
+          <notification-outlined />
+          <span>Webhook</span>
         </a-menu-item>
         <a-menu-item key="/admin/websearch" v-if="isAdmin">
           <global-outlined />
@@ -79,6 +108,14 @@
             <inbox-outlined />
             <span>候选池</span>
           </a-menu-item>
+          <a-menu-item key="/eval/gates">
+            <safety-certificate-outlined />
+            <span>质量门禁</span>
+          </a-menu-item>
+          <a-menu-item key="/eval/tuning">
+            <sliders-outlined />
+            <span>参数微调</span>
+          </a-menu-item>
         </a-sub-menu>
       </a-menu>
     </a-layout-sider>
@@ -100,9 +137,6 @@
         <router-view />
       </a-layout-content>
     </a-layout>
-
-    <!-- 智能助手浮窗按钮（所有页面通用） -->
-    <ChatFloatingBtn />
   </a-layout>
 </template>
 
@@ -111,7 +145,6 @@ import { ref, watch, onMounted, onUnmounted } from "vue";
 import { useRouter, useRoute } from "vue-router";
 import API from "@/api/request/platform";
 import { markLoggedOut } from "@/router/index";
-import ChatFloatingBtn from "@/components/ChatFloatingBtn.vue";
 // 使用内联符号替代图标
 
 const router = useRouter();
@@ -119,9 +152,13 @@ const route = useRoute();
 const collapsed = ref(false);
 const selectedKeys = ref([route.path]);
 const userName = ref("");
-// 仅管理员可见/可操作：模型配置、API Key、联网搜索、搜索统计、反馈运营、评测体系
-// 默认 false，userinfo 返回后按 role 放开；避免普通用户短暂看到管理菜单
+// 团队级管理菜单（模型配置、API Key、联网搜索、搜索统计、反馈运营、评测体系）
+// 可见口径与后端 PermissionHelper.isTeamAdmin() / 路由守卫 isTeamManagerRole() 一致：
+// 平台管理员（role=admin/super_admin 或 platformAdmin）或团队 owner/admin 均视为管理员。
+// 默认 false，userinfo 返回后再放开；避免普通成员短暂看到管理菜单。
 const isAdmin = ref(false);
+// 平台管理员专属菜单（任务中心）：全局运维视图，无团队隔离，团队 owner/admin 不可见。
+const isPlatformAdmin = ref(false);
 // 未读通知数（顶栏铃铛角标），每 60 秒刷新一次
 const unreadCount = ref(0);
 let unreadTimer = null;
@@ -145,11 +182,16 @@ onMounted(async () => {
     if (resp.data.code === "200" && resp.data.data) {
       const user = resp.data.data;
       userName.value = user.displayName || user.username;
-      isAdmin.value = user.role === "admin";
+      // 与后端 isTeamAdmin() 对齐：平台管理员 + 团队 owner/admin
+      const teamRole = String(user.teamRole || "").toLowerCase();
+      isPlatformAdmin.value = user.role === "admin" || user.role === "super_admin"
+        || user.platformAdmin === true;
+      isAdmin.value = isPlatformAdmin.value || teamRole === "owner" || teamRole === "admin";
     }
   } catch {
     userName.value = "";
     isAdmin.value = false;
+    isPlatformAdmin.value = false;
   }
 });
 
@@ -181,16 +223,26 @@ watch(
       selectedKeys.value = ["/review/pending"];
     } else if (path.startsWith("/task")) {
       selectedKeys.value = ["/task/center"];
+    } else if (path.startsWith("/platform/ops")) {
+      selectedKeys.value = ["/platform/ops"];
     } else if (path.startsWith("/eval/task")) {
       selectedKeys.value = ["/eval/task"];
     } else if (path.startsWith("/eval/candidates")) {
       selectedKeys.value = ["/eval/candidates"];
+    } else if (path.startsWith("/eval/gates")) {
+      selectedKeys.value = ["/eval/gates"];
+    } else if (path.startsWith("/eval/tuning")) {
+      selectedKeys.value = ["/eval/tuning"];
     } else if (path.startsWith("/eval")) {
       selectedKeys.value = ["/eval/dataset"];
     } else if (path.startsWith("/admin/models")) {
       selectedKeys.value = ["/admin/models"];
     } else if (path.startsWith("/admin/apikeys")) {
       selectedKeys.value = ["/admin/apikeys"];
+    } else if (path.startsWith("/admin/apps")) {
+      selectedKeys.value = ["/admin/apps"];
+    } else if (path.startsWith("/webhook")) {
+      selectedKeys.value = ["/webhook/list"];
     } else if (path.startsWith("/admin/searchstats")) {
       selectedKeys.value = ["/admin/searchstats"];
     } else if (path.startsWith("/admin/feedback")) {

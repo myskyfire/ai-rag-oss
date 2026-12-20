@@ -25,7 +25,7 @@ import java.util.stream.Collectors;
  */
 @Component
 @ConfigurationProperties(prefix = "rag.cross-system")
-public class CrossSystemProperties {
+public class CrossSystemProperties implements AppConfigProvider {
 
     /** 准入系统列表 */
     private List<SystemConfig> systems = new ArrayList<>();
@@ -122,6 +122,7 @@ public class CrossSystemProperties {
      * @param systemId 要校验的系统标识
      * @return true 表示允许接入
      */
+    @Override
     public boolean isAllowed(String systemId) {
         if (systemId == null || systemId.isEmpty()) {
             return false;
@@ -132,6 +133,7 @@ public class CrossSystemProperties {
     /**
      * 获取指定系统的 JWT 验签密钥：优先系统级密钥，回退全局密钥；均未配置返回 null。
      */
+    @Override
     public String resolveJwtSecret(String systemId) {
         return systems.stream()
                 .filter(s -> systemId != null && systemId.equals(s.getSystemId()))
@@ -155,12 +157,25 @@ public class CrossSystemProperties {
     /**
      * 按 clientId 查找系统配置（短效 token 换取端点用）。
      */
+    @Override
     public SystemConfig findByClientId(String clientId) {
         if (clientId == null || clientId.isBlank()) {
             return null;
         }
         return systems.stream()
                 .filter(s -> clientId.equals(s.getClientId()))
+                .findFirst()
+                .orElse(null);
+    }
+
+    /** 按 systemId 查找系统配置（AppConfigProvider 接口实现，存量回退）。 */
+    @Override
+    public SystemConfig findBySystemId(String systemId) {
+        if (systemId == null || systemId.isBlank()) {
+            return null;
+        }
+        return systems.stream()
+                .filter(s -> systemId.equals(s.getSystemId()))
                 .findFirst()
                 .orElse(null);
     }
@@ -176,6 +191,14 @@ public class CrossSystemProperties {
         private String clientId;
         /** 换取短效 token 的 clientSecret（明文配置，平台侧比对；生产应走密钥管理） */
         private String clientSecret;
+        /** clientSecret 字段是否为 SHA-256 哈希（DB 应用为 true，存量 properties 为 false） */
+        private boolean clientSecretHashed = false;
+        /** 应用状态：active / disabled（存量 properties 恒为 active） */
+        private String status = "active";
+        /** 应用所属团队 ID（DB 应用有值，用于验签后注入团队隔离） */
+        private Long teamId;
+        /** 应用可访问知识库白名单（逗号分隔），null=不限制 */
+        private String kbIds;
         /**
          * 该系统绑定的 API Key 记录 ID（P1 统一 key 模型）。
          *
@@ -232,6 +255,15 @@ public class CrossSystemProperties {
         public void setClientSecret(String clientSecret) {
             this.clientSecret = clientSecret;
         }
+
+        public boolean isClientSecretHashed() { return clientSecretHashed; }
+        public void setClientSecretHashed(boolean clientSecretHashed) { this.clientSecretHashed = clientSecretHashed; }
+        public String getStatus() { return status; }
+        public void setStatus(String status) { this.status = status; }
+        public Long getTeamId() { return teamId; }
+        public void setTeamId(Long teamId) { this.teamId = teamId; }
+        public String getKbIds() { return kbIds; }
+        public void setKbIds(String kbIds) { this.kbIds = kbIds; }
 
         public Long getApiKeyId() {
             return apiKeyId;

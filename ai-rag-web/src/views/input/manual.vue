@@ -1,5 +1,6 @@
 <template>
   <div class="manual-input-page">
+    <PageBackButton :fallback="`/kb/${kbId}/items`" />
     <a-breadcrumb style="margin-bottom: 16px">
       <a-breadcrumb-item>
         <router-link to="/kb/list">知识库管理</router-link>
@@ -184,6 +185,7 @@
 import { ref, reactive, computed, watch, onMounted } from 'vue';
 import { useRouter, useRoute } from 'vue-router';
 import { createManualItem, getPresets, getKbDetail } from '@/api/index';
+import PageBackButton from '@/components/PageBackButton.vue';
 import { useModelConfigGuard } from '@/composables/useModelConfigGuard';
 import { message } from 'ant-design-vue';
 

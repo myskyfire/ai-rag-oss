@@ -44,14 +44,38 @@ public class DataSourceUseCase {
     private final TaskRepository taskRepository;
     private final SourceSyncRunRepository sourceSyncRunRepository;
     private final KnowledgeItemDomainService knowledgeItemDomainService;
+    private final DataSourceConfigCodec configCodec;
+    private final ConnectorRegistry connectorRegistry;
 
     public DataSourceUseCase(DataSourceRepository dataSourceRepository, TaskRepository taskRepository,
                              SourceSyncRunRepository sourceSyncRunRepository,
                              KnowledgeItemDomainService knowledgeItemDomainService) {
+        this(dataSourceRepository, taskRepository, sourceSyncRunRepository, knowledgeItemDomainService,
+            builtinCodec(), builtinRegistry());
+    }
+
+    private static ConnectorRegistry builtinRegistry() {
+        return new ConnectorRegistry(java.util.List.of(
+            new com.airag.application.datasource.builtin.FeishuConnectorDescriptor(),
+            new com.airag.application.datasource.builtin.ConfluenceConnectorDescriptor(),
+            new com.airag.application.datasource.builtin.UrlImportConnectorDescriptor()));
+    }
+
+    private static DataSourceConfigCodec builtinCodec() {
+        return new DataSourceConfigCodec(builtinRegistry());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public DataSourceUseCase(DataSourceRepository dataSourceRepository, TaskRepository taskRepository,
+                             SourceSyncRunRepository sourceSyncRunRepository,
+                             KnowledgeItemDomainService knowledgeItemDomainService,
+                             DataSourceConfigCodec configCodec, ConnectorRegistry connectorRegistry) {
         this.dataSourceRepository = dataSourceRepository;
         this.taskRepository = taskRepository;
         this.sourceSyncRunRepository = sourceSyncRunRepository;
         this.knowledgeItemDomainService = knowledgeItemDomainService;
+        this.configCodec = configCodec;
+        this.connectorRegistry = connectorRegistry;
     }
 
     public List<DataSourceVO> list(Long kbId) {
@@ -72,11 +96,24 @@ public class DataSourceUseCase {
     }
 
     public DataSourceVO create(CreateDataSourceCommand command) {
+        String sourceType = command.getSourceType();
+        // 开放化：优先用 connector registry 校验；未注册的自定义类型回退到既有枚举校验。
+        if (!connectorRegistry.contains(sourceType)) {
+            try {
+                com.airag.domain.enums.SourceType.fromCode(sourceType);
+            } catch (IllegalArgumentException ex) {
+                throw new BizException(ErrorCodes.UNPROCESSABLE, "Unsupported data source type: " + sourceType);
+            }
+        }
         DataSourceEntity entity = new DataSourceEntity();
         entity.setKbId(command.getKbId());
-        entity.setSourceType(com.airag.domain.enums.SourceType.fromCode(command.getSourceType()));
+        try {
+            entity.setSourceType(com.airag.domain.enums.SourceType.fromCode(sourceType));
+        } catch (IllegalArgumentException ex) {
+            throw new BizException(ErrorCodes.UNPROCESSABLE, "Unsupported data source type: " + sourceType);
+        }
         entity.setSourceName(command.getSourceName());
-        entity.setConfigJson(DataSourceConfigCodec.createConfig(command.getSourceType(), command.getConfigJson(),
+        entity.setConfigJson(configCodec.createConfig(sourceType, command.getConfigJson(),
             command.getDocId(), command.getDocUrl(), command.getAppId(), command.getAppSecret()));
         entity.setSyncMode(command.getSyncMode() != null ? command.getSyncMode() : "manual");
         entity.setStatus("active");
@@ -92,7 +129,7 @@ public class DataSourceUseCase {
         if (command.getSourceName() != null) {
             existing.setSourceName(command.getSourceName());
         }
-        existing.setConfigJson(DataSourceConfigCodec.updateConfig(
+        existing.setConfigJson(configCodec.updateConfig(
             existing.getSourceType() != null ? existing.getSourceType().getCode() : "",
             existing.getConfigJson(), command.getConfigJson(), command.getDocId(), command.getDocUrl(),
             command.getAppId(), command.getAppSecret()));
@@ -128,7 +165,7 @@ public class DataSourceUseCase {
             throw new BizException(ErrorCodes.BAD_REQUEST, "Unsupported sync scope");
         }
         String sourceType = source.getSourceType() != null ? source.getSourceType().getCode() : "manual";
-        DataSourceConfigCodec.validateSyncable(sourceType, source.getConfigJson());
+        configCodec.validateSyncable(sourceType, source.getConfigJson());
         String traceId = TraceIdHolder.getOrCreate();
         LocalDateTime now = LocalDateTime.now();
         SourceSyncRunEntity run = new SourceSyncRunEntity();
@@ -153,7 +190,7 @@ public class DataSourceUseCase {
         payload.put("traceId", traceId);
         payload.put("syncScope", scope);
         payload.put("force", Boolean.TRUE.equals(force));
-        payload.put("sourceConfig", DataSourceConfigCodec.toExecutionConfig(source.getConfigJson()));
+        payload.put("sourceConfig", configCodec.toExecutionConfig(sourceType, source.getConfigJson()));
         TaskEntity task = taskRepository.createSyncTask(sourceId, sourceType, source.getKbId(), payload);
         sourceSyncRunRepository.bindTaskCode(run.getId(), task.getTaskCode());
         run.setTaskCode(task.getTaskCode());
@@ -274,13 +311,15 @@ public class DataSourceUseCase {
         return vo;
     }
 
-    private static DataSourceVO toVO(DataSourceEntity entity) {
+    private DataSourceVO toVO(DataSourceEntity entity) {
         DataSourceVO vo = new DataSourceVO();
         vo.setId(entity.getId());
         vo.setKbId(entity.getKbId());
         vo.setSourceType(entity.getSourceType() != null ? entity.getSourceType().getCode() : null);
         vo.setSourceName(entity.getSourceName());
-        vo.setConfigJson(DataSourceConfigCodec.toPublicConfig(entity.getConfigJson()));
+        vo.setConfigJson(configCodec.toPublicConfig(
+            entity.getSourceType() != null ? entity.getSourceType().getCode() : null,
+            entity.getConfigJson()));
         vo.setSyncMode(entity.getSyncMode());
         vo.setStatus(entity.getStatus());
         vo.setLastSyncAt(entity.getLastSyncAt());

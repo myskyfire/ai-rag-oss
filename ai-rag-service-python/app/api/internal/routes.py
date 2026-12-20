@@ -74,6 +74,9 @@ from app.api.internal.schemas import (
     TaskTriggerResponse,
     ImportPreviewRequest,
     ImportPreviewResponse,
+    OcrRequest,
+    OcrResponse,
+    OcrImageResult,
 )
 from app.worker.consumer.task_consumer import TaskConsumer
 from app.worker.consumer.task_models import TaskRecord, TaskStatus
@@ -162,6 +165,62 @@ async def rewrite_query(request: RewriteRequest) -> RewriteResponse:
         request.trace_id, request.query[:50], rewritten_query[:100], enhanced_query[:150],
     )
     return RewriteResponse(rewritten_query=rewritten_query, enhanced_query=enhanced_query)
+
+
+# 查询侧图片 OCR（图文问答模式2）：复用入库侧 vision_ocr.call_vision 的同一套契约，
+# 多图并发抽取文字，单图失败/无文字均归一为空串，绝不阻断整批。
+@router.post("/search/ocr", response_model=OcrResponse)
+async def ocr_images(request: OcrRequest) -> OcrResponse:
+    import base64 as _b64
+    from app.worker.ingest.vision_ocr import call_vision, normalize_vision_text
+
+    params = request.model_params or {}
+    api_url = params.get("api_url") or params.get("apiUrl") or ""
+    model = params.get("model") or ""
+    api_key = params.get("api_key") or params.get("apiKey")
+    timeout = params.get("timeout", 30.0)
+
+    logger.info("【查询侧OCR】开始 | trace_id=%s | images=%d | model=%s",
+                request.trace_id, len(request.images), model or "(none)")
+
+    async def ocr_one(index: int, item) -> OcrImageResult:
+        try:
+            raw = item.base64 or ""
+            payload = raw
+            mime = (item.mime or "").lower().strip()
+            # 解析 data URI 前缀，取 MIME 与纯 base64 内容
+            if raw.lower().startswith("data:") and "," in raw:
+                header = raw[:raw.index(",")]
+                if not mime and ";" in header:
+                    mime = header[5:header.index(";")].strip().lower()
+                payload = raw[raw.index(",") + 1:]
+            image_bytes = _b64.b64decode(payload)
+            if not image_bytes:
+                return OcrImageResult(index=index, text="", ok=False, error="empty image bytes")
+            suffix = mime.split("/")[-1].replace("jpeg", "jpg") if mime else "png"
+            raw_text = await call_vision(
+                image_bytes=image_bytes,
+                filename=f"query_{index}.{suffix}",
+                api_url=api_url,
+                model=model,
+                api_key=api_key,
+                timeout=timeout,
+            )
+            # 端点层再做一次"无文字"归一，确保契约不依赖上游 call_vision 的开关。
+            text = normalize_vision_text(raw_text) or ""
+            return OcrImageResult(index=index, text=text, ok=True)
+        except Exception as e:
+            logger.warning("【查询侧OCR】单图失败 | trace_id=%s | index=%d | reason=%s",
+                           request.trace_id, index, e)
+            return OcrImageResult(index=index, text="", ok=False, error=str(e))
+
+    results = list(await asyncio.gather(
+        *(ocr_one(i, item) for i, item in enumerate(request.images))
+    ))
+    merged = "\n\n".join(r.text for r in results if r.text.strip())
+    logger.info("【查询侧OCR】完成 | trace_id=%s | ok=%d/%d | mergedLen=%d",
+                request.trace_id, sum(1 for r in results if r.ok), len(results), len(merged))
+    return OcrResponse(results=results, merged_text=merged)
 
 
 # 统一意图路由（§12）：三分类 chat/kb/web 的白名单与保守回退档。

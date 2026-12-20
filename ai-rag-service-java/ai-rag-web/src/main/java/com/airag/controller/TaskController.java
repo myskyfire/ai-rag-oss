@@ -16,6 +16,7 @@ import com.airag.domain.task.vo.TaskSummaryVO;
 import com.airag.infrastructure.entity.TaskStageEntity;
 import com.airag.infrastructure.repository.TaskDeadLetterRepository;
 import com.airag.infrastructure.repository.TaskStageRepository;
+import com.airag.framework.auth.service.PermissionHelper;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -80,8 +81,8 @@ public class TaskController {
      */
     @GetMapping("/{taskCode}/stages")
     public ApiResponse<List<TaskStageVO>> stages(@PathVariable("taskCode") String taskCode) {
-        if (!identityProvider.isAdmin()) {
-            throw new BizException(ErrorCodes.FORBIDDEN, "仅管理员可查看全部任务阶段");
+        if (!PermissionHelper.isPlatformAdmin()) {
+            throw new BizException(ErrorCodes.FORBIDDEN, "仅平台管理员可查看全部任务阶段");
         }
         List<TaskStageEntity> entities = taskStageRepository.listByTaskCode(taskCode);
         List<TaskStageVO> result = new ArrayList<>();
@@ -180,9 +181,13 @@ public class TaskController {
         return ApiResponse.success(null, TraceIdHolder.getOrCreate());
     }
 
+    /**
+     * 全局任务中心门禁：任务表无 teamId、查询/统计均为全平台维度，
+     * 仅平台管理员可访问；团队管理员看全平台任务属越权。
+     */
     private void requireAdmin() {
-        if (!identityProvider.isAdmin()) {
-            throw new BizException(ErrorCodes.FORBIDDEN, "仅管理员可访问全局任务中心");
+        if (!PermissionHelper.isPlatformAdmin()) {
+            throw new BizException(ErrorCodes.FORBIDDEN, "仅平台管理员可访问全局任务中心");
         }
     }
 }

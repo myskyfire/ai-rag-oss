@@ -15,10 +15,10 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 /**
- * 外部 MCP Server 管理用例：CRUD + 连接测试 + 运行时定义解析。
+ * 外部 MCP Server 管理用例：CRUD + 配置版本 + 运行时定义解析（团队级隔离）。
  *
- * <p>配置存 DB（运行期动态配置），鉴权 header 值用 {@link ApiKeyResolver} 加密后落库，
- * 查询一律不回显明文（只回显是否配置）。</p>
+ * <p>所有方法强制传 teamId，服务层不提供跨团队查询入口。鉴权 header 值用
+ * {@link ApiKeyResolver} 加密后落库，查询一律不回显明文（只回显是否配置）。</p>
  */
 @Service
 public class ExternalMcpServerService {
@@ -27,7 +27,7 @@ public class ExternalMcpServerService {
     private static final int DEFAULT_TIMEOUT_MS = 10000;
 
     /** 运行时连接定义（密钥已解密，仅内存传递，不序列化到前端）。 */
-    public record ServerDefinition(String serverId, String name, String url,
+    public record ServerDefinition(String teamId, String serverId, String name, String url,
                                    String authHeader, String authValue, int timeoutMs) {
     }
 
@@ -39,24 +39,26 @@ public class ExternalMcpServerService {
         this.apiKeyResolver = apiKeyResolver;
     }
 
-    public List<ExternalMcpServerVO> list() {
-        return repository.findAll().stream()
+    public List<ExternalMcpServerVO> list(Long teamId) {
+        return repository.findAll(teamId).stream()
                 .map(e -> ExternalMcpServerVO.from(e, StrUtil.isNotBlank(e.getAuthValueCipher())))
                 .collect(Collectors.toList());
     }
 
-    public ExternalMcpServerVO create(Command cmd) {
+    public ExternalMcpServerVO create(Long teamId, Command cmd) {
         validate(cmd, true);
         ExternalMcpServerEntity e = new ExternalMcpServerEntity();
+        e.setTeamId(teamId);
         e.setServerId(UUID.randomUUID().toString());
         apply(e, cmd, true);
         repository.insert(e);
-        LOGGER.info("【外部MCP】新增 Server | serverId={} | name={} | url={}", e.getServerId(), e.getName(), e.getUrl());
+        LOGGER.info("【外部MCP】新增 Server | teamId={} | serverId={} | name={} | url={}",
+                teamId, e.getServerId(), e.getName(), e.getUrl());
         return ExternalMcpServerVO.from(e, hasAuth(e));
     }
 
-    public ExternalMcpServerVO update(String serverId, Command cmd) {
-        ExternalMcpServerEntity e = repository.findByServerId(serverId);
+    public ExternalMcpServerVO update(Long teamId, String serverId, Command cmd) {
+        ExternalMcpServerEntity e = repository.findByServerId(teamId, serverId);
         if (e == null) {
             throw new IllegalArgumentException("外部 MCP Server 不存在");
         }
@@ -66,26 +68,26 @@ public class ExternalMcpServerService {
         return ExternalMcpServerVO.from(e, hasAuth(e));
     }
 
-    public boolean delete(String serverId) {
-        return repository.delete(serverId) > 0;
+    public boolean delete(Long teamId, String serverId) {
+        return repository.delete(teamId, serverId) > 0;
     }
 
-    public void updateStatus(String serverId, String status, String error) {
-        repository.updateStatus(serverId, status, error);
+    public void updateStatus(Long teamId, String serverId, String status, String error) {
+        repository.updateStatus(teamId, serverId, status, error);
     }
 
     // ── 运行时定义（供 manager 连接） ──
 
-    public List<ServerDefinition> activeDefinitions() {
+    public List<ServerDefinition> activeDefinitions(Long teamId) {
         List<ServerDefinition> out = new ArrayList<>();
-        for (ExternalMcpServerEntity e : repository.findActive()) {
+        for (ExternalMcpServerEntity e : repository.findActive(teamId)) {
             out.add(toDefinition(e));
         }
         return out;
     }
 
-    public ServerDefinition definitionById(String serverId) {
-        ExternalMcpServerEntity e = repository.findByServerId(serverId);
+    public ServerDefinition definitionById(Long teamId, String serverId) {
+        ExternalMcpServerEntity e = repository.findByServerId(teamId, serverId);
         return e == null ? null : toDefinition(e);
     }
 
@@ -93,14 +95,14 @@ public class ExternalMcpServerService {
         String authValue = StrUtil.isBlank(e.getAuthValueCipher())
                 ? null : apiKeyResolver.resolve(e.getAuthValueCipher());
         int timeout = e.getTimeoutMs() == null ? DEFAULT_TIMEOUT_MS : Math.max(1000, e.getTimeoutMs());
-        return new ServerDefinition(e.getServerId(), e.getName(), e.getUrl(),
+        return new ServerDefinition(String.valueOf(e.getTeamId()), e.getServerId(), e.getName(), e.getUrl(),
                 e.getAuthHeader(), authValue, timeout);
     }
 
-    /** 配置版本：启用 server 的数量 + 各 server 更新时间戳之和，用于感知配置变化触发重连。 */
-    public long configVersion() {
+    /** 团队配置版本：启用 server 数量 + 更新时间戳之和，仅感知本团队配置变化。 */
+    public long configVersion(Long teamId) {
         long version = 0;
-        for (ExternalMcpServerEntity e : repository.findActive()) {
+        for (ExternalMcpServerEntity e : repository.findActive(teamId)) {
             version += e.getUpdatedAt() == null ? 0 : e.getUpdatedAt().toEpochSecond(java.time.ZoneOffset.UTC);
             version += e.getUrl() == null ? 0 : e.getUrl().length();
         }
@@ -108,9 +110,9 @@ public class ExternalMcpServerService {
     }
 
     /** 连接状态视图（管理页展示，不触发连接）。 */
-    public List<Map<String, Object>> statusView() {
+    public List<Map<String, Object>> statusView(Long teamId) {
         List<Map<String, Object>> out = new ArrayList<>();
-        for (ExternalMcpServerEntity e : repository.findAll()) {
+        for (ExternalMcpServerEntity e : repository.findAll(teamId)) {
             Map<String, Object> one = new LinkedHashMap<>();
             one.put("serverId", e.getServerId());
             one.put("name", e.getName());

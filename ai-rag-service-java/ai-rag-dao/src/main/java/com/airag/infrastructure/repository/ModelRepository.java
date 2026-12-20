@@ -299,8 +299,38 @@ public class ModelRepository {
                 .eq(ModelEntity::getUserId, userId));
     }
 
+    /**
+     * 在指定作用域 + 来源内按 modelCode 判断是否已存在。
+     *
+     * <p>trial（平台试用池）与 team（团队自带模型）各自独立命名空间：
+     * 唯一键 uk_kb_model_scope_code 含 source 后，同名 code 可分别存在于不同 source。
+     * 供平台创建试用模型查重用，避免被 team 池的同名历史模型误判为重复。</p>
+     */
+    public ModelEntity findByCodeInScopeAndSource(String modelCode, Long teamId, Long userId, String source) {
+        if (modelCode == null || modelCode.isBlank()) {
+            return null;
+        }
+        return modelMapper.selectOne(
+            new LambdaQueryWrapper<ModelEntity>()
+                .eq(ModelEntity::getModelCode, modelCode)
+                .eq(ModelEntity::getTeamId, teamId == null ? 0L : teamId)
+                .eq(ModelEntity::getUserId, userId == null ? 0L : userId)
+                .eq(ModelEntity::getSource, source));
+    }
+
     /** 按 ID 查询模型（内部运行时用，不受作用域限制）。 */
     public ModelEntity findById(Long id) {
         return modelMapper.selectById(id);
+    }
+
+    /** 按来源查询全部模型（平台试用池管理用，不受作用域限制）。 */
+    public List<ModelEntity> findAllBySource(String source) {
+        if (source == null || source.isBlank()) {
+            return Collections.emptyList();
+        }
+        return modelMapper.selectList(new LambdaQueryWrapper<ModelEntity>()
+                .eq(ModelEntity::getSource, source)
+                .orderByAsc(ModelEntity::getSortOrder)
+                .orderByAsc(ModelEntity::getId));
     }
 }

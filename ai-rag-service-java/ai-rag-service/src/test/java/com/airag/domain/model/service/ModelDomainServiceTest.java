@@ -3,6 +3,7 @@ package com.airag.domain.model.service;
 import com.airag.common.exception.BizException;
 import com.airag.domain.model.dto.CreateModelCommand;
 import com.airag.domain.model.dto.ModelConnectionTestResult;
+import com.airag.domain.model.dto.ModelTestRequest;
 import com.airag.domain.model.dto.UpdateModelCommand;
 import com.airag.domain.model.service.tester.ModelConnectionTester;
 import com.airag.domain.model.vo.ModelVO;
@@ -20,6 +21,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -188,7 +190,7 @@ class ModelDomainServiceTest {
     @Test
     void shouldReturnFailureWithoutCallingTesterForUnsupportedModelType() {
         ModelEntity entity = model(32L);
-        entity.setModelType("multimodal");
+        entity.setModelType("unknown_type");
         when(modelRepository.findByIdInScope(32L, adminScope)).thenReturn(entity);
         when(apiKeyResolver.resolve("embedding-key")).thenReturn("resolved-secret");
         when(embeddingTester.supportedType()).thenReturn("embedding");
@@ -196,7 +198,97 @@ class ModelDomainServiceTest {
         ModelConnectionTestResult result = service(List.of(embeddingTester)).testConnection(32L);
 
         assertFalse(result.isSuccess());
-        assertTrue(result.getMessage().contains("不支持的模型类型: multimodal"));
+        assertTrue(result.getMessage().contains("不支持的模型类型: unknown_type"));
+        verify(embeddingTester, never()).test(any(ModelEntity.class), any());
+    }
+
+    @Test
+    void shouldDispatchDirectTestWithPlainKeyWithoutResolvingOrPersisting() {
+        ModelTestRequest request = testRequest();
+        when(embeddingTester.supportedType()).thenReturn("embedding");
+        ModelConnectionTestResult expected = ModelConnectionTestResult.ok("连接成功", 6L, 1536);
+        when(embeddingTester.test(any(ModelEntity.class), org.mockito.ArgumentMatchers.eq("sk-plain-direct-key")))
+                .thenReturn(expected);
+
+        ModelConnectionTestResult result = service(List.of(embeddingTester)).testConnectionDirect(request);
+
+        assertSame(expected, result);
+        ArgumentCaptor<ModelEntity> entityCaptor = ArgumentCaptor.forClass(ModelEntity.class);
+        verify(embeddingTester).test(entityCaptor.capture(), org.mockito.ArgumentMatchers.eq("sk-plain-direct-key"));
+        ModelEntity draft = entityCaptor.getValue();
+        assertEquals("text-embedding-3-small", draft.getModelCode());
+        assertEquals("embedding", draft.getModelType());
+        assertEquals("https://model.invalid/v1", draft.getApiUrl());
+        assertEquals(1536, draft.getDefaultDimension());
+        // 明文 key 不经 resolver、不落库
+        verify(apiKeyResolver, never()).resolve(any());
+        verify(apiKeyResolver, never()).encrypt(any());
+        verify(modelRepository, never()).insert(any(ModelEntity.class));
+    }
+
+    @Test
+    void shouldRejectDirectTestWithMissingRequiredFieldsBeforeDispatching() {
+        ModelTestRequest missingType = testRequest();
+        missingType.setModelType("   ");
+        ModelTestRequest missingKey = testRequest();
+        missingKey.setApiUrl(null);
+
+        ModelDomainService instance = service(List.of(embeddingTester));
+        assertThrows(BizException.class, () -> instance.testConnectionDirect(null));
+        assertThrows(BizException.class, () -> instance.testConnectionDirect(missingType));
+        assertThrows(BizException.class, () -> instance.testConnectionDirect(missingKey));
+
+        verify(embeddingTester, never()).supportedType();
+        verify(modelRepository, never()).insert(any(ModelEntity.class));
+    }
+
+    @Test
+    void shouldReturnFailureForDirectTestOfUnsupportedModelType() {
+        ModelTestRequest request = testRequest();
+        request.setModelType("unknown_type");
+        when(embeddingTester.supportedType()).thenReturn("embedding");
+
+        ModelConnectionTestResult result = service(List.of(embeddingTester)).testConnectionDirect(request);
+
+        assertFalse(result.isSuccess());
+        assertTrue(result.getMessage().contains("不支持的模型类型: unknown_type"));
+        verify(embeddingTester, never()).test(any(ModelEntity.class), any());
+    }
+
+    @Test
+    void shouldDispatchMultimodalToItsTester() {
+        ModelEntity entity = model(33L);
+        entity.setModelType("multimodal");
+        when(modelRepository.findByIdInScope(33L, adminScope)).thenReturn(entity);
+        when(apiKeyResolver.resolve("embedding-key")).thenReturn("resolved-secret");
+        when(llmTester.supportedType()).thenReturn("llm");
+        ModelConnectionTester multimodalTester = org.mockito.Mockito.mock(ModelConnectionTester.class);
+        when(multimodalTester.supportedType()).thenReturn("multimodal");
+        ModelConnectionTestResult expected = ModelConnectionTestResult.ok("连接成功", 5L);
+        when(multimodalTester.test(entity, "resolved-secret")).thenReturn(expected);
+
+        ModelConnectionTestResult result = service(List.of(llmTester, multimodalTester)).testConnection(33L);
+
+        assertSame(expected, result);
+        verify(multimodalTester).test(entity, "resolved-secret");
+        verify(llmTester, never()).test(any(ModelEntity.class), any());
+    }
+
+    @Test
+    void shouldDispatchMultimodalEmbeddingToItsTester() {
+        ModelTestRequest request = testRequest();
+        request.setModelType("multimodal_embedding");
+        when(embeddingTester.supportedType()).thenReturn("embedding");
+        ModelConnectionTester mmEmbeddingTester = org.mockito.Mockito.mock(ModelConnectionTester.class);
+        when(mmEmbeddingTester.supportedType()).thenReturn("multimodal_embedding");
+        ModelConnectionTestResult expected = ModelConnectionTestResult.ok("连接成功，向量维度: 1024", 6L, 1024);
+        when(mmEmbeddingTester.test(any(ModelEntity.class), org.mockito.ArgumentMatchers.eq("sk-plain-direct-key")))
+                .thenReturn(expected);
+
+        ModelConnectionTestResult result = service(List.of(embeddingTester, mmEmbeddingTester)).testConnectionDirect(request);
+
+        assertSame(expected, result);
+        verify(mmEmbeddingTester).test(any(ModelEntity.class), org.mockito.ArgumentMatchers.eq("sk-plain-direct-key"));
         verify(embeddingTester, never()).test(any(ModelEntity.class), any());
     }
 
@@ -231,8 +323,48 @@ class ModelDomainServiceTest {
         assertEquals(sealed, resolver.encrypt(sealed));
     }
 
+    @Test
+    void 试用模型与团队模型同名code不冲突() {
+        // 回归：team 池 (0,0) 下已有 text-embedding-3-small，trial 池用同名 code 应能创建
+        CreateModelCommand command = createCommand();
+        when(modelRepository.findByCodeInScopeAndSource("text-embedding-3-small", 0L, 0L, "trial"))
+                .thenReturn(null); // trial 池内无同名
+        when(modelRepository.insert(any(ModelEntity.class))).thenAnswer(invocation -> {
+            ModelEntity e = invocation.getArgument(0);
+            e.setId(100L);
+            return e;
+        });
+
+        ModelVO vo = service(List.of()).createTrial(command);
+
+        assertNotNull(vo);
+        verify(modelRepository).findByCodeInScopeAndSource("text-embedding-3-small", 0L, 0L, "trial");
+        verify(modelRepository).insert(any(ModelEntity.class));
+    }
+
+    @Test
+    void 试用模型同池同名code仍拒绝() {
+        CreateModelCommand command = createCommand();
+        when(modelRepository.findByCodeInScopeAndSource("text-embedding-3-small", 0L, 0L, "trial"))
+                .thenReturn(model(9L)); // trial 池内已有同名
+
+        assertThrows(BizException.class, () -> service(List.of()).createTrial(command));
+
+        verify(modelRepository, never()).insert(any(ModelEntity.class));
+    }
+
     private ModelDomainService service(List<ModelConnectionTester> testers) {
         return new ModelDomainService(modelRepository, testers, apiKeyResolver);
+    }
+
+    private ModelTestRequest testRequest() {
+        ModelTestRequest request = new ModelTestRequest();
+        request.setModelType("embedding");
+        request.setModelCode("text-embedding-3-small");
+        request.setApiUrl("https://model.invalid/v1");
+        request.setApiKey("sk-plain-direct-key");
+        request.setDefaultDimension(1536);
+        return request;
     }
 
     private CreateModelCommand createCommand() {

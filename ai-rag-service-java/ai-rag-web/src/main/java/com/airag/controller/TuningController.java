@@ -1,5 +1,7 @@
 package com.airag.controller;
 
+import com.airag.common.constant.ErrorCodes;
+import com.airag.common.exception.BizException;
 import com.airag.common.response.ApiResponse;
 import com.airag.common.trace.TraceIdHolder;
 import com.airag.domain.tuning.dto.CreateTuningTaskCommand;
@@ -43,6 +45,7 @@ public class TuningController {
      */
     @PostMapping
     public ApiResponse<Object> createTask(@Valid @RequestBody CreateTuningTaskRequest request) {
+        requirePlatformAdmin();
         Long userId = PermissionHelper.getCurrentUserId();
         CreateTuningTaskCommand command = new CreateTuningTaskCommand();
         command.setDatasetId(request.getDatasetId());
@@ -58,6 +61,7 @@ public class TuningController {
     /** 任务详情（含最优参数与全部试验结果）。 */
     @GetMapping("/{id}")
     public ApiResponse<Object> getTask(@PathVariable("id") Long id) {
+        requirePlatformAdmin();
         return ApiResponse.success(tuningDomainService.getTaskDetail(id), TraceIdHolder.getOrCreate());
     }
 
@@ -65,8 +69,16 @@ public class TuningController {
     @GetMapping
     public ApiResponse<Object> listTasks(@RequestParam(value = "pageNo", defaultValue = "1") int pageNo,
                                          @RequestParam(value = "pageSize", defaultValue = "20") int pageSize) {
+        requirePlatformAdmin();
         Map<String, Object> result = tuningDomainService.listTasks(pageNo, Math.min(pageSize, 100));
         return ApiResponse.success(result, TraceIdHolder.getOrCreate());
+    }
+
+    /** 参数微调为平台级能力（会消耗平台算力跑测试集），团队 owner/admin 不可访问。 */
+    private void requirePlatformAdmin() {
+        if (!PermissionHelper.isPlatformAdmin()) {
+            throw new BizException(ErrorCodes.FORBIDDEN, "仅平台管理员可执行该操作");
+        }
     }
 
     /** 创建微调任务请求体。 */

@@ -7,6 +7,8 @@ import java.time.LocalDateTime;
 public class WebhookSubscriptionVO {
 
     private String subscriptionId;
+    /** 所属团队ID；null=平台级全局订阅。 */
+    private Long teamId;
     private String name;
     private String url;
     private String eventTypes;
@@ -21,6 +23,7 @@ public class WebhookSubscriptionVO {
     public static WebhookSubscriptionVO from(WebhookSubscriptionEntity e, boolean secretConfigured) {
         WebhookSubscriptionVO vo = new WebhookSubscriptionVO();
         vo.subscriptionId = e.getSubscriptionId();
+        vo.teamId = e.getTeamId();
         vo.name = e.getName();
         vo.url = e.getUrl();
         vo.eventTypes = e.getEventTypes();
@@ -35,6 +38,7 @@ public class WebhookSubscriptionVO {
     }
 
     public String getSubscriptionId() { return subscriptionId; }
+    public Long getTeamId() { return teamId; }
     public String getName() { return name; }
     public String getUrl() { return url; }
     public String getEventTypes() { return eventTypes; }

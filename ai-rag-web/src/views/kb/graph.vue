@@ -2,6 +2,7 @@
   <div class="kb-graph-page" :class="{ 'kb-graph-page-maximized': isMaximized }">
     <!-- 面包屑导航 -->
     <template v-if="!isMaximized">
+    <PageBackButton fallback="/kb/list" />
     <a-breadcrumb style="margin-bottom: 16px">
       <a-breadcrumb-item>
         <router-link to="/kb/list">知识库管理</router-link>
@@ -195,6 +196,7 @@ import { ref, onMounted, nextTick, watch, computed } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { message } from "ant-design-vue";
 import { getGraphData } from "@/api";
+import PageBackButton from "@/components/PageBackButton.vue";
 import { Network } from "vis-network";
 import { DataSet } from "vis-data";
 import { resolveTheme, groupOf, edgeColor, relationLabel } from "./graphTheme";

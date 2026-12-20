@@ -15,18 +15,12 @@ import org.springframework.context.annotation.Configuration;
 /**
  * Chatbot Agent 工具注册配置。
  *
- * <p>将 {@link ChatbotAgent} 上标注 {@code @Tool} 的方法注册为 Spring AI 工具，
- * 供 ChatClient 调用；同时合并 L3 侧载的外部 MCP Server 工具
- * （{@link ExternalMcpClientManager}），使 LLM 可调用社区外部工具。</p>
+ * <p>本地 {@code @Tool} 方法在启动期注册；外部 MCP 工具按<b>当前请求团队</b>动态合并——
+ * {@link ToolCallbackProvider#getToolCallbacks()} 在每次问答构建 ChatClient 时调用，
+ * 从 {@link ChatbotTeamContext} 读取本请求 teamId，只挂载该团队配置的外部工具。</p>
  *
  * <p>外部工具以 lambda 延迟解析：启动期不建立网络连接，首次问答时才由 manager
- * 懒连接并缓存，避免外部 MCP 不可用拖慢应用启动。</p>
- *
- * <p>设计依据：{@code RAG智能聊天机器人（Chatbot）设计方案.md} §6、
- * {@code 二开扩展体系设计.md} §4（L3 侧载）。</p>
- *
- * @author Copilot
- * @since 2026-07-28
+ * 懒连接并缓存，避免外部 MCP 不可用拖慢启动；团队隔离由 manager 的分桶缓存保证。</p>
  */
 @Configuration
 public class ChatbotToolConfig {
@@ -36,16 +30,14 @@ public class ChatbotToolConfig {
     @Bean
     public ToolCallbackProvider chatbotTools(ChatbotAgent chatbotAgent,
                                              ExternalMcpClientManager externalMcpClientManager) {
-        // 本地 @Tool 方法在启动期即可解析（无 I/O）
         final ToolCallback[] local = MethodToolCallbackProvider.builder()
                 .toolObjects(chatbotAgent)
                 .build()
                 .getToolCallbacks();
 
-        // ToolCallbackProvider 是函数式接口：getToolCallbacks() 延迟到每次问答构建 ChatClient 时调用，
-        // 外部 MCP 工具由 manager 懒连接 + 缓存，失败降级为空，不阻断启动与对话。
         return () -> {
-            ToolCallback[] external = externalMcpClientManager.externalToolCallbacks();
+            Long teamId = ChatbotTeamContext.get();
+            ToolCallback[] external = externalMcpClientManager.externalToolCallbacks(teamId);
             if (external.length == 0) {
                 return local;
             }
@@ -53,8 +45,8 @@ public class ChatbotToolConfig {
             Collections.addAll(all, local);
             Collections.addAll(all, external);
             if (LOGGER.isDebugEnabled()) {
-                LOGGER.debug("【工具注册】合并外部 MCP 工具 | local={} | external={}",
-                        local.length, external.length);
+                LOGGER.debug("【工具注册】合并外部 MCP 工具 | teamId={} | local={} | external={}",
+                        teamId, local.length, external.length);
             }
             return all.toArray(new ToolCallback[0]);
         };

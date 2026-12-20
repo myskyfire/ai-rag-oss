@@ -1,5 +1,6 @@
 <template>
   <div class="kb-config-page">
+    <PageBackButton fallback="/kb/list" />
     <a-breadcrumb class="page-breadcrumb">
       <a-breadcrumb-item>
         <router-link to="/kb/list">知识库管理</router-link>
@@ -393,6 +394,14 @@
         </a-card>
       </a-tab-pane>
 
+      <a-tab-pane key="prompt" tab="问答 Prompt">
+        <div class="tab-intro">
+          <h3>问答 Prompt</h3>
+          <p>当前知识库问答使用的 Prompt 模板与版本。仅对本库生效，新增版本后需激活。</p>
+        </div>
+        <PromptPanel :kb-id="kbId" />
+      </a-tab-pane>
+
       <a-tab-pane key="acl" tab="访问权限">
         <div class="tab-intro">
           <h3>访问权限</h3>
@@ -537,6 +546,8 @@ import { ref, reactive, computed, onMounted, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { message } from "ant-design-vue";
 import { getKbDetail, getKbConfig, updateKbConfig, getModelRegistry, getItemList, getGraphConfigPresets, getAclRules, createAclRule, deleteAclRule, exportKnowledge, getKbMembers, getMyTeams, listKbTags, createKbTag, updateKbTag, deleteKbTag } from "@/api";
+import PageBackButton from "@/components/PageBackButton.vue";
+import PromptPanel from "@/views/prompt/list.vue";
 
 const route = useRoute();
 const router = useRouter();

@@ -1,7 +1,9 @@
 package com.airag.framework.auth.service;
 
+import com.airag.framework.auth.config.AppConfigProvider;
 import com.airag.framework.auth.config.CrossSystemProperties;
 import com.airag.framework.auth.token.ServiceTokenIssuer;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -29,9 +31,17 @@ public class ServiceTokenExchangeService {
     private static final Logger LOGGER = LoggerFactory.getLogger(ServiceTokenExchangeService.class);
 
     private final CrossSystemProperties properties;
+    /** 配置来源：默认回退 properties；生产由 Spring 注入 DB 优先的 AppRegistryService。 */
+    private final AppConfigProvider configProvider;
 
     public ServiceTokenExchangeService(CrossSystemProperties properties) {
+        this(properties, properties);
+    }
+
+    @Autowired
+    public ServiceTokenExchangeService(CrossSystemProperties properties, AppConfigProvider configProvider) {
         this.properties = properties;
+        this.configProvider = configProvider;
     }
 
     /** 换取结果。 */
@@ -62,9 +72,10 @@ public class ServiceTokenExchangeService {
         if (!properties.isServiceTokenExchangeEnabled()) {
             throw new ExchangeException("403", "service token exchange is disabled");
         }
-        CrossSystemProperties.SystemConfig system = properties.findByClientId(clientId);
-        if (system == null || !constantTimeEquals(system.getClientSecret(), clientSecret)) {
-            LOGGER.warn("【短效Token换取】client 凭据校验失败 | clientId={}", clientId);
+        CrossSystemProperties.SystemConfig system = configProvider.findByClientId(clientId);
+        if (system == null || !"active".equals(system.getStatus())
+                || !matchesClientSecret(system, clientSecret)) {
+            LOGGER.warn("【短效Token换取】client 凭据校验失败或应用已停用 | clientId={}", clientId);
             throw new ExchangeException("401", "invalid client credentials");
         }
         CrossSystemProperties.ExternalIdentity identity = system.findExternalIdentity(externalUserId);
@@ -73,7 +84,7 @@ public class ServiceTokenExchangeService {
                     system.getSystemId(), externalUserId);
             throw new ExchangeException("403", "external user is not mapped for this system");
         }
-        String secret = properties.resolveJwtSecret(system.getSystemId());
+        String secret = configProvider.resolveJwtSecret(system.getSystemId());
         if (secret == null || secret.isBlank()) {
             LOGGER.error("【短效Token换取】未配置验签密钥，无法签发 | systemId={}", system.getSystemId());
             throw new ExchangeException("500", "jwt secret is not configured");
@@ -107,6 +118,31 @@ public class ServiceTokenExchangeService {
                 .map(String::trim)
                 .filter(s -> !s.isEmpty())
                 .toList();
+    }
+
+    /**
+     * 校验 clientSecret：DB 应用存 SHA-256 哈希（先哈希再常量时间比对），
+     * 存量 properties 存明文（直接常量时间比对）。
+     */
+    static boolean matchesClientSecret(CrossSystemProperties.SystemConfig system, String rawSecret) {
+        if (system == null || rawSecret == null) {
+            return false;
+        }
+        String expected = system.getClientSecret();
+        if (expected == null) {
+            return false;
+        }
+        if (system.isClientSecretHashed()) {
+            try {
+                MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                String rawHash = java.util.HexFormat.of()
+                        .formatHex(digest.digest(rawSecret.getBytes(StandardCharsets.UTF_8)));
+                return constantTimeEquals(expected, rawHash);
+            } catch (Exception e) {
+                return false;
+            }
+        }
+        return constantTimeEquals(expected, rawSecret);
     }
 
     private static boolean constantTimeEquals(String expected, String actual) {

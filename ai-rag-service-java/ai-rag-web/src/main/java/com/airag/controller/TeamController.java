@@ -1,9 +1,11 @@
 package com.airag.controller;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
+import com.airag.application.storage.TeamStorageBackendService;
 import com.airag.application.team.TeamUseCase;
 import com.airag.common.response.ApiResponse;
 import com.airag.common.trace.TraceIdHolder;
+import java.util.Map;
 import com.airag.domain.team.dto.CreateTeamCommand;
 import com.airag.domain.team.dto.CreateTeamInviteCommand;
 import com.airag.domain.team.dto.JoinTeamByInviteCommand;
@@ -30,9 +32,11 @@ public class TeamController {
     private static final Logger LOGGER = LoggerFactory.getLogger(TeamController.class);
 
     private final TeamUseCase teamUseCase;
+    private final TeamStorageBackendService teamStorageBackendService;
 
-    public TeamController(TeamUseCase teamUseCase) {
+    public TeamController(TeamUseCase teamUseCase, TeamStorageBackendService teamStorageBackendService) {
         this.teamUseCase = teamUseCase;
+        this.teamStorageBackendService = teamStorageBackendService;
     }
 
     /** 创建团队（创建者自动成为 owner）。 */
@@ -166,6 +170,46 @@ public class TeamController {
     public ApiResponse<Void> setReviewRequired(@PathVariable("teamId") Long teamId,
                                                @RequestParam("required") boolean required) {
         teamUseCase.setReviewRequired(teamId, required);
+        return ApiResponse.success(null, TraceIdHolder.getOrCreate());
+    }
+
+    // ── 团队级 S3 存储后端（借鉴 WeKnora storage_backends，收敛到 S3 兼容 + 团队粒度）──
+
+    /** 查团队存储后端配置（脱敏，仅团队 ADMIN+）。 */
+    @GetMapping("/{teamId}/settings/storage-backend")
+    @SaCheckLogin
+    public ApiResponse<Map<String, Object>> getStorageBackend(@PathVariable("teamId") Long teamId) {
+        return ApiResponse.success(teamStorageBackendService.get(teamId), TraceIdHolder.getOrCreate());
+    }
+
+    /** 保存团队存储后端配置（仅团队 ADMIN+）。 */
+    @PutMapping("/{teamId}/settings/storage-backend")
+    @SaCheckLogin
+    public ApiResponse<Map<String, Object>> saveStorageBackend(@PathVariable("teamId") Long teamId,
+                                                               @RequestBody Map<String, Object> body) {
+        LOGGER.info("【团队存储后端】保存配置 | teamId={}", teamId);
+        return ApiResponse.success(teamStorageBackendService.save(teamId, body), TraceIdHolder.getOrCreate());
+    }
+
+    /** 删除团队存储后端配置，回落默认后端（仅团队 ADMIN+）。 */
+    @DeleteMapping("/{teamId}/settings/storage-backend")
+    @SaCheckLogin
+    public ApiResponse<Void> deleteStorageBackend(@PathVariable("teamId") Long teamId) {
+        LOGGER.info("【团队存储后端】删除配置 | teamId={}", teamId);
+        teamStorageBackendService.delete(teamId);
+        return ApiResponse.success(null, TraceIdHolder.getOrCreate());
+    }
+
+    /** 测试 S3 连接（不落库）。AK/SK 可传脱敏占位，服务端会用已存凭据替换。 */
+    @PostMapping("/{teamId}/settings/storage-backend/test")
+    @SaCheckLogin
+    public ApiResponse<Void> testStorageBackend(@PathVariable("teamId") Long teamId,
+                                                @RequestBody Map<String, Object> body) {
+        String endpoint = body.get("endpoint") == null ? null : String.valueOf(body.get("endpoint"));
+        String ak = body.get("accessKey") == null ? null : String.valueOf(body.get("accessKey"));
+        String sk = body.get("secretKey") == null ? null : String.valueOf(body.get("secretKey"));
+        String region = body.get("region") == null ? null : String.valueOf(body.get("region"));
+        teamStorageBackendService.testConnection(teamId, endpoint, ak, sk, region);
         return ApiResponse.success(null, TraceIdHolder.getOrCreate());
     }
 }

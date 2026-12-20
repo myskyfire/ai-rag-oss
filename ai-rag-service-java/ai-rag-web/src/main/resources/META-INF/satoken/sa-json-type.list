@@ -4,5 +4,7 @@
 # 格式：每行一个全限定类名，# 开头为注释。
 # 1) 本地登录用户（AuthController 写入 "user"）
 com.airag.framework.auth.model.SimpleLoginUser
+# 1b) 用户工作空间成员投影（SimpleLoginUser.memberships 列表元素）
+com.airag.common.auth.TeamMembershipVO
 # 2) 统一身份模型（UnifiedIdentityProvider 写入 "UNIFIED_IDENTITY"）
 com.airag.domain.identity.model.UnifiedIdentity

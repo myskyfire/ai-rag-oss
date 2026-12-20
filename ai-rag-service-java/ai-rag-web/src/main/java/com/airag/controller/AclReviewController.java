@@ -28,7 +28,7 @@ public class AclReviewController {
 
     @GetMapping("/export")
     public ApiResponse<AclReviewExportUseCase.ReviewReport> export() {
-        if (!PermissionHelper.isAdmin()) {
+        if (!PermissionHelper.isTeamAdmin()) {
             throw new BizException(ErrorCodes.FORBIDDEN, "仅管理员可导出授权复核清单");
         }
         return ApiResponse.success(exportUseCase.export(), TraceIdHolder.getOrCreate());

@@ -4,6 +4,7 @@ import com.airag.framework.auth.config.AuthProperties;
 import com.airag.framework.auth.model.SimpleLoginUser;
 import com.airag.framework.auth.service.UserInfoResolver;
 import com.airag.infrastructure.entity.UserEntity;
+import com.airag.infrastructure.repository.TeamRepository;
 import com.airag.infrastructure.repository.UserRepository;
 import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Component;
@@ -20,10 +21,13 @@ import org.springframework.stereotype.Component;
 public class DbUserInfoResolver implements UserInfoResolver {
 
     private final UserRepository userRepository;
+    private final TeamRepository teamRepository;
     private final AuthProperties authProperties;
 
-    public DbUserInfoResolver(UserRepository userRepository, AuthProperties authProperties) {
+    public DbUserInfoResolver(UserRepository userRepository, TeamRepository teamRepository,
+                              AuthProperties authProperties) {
         this.userRepository = userRepository;
+        this.teamRepository = teamRepository;
         this.authProperties = authProperties;
     }
 
@@ -36,14 +40,15 @@ public class DbUserInfoResolver implements UserInfoResolver {
         // 1. 数据库注册用户
         UserEntity user = userRepository.findById(internalUserId);
         if (user != null && "active".equals(user.getStatus())) {
-            return new UserInfo(user.getTeamId(), "user");
+            return new UserInfo(user.getTeamId(), "user",
+                    teamRepository.resolveTeamRole(user.getTeamId(), internalUserId));
         }
 
         // 2. 回退配置账号（admin 及 dev 测试账号）
         String userIdStr = String.valueOf(internalUserId);
         for (SimpleLoginUser u : authProperties.allUsers()) {
             if (u.getUserId() != null && u.getUserId().equals(userIdStr)) {
-                return new UserInfo(u.getTeamId(), u.getRole());
+                return new UserInfo(u.getTeamId(), u.getRole(), u.getTeamRole());
             }
         }
         return null;

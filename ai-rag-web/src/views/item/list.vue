@@ -1,5 +1,6 @@
 <template>
   <div class="item-list-page">
+    <PageBackButton fallback="/kb/list" />
     <!-- 面包屑 -->
     <a-breadcrumb style="margin-bottom: 16px">
       <a-breadcrumb-item>
@@ -128,38 +129,49 @@
               </template>
 
               <template v-if="column.key === 'action'">
-                <a-space v-if="record.knowledgeType !== 'folder'">
-                  <a @click="openProgress(record)">进度</a>
-                  <a @click="previewItem(record)">预览</a>
-                  <a @click="goChunks(record.itemId)">切片</a>
-                  <a @click="viewRaw(record.itemId)">查看原文</a>
-                  <a @click="openSummary(record)">摘要</a>
-                  <a @click="openVersionHistory(record)">版本</a>
-                  <a @click="openReupload(record)">重新上传</a>
-                  <a @click="openSingleTag(record)">打标</a>
-                  <a @click="openMetadata(record)">元数据</a>
-                  <a @click="openRename(record)">重命名</a>
-                  <a @click="openMove(record)">移动</a>
-                  <a-popconfirm
-                    title="确定重建索引？将重新分块并向量化该文档。"
-                    @confirm="handleReindex(record.itemId)"
-                  >
-                    <a style="color: #fa8c16">重建索引</a>
-                  </a-popconfirm>
+                <a-space v-if="record.knowledgeType !== 'folder'" :size="2">
+                  <a-tooltip :title="favoriteMap[record.itemId] ? '取消收藏' : '收藏'">
+                    <a-button type="text" size="small" :style="{ color: favoriteMap[record.itemId] ? '#faad14' : undefined }" @click="toggleFav(record)">
+                      <template #icon><StarOutlined /></template>
+                    </a-button>
+                  </a-tooltip>
+                  <a-tooltip title="分享">
+                    <a-button type="text" size="small" @click="openShare(record)">
+                      <template #icon><ShareAltOutlined /></template>
+                    </a-button>
+                  </a-tooltip>
+                  <a-tooltip title="预览原文">
+                    <a-button type="text" size="small" @click="previewItem(record)">
+                      <template #icon><EyeOutlined /></template>
+                    </a-button>
+                  </a-tooltip>
+                  <a-tooltip title="文档详情与管理">
+                    <a-button type="text" size="small" @click="openDetail(record)">
+                      <template #icon><UnorderedListOutlined /></template>
+                    </a-button>
+                  </a-tooltip>
                   <a-popconfirm
                     title="确定删除该文档？"
                     @confirm="handleDeleteOne(record.itemId)"
                   >
-                    <a style="color: #ff4d4f">删除</a>
+                    <a-button type="text" size="small" danger>
+                      <template #icon><DeleteOutlined /></template>
+                    </a-button>
                   </a-popconfirm>
                 </a-space>
-                <a-space v-else>
-                  <a @click="openRename(record)">重命名</a>
+                <a-space v-else :size="2">
+                  <a-tooltip title="重命名">
+                    <a-button type="text" size="small" @click="openRename(record)">
+                      <template #icon><EditOutlined /></template>
+                    </a-button>
+                  </a-tooltip>
                   <a-popconfirm
                     title="确定删除该文件夹？"
                     @confirm="handleDeleteOne(record.itemId)"
                   >
-                    <a style="color: #ff4d4f">删除</a>
+                    <a-button type="text" size="small" danger>
+                      <template #icon><DeleteOutlined /></template>
+                    </a-button>
                   </a-popconfirm>
                 </a-space>
               </template>
@@ -168,6 +180,36 @@
         </div>
       </a-col>
     </a-row>
+
+    <!-- 分享管理弹窗 -->
+    <a-modal v-model:visible="shareVisible" :title="'分享 · ' + (shareItem?.itemTitle || '')" :footer="null" width="680px">
+      <div class="share-bar">
+        <a-input-number v-model:value="shareTtl" :min="1" placeholder="有效期（小时）" style="width: 170px" addon-after="小时" />
+        <a-button type="primary" :loading="shareLoading" @click="doCreateShare">生成分享</a-button>
+        <span class="share-hint">不填有效期则按系统默认；留空的分享长期有效。</span>
+      </div>
+      <a-table :columns="shareColumns" :data-source="shareList" row-key="id" :pagination="false" size="small">
+        <template #bodyCell="{ column, record }">
+          <template v-if="column.key === 'token'">
+            <code>{{ record.shareToken }}</code>
+          </template>
+          <template v-else-if="column.key === 'status'">
+            <a-tag :color="record.revoked ? 'default' : 'green'">{{ record.revoked ? '已撤回' : '有效' }}</a-tag>
+          </template>
+          <template v-else-if="column.key === 'action'">
+            <a-space :size="4">
+              <a @click="copyShare(record)">复制口令</a>
+              <a @click="doResolve(record)">查看内容</a>
+              <a-popconfirm v-if="!record.revoked" title="撤回该分享？" @confirm="doRevoke(record)">
+                <a>撤回</a>
+              </a-popconfirm>
+            </a-space>
+          </template>
+        </template>
+      </a-table>
+      <a-empty v-if="!shareList.length" description="暂无分享记录" style="margin:20px 0" />
+      <a-alert v-if="resolveText" type="info" show-icon class="share-resolve" message="分享内容" :description="resolveText" />
+    </a-modal>
 
     <!-- 新建文件夹弹窗 -->
     <a-modal
@@ -350,17 +392,120 @@
       </a-form>
     </a-modal>
 
-    <!-- 处理进度时间线抽屉 -->
+    <!-- 处理进度时间线抽屉：默认挂载到 body，由 antd 统一分配递增 z-index。
+         若沿用详情抽屉的 get-container=false + absolute，会与详情抽屉同层且 DOM 在前，
+         导致从详情里点开时被详情抽屉盖住（必须关掉详情才看得见）。 -->
     <a-drawer
       v-model:open="progressVisible"
       :title="`处理进度 · ${progressTitle}`"
       width="520"
-      :get-container="false"
-      :style="{ position: 'absolute' }"
     >
       <a-spin :spinning="progressLoading">
         <DocumentProgressTimeline :progress="currentProgress" />
       </a-spin>
+    </a-drawer>
+
+    <!-- 文档详情与管理抽屉：把原先堆在操作列的操作按职责分区承载 -->
+    <a-drawer
+      v-model:open="detailVisible"
+      :title="detailTitle"
+      width="560"
+      :get-container="false"
+      :style="{ position: 'absolute' }"
+    >
+      <div v-if="detailRecord" class="detail-drawer">
+        <!-- 文档概要 -->
+        <div class="detail-summary">
+          <div class="ds-title">{{ detailRecord.itemTitle || detailRecord.name }}</div>
+          <div class="ds-meta">
+            <a-tag :color="statusMap[detailRecord.itemStatus]?.color">
+              {{ statusMap[detailRecord.itemStatus]?.label || detailRecord.itemStatus }}
+            </a-tag>
+            <a-tag>{{ detailRecord.contentType || '文档' }}</a-tag>
+            <span v-if="detailRecord.itemVersion">v{{ detailRecord.itemVersion }}</span>
+          </div>
+        </div>
+
+        <a-tabs v-model:activeKey="detailTab" class="detail-tabs">
+          <!-- 内容：查看类操作 -->
+          <a-tab-pane key="content" tab="内容">
+            <div class="op-list">
+              <button class="op-row" @click="previewItem(detailRecord)">
+                <span class="op-ico"><EyeOutlined /></span>
+                <span class="op-text"><b>预览原文</b><small>查看解析后的完整原文内容</small></span>
+                <RightOutlined class="op-arrow" />
+              </button>
+              <button class="op-row" @click="openProgress(detailRecord)">
+                <span class="op-ico"><PlayCircleOutlined /></span>
+                <span class="op-text"><b>处理进度</b><small>查看解析、分块、向量化各阶段状态</small></span>
+                <RightOutlined class="op-arrow" />
+              </button>
+              <button class="op-row" @click="goChunks(detailRecord.itemId)">
+                <span class="op-ico"><FileSearchOutlined /></span>
+                <span class="op-text"><b>切片管理</b><small>查看并管理分块结果</small></span>
+                <RightOutlined class="op-arrow" />
+              </button>
+              <button class="op-row" @click="openSummary(detailRecord)">
+                <span class="op-ico"><InfoCircleOutlined /></span>
+                <span class="op-text"><b>文档摘要</b><small>查看或重新生成摘要</small></span>
+                <RightOutlined class="op-arrow" />
+              </button>
+            </div>
+          </a-tab-pane>
+
+          <!-- 版本：内容维护类操作 -->
+          <a-tab-pane key="version" tab="版本与索引">
+            <div class="op-list">
+              <button class="op-row" @click="openVersionHistory(detailRecord)">
+                <span class="op-ico"><HistoryOutlined /></span>
+                <span class="op-text"><b>版本历史</b><small>对比、回滚、管理定时生效版本</small></span>
+                <RightOutlined class="op-arrow" />
+              </button>
+              <button class="op-row" @click="openReupload(detailRecord)">
+                <span class="op-ico"><CloudUploadOutlined /></span>
+                <span class="op-text"><b>重新上传</b><small>替换文件并生成新版本</small></span>
+                <RightOutlined class="op-arrow" />
+              </button>
+              <a-popconfirm
+                title="确定重建索引？将重新分块并向量化该文档。"
+                @confirm="handleReindex(detailRecord.itemId)"
+              >
+                <button class="op-row">
+                  <span class="op-ico"><ReloadOutlined /></span>
+                  <span class="op-text"><b>重建索引</b><small>重新分块并向量化，不更换文件</small></span>
+                  <RightOutlined class="op-arrow" />
+                </button>
+              </a-popconfirm>
+            </div>
+          </a-tab-pane>
+
+          <!-- 属性：元数据与位置类操作 -->
+          <a-tab-pane key="property" tab="属性与位置">
+            <div class="op-list">
+              <button class="op-row" @click="openRename(detailRecord)">
+                <span class="op-ico"><EditOutlined /></span>
+                <span class="op-text"><b>重命名</b><small>修改文档显示名称</small></span>
+                <RightOutlined class="op-arrow" />
+              </button>
+              <button class="op-row" @click="openSingleTag(detailRecord)">
+                <span class="op-ico"><TagOutlined /></span>
+                <span class="op-text"><b>打标签</b><small>为文档添加或管理标签</small></span>
+                <RightOutlined class="op-arrow" />
+              </button>
+              <button class="op-row" @click="openMetadata(detailRecord)">
+                <span class="op-ico"><SettingOutlined /></span>
+                <span class="op-text"><b>元数据与密级</b><small>设置密级及自定义元数据</small></span>
+                <RightOutlined class="op-arrow" />
+              </button>
+              <button class="op-row" @click="openMove(detailRecord)">
+                <span class="op-ico"><SwapOutlined /></span>
+                <span class="op-text"><b>移动</b><small>移动到其他文件夹或根目录</small></span>
+                <RightOutlined class="op-arrow" />
+              </button>
+            </div>
+          </a-tab-pane>
+        </a-tabs>
+      </div>
     </a-drawer>
 
     <!-- 版本历史弹窗 -->
@@ -588,8 +733,10 @@
 import { ref, reactive, watch, onMounted } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { message } from "ant-design-vue";
-import { getItemList, deleteItem, getRawContent, createFolder, getKbDetail, getKbPaths, replaceFile, getItemVersions, rollbackItem, getVersionRawContent, moveItem, renameItem, reindexItem, getItemSummary, confirmSummary, regenerateSummary, getDocumentProgress, updateItem, listKbTags, cancelSchedule } from "@/api";
+import { EyeOutlined, DeleteOutlined, EditOutlined, UnorderedListOutlined, PlayCircleOutlined, FileSearchOutlined, FileTextOutlined, TagOutlined, InfoCircleOutlined, SwapOutlined, HistoryOutlined, CloudUploadOutlined, ReloadOutlined, RightOutlined, SettingOutlined } from "@ant-design/icons-vue";
+import { getItemList, deleteItem, getRawContent, createFolder, getKbDetail, getKbPaths, replaceFile, getItemVersions, rollbackItem, getVersionRawContent, moveItem, renameItem, reindexItem, getItemSummary, confirmSummary, regenerateSummary, getDocumentProgress, updateItem, listKbTags, cancelSchedule, toggleFavorite, isFavorited, createShare, listShares, revokeShare, resolveShare } from "@/api";
 import DocumentProgressTimeline from "@/components/DocumentProgressTimeline.vue";
+import PageBackButton from "@/components/PageBackButton.vue";
 import { useModelConfigGuard } from "@/composables/useModelConfigGuard";
 
 const route = useRoute();
@@ -622,6 +769,21 @@ const parentId = ref("");
 const selectedRowKeys = ref([]);
 const pathNames = ref([]);
 
+// 个人级：收藏与分享（仅知识对象，文件夹不参与）
+const favoriteMap = ref({});
+const shareVisible = ref(false);
+const shareItem = ref(null);
+const shareList = ref([]);
+const shareTtl = ref(null);
+const shareLoading = ref(false);
+const resolveText = ref('');
+const shareColumns = [
+  { title: '口令', key: 'token' },
+  { title: '有效期至', dataIndex: 'expiresAt', key: 'expiresAt' },
+  { title: '状态', key: 'status', width: 90 },
+  { title: '操作', key: 'action', width: 180 },
+];
+
 // 批量打标
 const batchTagVisible = ref(false);
 const batchTagLoading = ref(false);
@@ -645,6 +807,18 @@ const rawContent = ref("");
 const rawRenderType = ref("text");
 const rawSourceUrl = ref("");
 const rawSlides = ref([]);
+
+// 文档详情与管理抽屉
+const detailVisible = ref(false);
+const detailRecord = ref(null);
+const detailTab = ref("content");
+const detailTitle = ref("");
+function openDetail(record) {
+  detailRecord.value = record;
+  detailTitle.value = `文档详情 · ${record.itemTitle || record.name || ""}`;
+  detailTab.value = "content";
+  detailVisible.value = true;
+}
 
 // 处理进度时间线
 const progressVisible = ref(false);
@@ -798,7 +972,7 @@ const columns = [
   { title: "文件类型", dataIndex: "contentType", key: "contentType", width: 120 },
   { title: "标签", key: "tags", width: 160 },
   { title: "密级", key: "classificationLevel", width: 80 },
-  { title: "操作", key: "action", width: 360 },
+  { title: "操作", key: "action", width: 110 },
 ];
 
 async function fetchList() {
@@ -815,9 +989,111 @@ async function fetchList() {
     if (res.data.code === "200") {
       list.value = res.data.data?.list || [];
       pagination.total = Number(res.data.data?.total) || 0;
+      loadFavoriteFlags(list.value);
     }
   } finally {
     loading.value = false;
+  }
+}
+
+async function loadFavoriteFlags(rows) {
+  const items = (rows || []).filter((r) => r.knowledgeType !== "folder");
+  const flags = { ...favoriteMap.value };
+  await Promise.all(items.map(async (r) => {
+    try {
+      const res = await isFavorited(r.itemId);
+      if (res.data?.code === "200") flags[r.itemId] = !!res.data.data?.favorited;
+    } catch { /* 静默：收藏状态加载失败不影响列表 */ }
+  }));
+  favoriteMap.value = flags;
+}
+
+async function toggleFav(record) {
+  try {
+    const res = await toggleFavorite(record.itemId);
+    if (res.data?.code === "200") {
+      favoriteMap.value = { ...favoriteMap.value, [record.itemId]: !!res.data.data?.favorited };
+      message.success(res.data.data?.favorited ? "已收藏" : "已取消收藏");
+    } else {
+      message.error(res.data?.msg || "操作失败");
+    }
+  } catch {
+    message.error("操作失败");
+  }
+}
+
+async function openShare(record) {
+  shareItem.value = record;
+  shareTtl.value = null;
+  resolveText.value = "";
+  shareList.value = [];
+  shareVisible.value = true;
+  await loadShares();
+}
+
+async function loadShares() {
+  if (!shareItem.value) return;
+  try {
+    const res = await listShares(shareItem.value.itemId);
+    if (res.data?.code === "200") shareList.value = res.data.data || [];
+  } catch { /* 静默 */ }
+}
+
+async function doCreateShare() {
+  shareLoading.value = true;
+  try {
+    const data = shareTtl.value ? { ttlHours: shareTtl.value } : {};
+    const res = await createShare(shareItem.value.itemId, data);
+    if (res.data?.code === "200") {
+      message.success("分享已生成");
+      await loadShares();
+    } else {
+      message.error(res.data?.msg || "生成失败");
+    }
+  } catch (e) {
+    message.error(e?.response?.data?.message || "生成失败");
+  } finally {
+    shareLoading.value = false;
+  }
+}
+
+async function doRevoke(record) {
+  try {
+    const res = await revokeShare(record.id);
+    if (res.data?.code === "200") {
+      message.success("已撤回");
+      await loadShares();
+    } else {
+      message.error(res.data?.msg || "撤回失败");
+    }
+  } catch {
+    message.error("撤回失败");
+  }
+}
+
+async function copyShare(record) {
+  const link = `${window.location.origin}/?shareToken=${encodeURIComponent(record.shareToken)}`;
+  try {
+    await navigator.clipboard.writeText(link);
+    message.success("链接已复制（访问仍需在平台内登录）");
+  } catch {
+    message.info("口令：" + record.shareToken);
+  }
+}
+
+async function doResolve(record) {
+  try {
+    const res = await resolveShare(record.shareToken);
+    if (res.data?.code === "200") {
+      const d = res.data.data || {};
+      resolveText.value = `${d.itemTitle || d.title || "（无标题）"}${
+        d.itemId ? " · ID " + d.itemId : ""
+      }`;
+    } else {
+      resolveText.value = res.data?.msg || "解析失败";
+    }
+  } catch (e) {
+    resolveText.value = e?.response?.data?.message || "解析失败";
   }
 }
 
@@ -1650,4 +1926,39 @@ onMounted(() => {
   font-weight: bold;
   user-select: none;
 }
+
+// 文档详情与管理抽屉
+.detail-drawer {
+  .detail-summary {
+    padding-bottom: 16px;
+    border-bottom: 1px solid #f0f0f0;
+    margin-bottom: 8px;
+    .ds-title { font-size: 16px; font-weight: 600; color: #1d3028; }
+    .ds-meta {
+      display: flex; align-items: center; gap: 8px;
+      margin-top: 10px; font-size: 12px; color: #8a94a0;
+    }
+  }
+  .detail-tabs { margin-top: 4px; }
+  .op-list { display: flex; flex-direction: column; gap: 4px; padding-top: 12px; }
+  .op-row {
+    display: flex; align-items: center; gap: 12px;
+    width: 100%; text-align: left; font-family: inherit;
+    background: #fff; border: 1px solid #eef1f3; border-radius: 8px;
+    padding: 11px 14px; cursor: pointer; transition: border-color .15s, background .15s;
+    &:hover { border-color: #2f6b52; background: #f7faf8; }
+    .op-ico {
+      width: 34px; height: 34px; flex: 0 0 34px; border-radius: 8px;
+      background: #e7f1eb; color: #2f6b52;
+      display: flex; align-items: center; justify-content: center; font-size: 15px;
+    }
+    .op-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .op-text b { font-size: 13px; font-weight: 500; color: #1d3028; }
+    .op-text small { font-size: 11px; color: #9aa5af; }
+    .op-arrow { margin-left: auto; color: #c8d0d8; font-size: 11px; }
+  }
+}
+.share-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+.share-hint { font-size: 11px; color: #9aa5af; }
+.share-resolve { margin-top: 14px; }
 </style>

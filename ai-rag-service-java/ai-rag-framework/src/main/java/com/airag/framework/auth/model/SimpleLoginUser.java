@@ -1,6 +1,9 @@
 package com.airag.framework.auth.model;
 
+import com.airag.common.auth.TeamMembershipVO;
 import java.io.Serializable;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * 简单登录用户模型（本地配置账号，不接 SSO）。
@@ -22,6 +25,10 @@ public class SimpleLoginUser implements Serializable {
     private Long teamId;
     /** 平台超级管理员（独立于团队 RBAC，来自 sys_user.is_platform_admin） */
     private boolean platformAdmin;
+    /** 团队角色：owner/admin/member/readonly（按当前激活团队 sys_team_member.member_role 解析） */
+    private String teamRole;
+    /** 用户加入的所有工作空间（团队）及各自角色，供前端工作空间切换器使用 */
+    private List<TeamMembershipVO> memberships = new ArrayList<>();
 
     public String getUserId() { return userId; }
     public void setUserId(String userId) { this.userId = userId; }
@@ -37,6 +44,12 @@ public class SimpleLoginUser implements Serializable {
     public void setTeamId(Long teamId) { this.teamId = teamId; }
     public boolean isPlatformAdmin() { return platformAdmin; }
     public void setPlatformAdmin(boolean platformAdmin) { this.platformAdmin = platformAdmin; }
+    public String getTeamRole() { return teamRole; }
+    public void setTeamRole(String teamRole) { this.teamRole = teamRole; }
+    public List<TeamMembershipVO> getMemberships() { return memberships; }
+    public void setMemberships(List<TeamMembershipVO> memberships) {
+        this.memberships = memberships == null ? new ArrayList<>() : memberships;
+    }
 
     /** 隐藏密码后的安全副本，用于返回给前端 */
     public SimpleLoginUser safeCopy() {
@@ -47,6 +60,8 @@ public class SimpleLoginUser implements Serializable {
         u.role = this.role;
         u.teamId = this.teamId;
         u.platformAdmin = this.platformAdmin;
+        u.teamRole = this.teamRole;
+        u.memberships = new ArrayList<>(this.memberships);
         return u;
     }
 }

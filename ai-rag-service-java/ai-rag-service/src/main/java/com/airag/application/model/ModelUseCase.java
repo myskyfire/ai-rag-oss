@@ -4,6 +4,7 @@ import com.airag.domain.model.dto.CreateModelCommand;
 import com.airag.domain.model.dto.ModelConnectionTestResult;
 import com.airag.domain.model.dto.ModelDiscoveryRequest;
 import com.airag.domain.model.dto.ModelDiscoveryResult;
+import com.airag.domain.model.dto.ModelTestRequest;
 import com.airag.domain.model.dto.UpdateModelCommand;
 import com.airag.domain.model.service.ModelDiscoveryService;
 import com.airag.domain.model.service.ModelDomainService;
@@ -84,6 +85,31 @@ public class ModelUseCase {
     public ModelConnectionTestResult testConnection(Long id) {
         LOGGER.info("【模型】测试连接 | modelId={}", id);
         return modelDomainService.testConnection(id);
+    }
+
+    /** 保存前用临时参数测试模型（不落库，明文 key 仅本次使用）。 */
+    public ModelConnectionTestResult testConnectionDirect(ModelTestRequest request) {
+        LOGGER.info("【模型】临时参数测试连接 | modelCode={} modelType={}",
+                request == null ? null : request.getModelCode(), request == null ? null : request.getModelType());
+        return modelDomainService.testConnectionDirect(request);
+    }
+
+    // ══════════════ 平台试用模型池 ══════════════
+
+    public List<ModelVO> listTrial() {
+        return modelDomainService.listTrial();
+    }
+
+    public ModelVO createTrial(CreateModelCommand command) {
+        return modelDomainService.createTrial(command);
+    }
+
+    public void deleteTrial(Long id) {
+        modelDomainService.deleteTrial(id);
+    }
+
+    public ModelVO setTrialEnabled(Long id, Integer enabled) {
+        return modelDomainService.setTrialEnabled(id, enabled);
     }
 
     /** 拉取远程可用模型列表（API Key 仅用于本次请求，不落库、不记录日志） */

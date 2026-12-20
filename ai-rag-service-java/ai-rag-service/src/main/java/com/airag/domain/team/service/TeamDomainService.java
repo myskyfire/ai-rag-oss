@@ -216,7 +216,11 @@ public class TeamDomainService {
     /** 生成邀请码：仅团队管理员及以上可生成（V1.4 收紧，普通成员不得拉人）。 */
     public TeamInviteVO createInvite(Long teamId, CreateTeamInviteCommand command) {
         Long currentUserId = requireLogin();
-        requireTeam(teamId);
+        TeamEntity team = requireTeam(teamId);
+        if (isPersonalTeam(team)) {
+            throw new BizException(ErrorCodes.FORBIDDEN,
+                    "个人空间不对外开放，不能生成邀请码；需要协作请创建一个团队");
+        }
         authorizationService.requireAdminPlus(teamId, currentUserId);
 
         int maxUses = command.getMaxUses() == null || command.getMaxUses() <= 0
@@ -296,6 +300,10 @@ public class TeamDomainService {
         verifyEmailBinding(invite, currentUserId);
 
         TeamEntity team = requireTeam(invite.getTeamId());
+        if (isPersonalTeam(team)) {
+            throw new BizException(ErrorCodes.FORBIDDEN,
+                    "该邀请码指向个人空间，个人空间不接收新成员；如需协作请加入对应团队");
+        }
         if (teamRepository.isActiveMember(team.getId(), currentUserId)) {
             return toVO(team, currentUserId);
         }
@@ -315,6 +323,18 @@ public class TeamDomainService {
     /** 校验当前用户是否为指定团队的在册成员；供 KB 创建绑定团队时调用。 */
     public boolean isCurrentUserMember(Long teamId) {
         return teamRepository.isActiveMember(teamId, identityProvider.getCurrentUserId());
+    }
+
+    /**
+     * 纯查询指定团队的 owner 是否为给定用户（无成员/登录校验）。
+     * 供知识库建库判定"当前工作空间是不是本人 owner 的空间"使用。
+     */
+    public boolean isOwner(Long teamId, Long userId) {
+        if (teamId == null || userId == null) {
+            return false;
+        }
+        TeamEntity team = teamRepository.findById(teamId);
+        return team != null && userId.equals(team.getOwnerId());
     }
 
     /**
@@ -402,6 +422,28 @@ public class TeamDomainService {
         return team;
     }
 
+    /**
+     * 判断是否为个人空间（注册时自动创建的个人团队，teamCode 以 personal- 开头）。
+     *
+     * <p>个人空间私有、只有 owner 一人，不允许生成邀请码、也不允许通过邀请码把外人拉进来。
+     * 需要协作时必须另建协作团队——这是个人空间与协作团队职责分离的模型约定。</p>
+     */
+    private boolean isPersonalTeam(TeamEntity team) {
+        String code = team != null ? team.getTeamCode() : null;
+        return code != null && code.startsWith("personal-");
+    }
+
+    /**
+     * 按 id 判断是否为个人空间（供知识库等跨领域校验复用）。
+     * 个人空间不是协作团队，不能作为团队知识库的归属。
+     */
+    public boolean isPersonalTeamById(Long teamId) {
+        if (teamId == null) {
+            return false;
+        }
+        return isPersonalTeam(teamRepository.findById(teamId));
+    }
+
     private Long requireLogin() {
         Long id = identityProvider.getCurrentUserId();
         if (id == null) {
@@ -440,6 +482,18 @@ public class TeamDomainService {
         vo.setUserId(entity.getUserId());
         vo.setMemberRole(entity.getMemberRole());
         vo.setStatus(entity.getStatus());
+        // 补齐可读身份：优先显示名（如「张三」），登录名作为唯一标识防重名。
+        // 配置文件的 admin（userId=0）不在 sys_user 表中，查不到时回退到占位展示。
+        UserEntity user = userRepository.findById(entity.getUserId());
+        if (user != null) {
+            String display = user.getDisplayName();
+            vo.setDisplayName(display != null && !display.isBlank() ? display : user.getUserName());
+            vo.setUserName(user.getUserName());
+        } else if (entity.getUserId() != null && entity.getUserId() == 0L) {
+            // 配置文件 admin（userId=0）不在 sys_user 表，按登录态一致口径兜底
+            vo.setDisplayName("管理员");
+            vo.setUserName("admin");
+        }
         return vo;
     }
 

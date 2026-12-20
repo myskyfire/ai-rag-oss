@@ -15,6 +15,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Tag;
 
 import java.util.List;
 
@@ -25,6 +26,7 @@ import static org.mockito.Mockito.*;
 /**
  * FAQ 审批单测：权限判定、CAS 跃迁、驳回意见校验、待审列表越权防护。
  */
+@Tag("security-regression")
 class FaqReviewUseCaseTest {
 
     private FaqRepository faqRepository;

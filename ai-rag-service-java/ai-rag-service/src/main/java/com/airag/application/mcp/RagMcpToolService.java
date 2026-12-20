@@ -17,6 +17,7 @@ import com.airag.domain.graph.dto.GraphQueryCommand;
 import com.airag.domain.graph.vo.GraphQueryResponse;
 import com.airag.domain.identity.model.UnifiedIdentity;
 import com.airag.domain.identity.service.UnifiedIdentityProvider;
+import com.airag.infrastructure.entity.ApiKeyScope;
 import com.airag.domain.item.dto.CreateKnowledgeItemCommand;
 import com.airag.domain.model.service.ModelDomainService;
 import com.airag.domain.model.vo.ModelVO;
@@ -86,6 +87,7 @@ public class RagMcpToolService {
     private final GraphQueryUseCase graphQueryUseCase;
     private final TagUseCase tagUseCase;
     private final UnifiedIdentityProvider identityProvider;
+    private final ApiKeyCapabilityGuard capabilityGuard;
 
     public RagMcpToolService(SearchUseCase searchUseCase,
                              AskUseCase askUseCase,
@@ -98,7 +100,8 @@ public class RagMcpToolService {
                              ModelDomainService modelDomainService,
                              GraphQueryUseCase graphQueryUseCase,
                              TagUseCase tagUseCase,
-                             UnifiedIdentityProvider identityProvider) {
+                             UnifiedIdentityProvider identityProvider,
+                             ApiKeyCapabilityGuard capabilityGuard) {
         this.searchUseCase = searchUseCase;
         this.askUseCase = askUseCase;
         this.knowledgeItemQueryUseCase = knowledgeItemQueryUseCase;
@@ -111,6 +114,7 @@ public class RagMcpToolService {
         this.graphQueryUseCase = graphQueryUseCase;
         this.tagUseCase = tagUseCase;
         this.identityProvider = identityProvider;
+        this.capabilityGuard = capabilityGuard;
     }
 
     // ==================== 检索与问答 ====================
@@ -181,6 +185,7 @@ public class RagMcpToolService {
                     显式参数（searchMode/vectorWeight 等）优先级高于预设。""", required = false) String searchIntent,
             @ToolParam(description = "分块上下文窗口大小（v1.7），返回匹配分块前后各 N 个相邻分块内容拼接在 snippet 中。默认 0（仅返回匹配分块），建议 1-3", required = false) Integer contextWindow) {
 
+        capabilityGuard.require(ApiKeyScope.CAP_RETRIEVE);
         SearchRequest req = new SearchRequest();
         req.setQuery(query);
         req.setLimit(topK != null ? topK : 10);
@@ -265,12 +270,14 @@ public class RagMcpToolService {
     @Tool(description = "按 ID 获取单个知识对象的详情（标题、类型、摘要等，不含分块内容）")
     public KnowledgeItemDetailVO ragGetItem(
             @ToolParam(description = "知识对象 ID（Snowflake 19 位字符串）") String itemId) {
+        capabilityGuard.require(ApiKeyScope.CAP_READ_ITEMS);
         return knowledgeItemQueryUseCase.get(Long.parseLong(itemId));
     }
 
     @Tool(description = "按 ID 获取知识对象的分块列表（含分块文本内容）")
     public Map<String, Object> ragGetItemChunks(
             @ToolParam(description = "知识对象 ID（Snowflake 19 位字符串）") String itemId) {
+        capabilityGuard.require(ApiKeyScope.CAP_READ_ITEMS);
         Long itemIdLong = Long.parseLong(itemId);
         List<ItemChunkVO> chunks = faqUseCase.listChunks(itemIdLong);
         Map<String, Object> result = new LinkedHashMap<>();
@@ -321,6 +328,7 @@ public class RagMcpToolService {
             @ToolParam(description = "知识库 ID（Snowflake 19 位字符串）", required = false) String kbId,
             @ToolParam(description = "知识库编码（如 sys_a_kb），与 kbId 同时传时 code 优先", required = false) String kbCode,
             @ToolParam(description = "标签名关键字过滤（可选，大小写不敏感）", required = false) String keyword) {
+        capabilityGuard.require(ApiKeyScope.CAP_READ_ITEMS);
         Long kbIdLong;
         if (kbCode != null && !kbCode.isBlank()) {
             KnowledgeBaseDetailVO kb = knowledgeBaseQueryUseCase.getByCode(kbCode);
@@ -353,6 +361,7 @@ public class RagMcpToolService {
             @ToolParam(description = "名称关键字", required = false) String keyword,
             @ToolParam(description = "页码，默认 1", required = false) Integer pageNo,
             @ToolParam(description = "每页条数，默认 20", required = false) Integer pageSize) {
+        capabilityGuard.require(ApiKeyScope.CAP_LIST_KBS);
         PageVO<KnowledgeBaseSummaryVO> page = knowledgeBaseQueryUseCase.listPage(
                 null, null, status, keyword,
                 pageNo != null ? pageNo : 1,
@@ -372,6 +381,7 @@ public class RagMcpToolService {
             @ToolParam(description = "知识类型：document/faq/guide/folder，为空则返回全部", required = false) String knowledgeType,
             @ToolParam(description = "页码，默认 1", required = false) Integer pageNo,
             @ToolParam(description = "每页条数，默认 20", required = false) Integer pageSize) {
+        capabilityGuard.require(ApiKeyScope.CAP_READ_ITEMS);
         Long kbIdLong;
         if (kbCode != null && !kbCode.isBlank()) {
             KnowledgeBaseDetailVO kb = knowledgeBaseQueryUseCase.getByCode(kbCode);
@@ -413,6 +423,7 @@ public class RagMcpToolService {
             @ToolParam(description = "v1.6 新增 半衰期天数，知识可信度衰减到 50% 所需天数，默认 365", required = false) Integer decayHalfLifeDays,
             @ToolParam(description = "v1.6 新增 初始可信度 [0, 1]，写入时对知识质量的评估，默认 1.0", required = false) Double initialConfidence,
             @ToolParam(description = "v1.6 新增 过时判定阈值 [0, 1]，freshness 低于此值视为已过时，默认 0.2", required = false) Double staleThreshold) {
+        capabilityGuard.require(ApiKeyScope.CAP_INGEST);
         CreateKnowledgeItemCommand cmd = new CreateKnowledgeItemCommand();
         Long targetKbId;
         if (kbCode != null && !kbCode.isBlank()) {
@@ -500,6 +511,7 @@ public class RagMcpToolService {
             @ToolParam(description = "调用方的额外上下文信息，如：已尝试过的方法、已有的理解、当前阻塞点。可选，建议提供。", required = false) String context,
             @ToolParam(description = "追问目标问题 ID（多轮对话时使用，指向之前 ragAsk 返回的 questionId）。可选，最多 2 轮追问。", required = false) String followUpTo) {
 
+        capabilityGuard.require(ApiKeyScope.CAP_ASK);
         // 构建问题上下文
         QuestionContext ctx = new QuestionContext();
         ctx.setQuestion(question);
@@ -553,6 +565,7 @@ public class RagMcpToolService {
     public Map<String, Object> ragGetReply(
             @ToolParam(description = "问题唯一标识（必填），由 ragAsk 返回。格式 q_{callerSystem}_{timestamp}_{random}") String questionId) {
 
+        capabilityGuard.require(ApiKeyScope.CAP_ASK);
         // 从 questionId 中提取 callerSystem，用于系统级路由校验
         String callerSystem = extractCallerSystemFromQuestionId(questionId);
         // 用户级隔离：以当前认证身份的 isolationKey 校验，防止同平台不同用户串接上下文
@@ -676,6 +689,7 @@ public class RagMcpToolService {
     public Map<String, Object> ragListModels(
             @ToolParam(description = "模型类型过滤（可选）：embedding | reranker | llm | file_processing，不传返回全部",
                        required = false) String modelType) {
+        capabilityGuard.require(ApiKeyScope.CAP_READ_MODELS);
         List<ModelVO> models;
         if (modelType != null && !modelType.isBlank()) {
             models = modelDomainService.listByType(modelType.trim());
@@ -704,6 +718,7 @@ public class RagMcpToolService {
             调用方在发起问答/检索前可调用此工具了解当前生效的模型配置。""")
     public Map<String, Object> ragGetModel(
             @ToolParam(description = "模型类型：embedding | reranker | llm | file_processing") String modelType) {
+        capabilityGuard.require(ApiKeyScope.CAP_READ_MODELS);
         if (modelType == null || modelType.isBlank()) {
             throw new com.airag.common.exception.BizException(
                     com.airag.common.constant.ErrorCodes.BAD_REQUEST,
@@ -762,6 +777,7 @@ public class RagMcpToolService {
             @ToolParam(description = "检索召回条数，默认 8", required = false) Integer topK,
             @ToolParam(description = "是否返回引用来源，默认 true", required = false) Boolean withReferences,
             @ToolParam(description = "检索参数覆写（可选），非 null 字段覆盖默认值。包含 searchMode/needRerank/vectorWeight/bm25Weight/titleWeight/entityWeight/tagWeight/vectorTopK/bm25TopK/titleTopK/entityTopK/tagTopK/rerankTopN/scoreThreshold/searchIntent/freshnessPreset/contextWindow/filters/exclude/sortBy", required = false) SearchOverrides searchOverrides) {
+        capabilityGuard.require(ApiKeyScope.CAP_CHAT);
         AskCommand req = new AskCommand();
         req.setQuery(query);
         req.setKbIds(kbIds);
@@ -787,6 +803,7 @@ public class RagMcpToolService {
             @ToolParam(description = "返回节点数上限（可选，默认 50）", required = false) Integer nodeLimit,
             @ToolParam(description = "是否返回证据片段（可选，默认 true）", required = false) Boolean needEvidence,
             @ToolParam(description = "限定关系类型白名单（可选），如 ['depends_on','relates_to']", required = false) List<String> allowedRelations) {
+        capabilityGuard.require(ApiKeyScope.CAP_RETRIEVE);
         GraphQueryCommand command = new GraphQueryCommand();
         command.setQuery(query);
         command.setKbId(kbId);
@@ -807,6 +824,7 @@ public class RagMcpToolService {
             调用方在首次使用 RAG MCP 工具前可调用此工具确认服务可用，
             避免在服务不可用时进行无效的检索/问答调用。""")
     public Map<String, Object> ragSystemHealth() {
+        capabilityGuard.require(ApiKeyScope.CAP_SYSTEM);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("status", "UP");
         result.put("service", "ai-rag-service-java");

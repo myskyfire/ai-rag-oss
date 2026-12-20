@@ -1,103 +1,156 @@
 <template>
-  <div class="kb-list-page">
-    <!-- 面包屑 -->
-    <a-breadcrumb style="margin-bottom: 16px">
-      <a-breadcrumb-item>
-        <a @click="navigateTo(null)">知识库管理</a>
-      </a-breadcrumb-item>
-      <a-breadcrumb-item v-for="crumb in breadcrumbs" :key="crumb.id">
+  <div class="kb-card-page">
+    <!-- 目录路径条：业务页自带面包屑被布局层隐藏，这里自建，逐级可点回退 -->
+    <div class="path-bar">
+      <a @click="navigateTo(null)">知识库</a>
+      <template v-for="crumb in breadcrumbs" :key="crumb.id">
+        <span class="sep">/</span>
         <a @click="navigateTo(crumb.id)">{{ crumb.name }}</a>
-      </a-breadcrumb-item>
-    </a-breadcrumb>
+      </template>
+      <span v-if="breadcrumbs.length" class="sep">/</span>
+      <span v-if="breadcrumbs.length" class="current">{{ breadcrumbs[breadcrumbs.length - 1].name }}</span>
+    </div>
 
-    <!-- 头部操作栏 -->
+    <!-- 操作栏 -->
     <div class="page-header">
-      <h2>{{ breadcrumbs.length ? breadcrumbs[breadcrumbs.length - 1].name : '知识库管理' }}</h2>
+      <a-input-search
+        v-model:value="searchKeyword"
+        placeholder="搜索当前目录下的知识库"
+        style="width: 280px"
+        @search="onSearch"
+      />
       <div class="header-actions">
-        <a-input-search
-          v-model:value="searchKeyword"
-          placeholder="搜索知识库名称"
-          style="width: 260px"
-          @search="onSearch"
-          allow-clear
-        />
         <a-button @click="showFolderModal">
-          <template #icon><folder-outlined /></template>
+          <template #icon><FolderOutlined /></template>
           新建文件夹
         </a-button>
-        <a-button type="primary" @click="showCreateModal">
-          + 新建知识库
-        </a-button>
+        <a-button type="primary" @click="showCreateModal">+ 新建知识库</a-button>
       </div>
     </div>
 
-    <!-- 数据表格 -->
-    <a-table
-      :columns="columns"
-      :data-source="list"
-      :loading="loading"
-      :pagination="pagination"
-      row-key="id"
-      @change="onTableChange"
-    >
-      <template #bodyCell="{ column, record }">
-        <template v-if="column.key === 'kbName'">
-          <template v-if="record.kbType === 'folder'">
-            <folder-outlined style="margin-right: 4px; color: #faad14" />
-            <a @click="navigateTo(record.id)">{{ record.kbName }}</a>
-            <a-tag style="margin-left: 8px" color="orange">文件夹</a-tag>
-          </template>
-          <template v-else>
-            <a @click="goItems(record.id)">{{ record.kbName }}</a>
-          </template>
-        </template>
-        <template v-if="column.key === 'kbType' && record.kbType !== 'folder'">
-          <a-tag>{{ typeMap[record.kbType] || record.kbType }}</a-tag>
-        </template>
-        <template v-if="column.key === 'status'">
-          <a-tag :color="statusMap[record.status]?.color">
-            {{ statusMap[record.status]?.label || record.status }}
-          </a-tag>
-        </template>
-        <template v-if="column.key === 'sensitivityLevel'">
-          <a-tag v-if="record.sensitivityLevel === 'sensitive'" color="orange">敏感</a-tag>
-          <a-tag v-else-if="record.sensitivityLevel === 'restricted'" color="red">受限</a-tag>
-          <span v-else style="color: #999">普通</span>
-        </template>
-        <template v-if="column.key === 'updatedAt'">
-          {{ formatTime(record.updatedAt) }}
-        </template>
-        <template v-if="column.key === 'action'">
-          <a-space v-if="record.kbType !== 'folder'">
-            <a @click="goDetail(record.id)">配置</a>
-            <a @click="showEditModal(record)">编辑</a>
-            <a @click="goItems(record.id)">文档</a>
-            <a @click="goSearch(record.id)">检索</a>
-            <a @click="goGraph(record.id)">图谱</a>
-            <a @click="goGraphQuery(record.id)">图谱分析</a>
-            <a-popconfirm
-              title="确定删除该知识库？"
-              ok-text="确定"
-              cancel-text="取消"
-              @confirm="handleDelete(record.id)"
-            >
-              <a style="color: #ff4d4f">删除</a>
-            </a-popconfirm>
-          </a-space>
-          <a-space v-else>
-            <a @click="navigateTo(record.id)">打开</a>
-            <a-popconfirm
-              title="确定删除该文件夹？子文件夹和知识库不会自动删除"
-              ok-text="确定"
-              cancel-text="取消"
-              @confirm="handleDelete(record.id)"
-            >
-              <a style="color: #ff4d4f">删除</a>
-            </a-popconfirm>
-          </a-space>
-        </template>
+    <a-spin :spinning="loading">
+      <!-- 文件夹分组 -->
+      <template v-if="folderCards.length">
+        <div class="group-title">
+          <span>文件夹</span>
+          <span class="group-count">{{ folderCards.length }}</span>
+        </div>
+        <div class="card-grid">
+          <article
+            v-for="record in folderCards"
+            :key="record.id"
+            class="kb-card folder-card"
+            @click="navigateTo(record.id)"
+          >
+            <div class="card-top">
+              <div class="card-icon folder">
+                <FolderOutlined />
+              </div>
+              <div class="card-title-wrap">
+                <div class="card-title" :title="record.kbName">{{ record.kbName }}</div>
+                <div class="card-sub">文件夹 · {{ record.kbCode }}</div>
+              </div>
+            </div>
+            <div class="card-body">
+              <div class="count-line">
+                <span class="num">{{ record.childrenCount || 0 }}</span> 个子项
+                <span class="dot">·</span>
+                <span class="num">{{ record.itemCount || 0 }}</span> 篇文档
+              </div>
+            </div>
+            <div class="card-foot" @click.stop>
+              <a @click="navigateTo(record.id)">打开</a>
+              <a-popconfirm
+                title="确定删除该文件夹？子文件夹和知识库不会自动删除"
+                ok-text="确定"
+                cancel-text="取消"
+                @confirm="handleDelete(record.id)"
+              >
+                <a class="danger-link">删除</a>
+              </a-popconfirm>
+              <span class="foot-time">{{ formatTime(record.updatedAt) }}</span>
+            </div>
+          </article>
+        </div>
       </template>
-    </a-table>
+
+      <!-- 知识库分组 -->
+      <template v-if="kbCards.length">
+        <div class="group-title">
+          <span>知识库</span>
+          <span class="group-count">{{ kbCards.length }}</span>
+        </div>
+        <div class="card-grid">
+          <article
+            v-for="record in kbCards"
+            :key="record.id"
+            class="kb-card"
+            @click="goItems(record.id)"
+          >
+            <div class="card-top">
+              <div class="card-icon kb">{{ firstChar(record.kbName) }}</div>
+              <div class="card-title-wrap">
+                <div class="card-title" :title="record.kbName">{{ record.kbName }}</div>
+                <div class="card-sub">{{ record.kbCode }}</div>
+              </div>
+              <a-tag class="status-tag" :color="statusMap[record.status]?.color">
+                {{ statusMap[record.status]?.label || record.status }}
+              </a-tag>
+            </div>
+            <div class="card-body">
+              <div class="tag-row">
+                <a-tag class="type-tag">{{ typeMap[record.kbType] || record.kbType }}</a-tag>
+                <a-tag v-if="record.sensitivityLevel === 'sensitive'" color="orange">敏感</a-tag>
+                <a-tag v-else-if="record.sensitivityLevel === 'restricted'" color="red">受限</a-tag>
+              </div>
+              <div class="count-line">
+                <span class="num">{{ record.itemCount ?? 0 }}</span> 篇文档
+                <span v-if="record.faqCount" class="dot">·</span>
+                <span v-if="record.faqCount"><span class="num">{{ record.faqCount }}</span> 条 FAQ</span>
+              </div>
+            </div>
+            <div class="card-foot" @click.stop>
+              <a @click="goItems(record.id)">文档</a>
+              <a @click="goDetail(record.id)">配置</a>
+              <a-dropdown trigger="['click']">
+                <a class="more-btn">更多<DownOutlined /></a>
+                <template #overlay>
+                  <a-menu @click="(e) => onMoreClick(e, record)">
+                    <a-menu-item key="edit">编辑信息</a-menu-item>
+                    <a-menu-divider />
+                    <a-menu-item key="search">检索测试</a-menu-item>
+                    <a-menu-item key="graph">图谱可视化</a-menu-item>
+                    <a-menu-item key="graphQuery">图谱分析</a-menu-item>
+                    <a-menu-divider />
+                    <a-menu-item key="delete" class="danger-item">删除知识库</a-menu-item>
+                  </a-menu>
+                </template>
+              </a-dropdown>
+              <span class="foot-time">{{ formatTime(record.updatedAt) }}</span>
+            </div>
+          </article>
+        </div>
+      </template>
+
+      <!-- 空状态 -->
+      <div v-if="!loading && !folderCards.length && !kbCards.length" class="empty-state">
+        <FolderOutlined class="empty-icon" />
+        <div class="empty-title">这个目录还是空的</div>
+        <div class="empty-desc">可以新建文件夹或知识库来组织内容</div>
+      </div>
+    </a-spin>
+
+    <!-- 分页 -->
+    <div v-if="pagination.total > pagination.pageSize" class="pager">
+      <a-pagination
+        v-model:current="pagination.current"
+        v-model:page-size="pagination.pageSize"
+        :total="pagination.total"
+        :show-size-changer="true"
+        :show-total="(t) => `共 ${t} 项`"
+        @change="onPageChange"
+      />
+    </div>
 
     <!-- 新建/编辑知识库弹窗 -->
     <a-modal
@@ -107,6 +160,17 @@
       @cancel="modalVisible = false"
       :confirm-loading="submitLoading"
     >
+      <!-- 建库入口按"当前工作空间 owner 是不是我"区分 -->
+      <a-alert
+        v-if="!editingRecord"
+        :type="iOwnWorkspace ? 'info' : 'warning'"
+        show-icon
+        style="margin-bottom: 16px"
+        :message="`当前在「${workspaceLabel}」`"
+        :description="iOwnWorkspace
+          ? '这个空间属于你，可以创建个人知识库（仅自己可见）或团队知识库（成员共享）。'
+          : '你不是这个空间的所有者，在这里只能创建团队知识库，创建后会归到当前空间。需要个人知识库时，请先切换到你自己的个人空间。'"
+      />
       <a-form
         ref="formRef"
         :model="formState"
@@ -120,27 +184,35 @@
         <a-form-item label="知识库名称" name="kbName">
           <a-input v-model:value="formState.kbName" placeholder="请输入名称" />
         </a-form-item>
-        <a-form-item label="知识库类型" name="kbType">
+        <!-- 仅本人拥有的空间可选类型；别人的空间锁定为团队库 -->
+        <a-form-item v-if="!editingRecord && iOwnWorkspace" label="知识库类型" name="kbType">
           <a-select v-model:value="formState.kbType" placeholder="请选择类型" @change="onKbTypeChange">
-            <a-select-option value="team">团队知识库</a-select-option>
-            <a-select-option value="personal">个人知识库</a-select-option>
+            <a-select-option value="personal">个人知识库（仅自己可见，归个人空间）</a-select-option>
+            <a-select-option value="team">团队知识库（归属我拥有的团队，成员按角色共享）</a-select-option>
           </a-select>
         </a-form-item>
-        <a-form-item v-if="formState.kbType === 'team'" label="所属团队" name="teamId">
+        <!-- 本人空间 + 团队库：团队下拉只列我 owner 的团队；别人的空间不需要选（后端强制归当前团队） -->
+        <a-form-item
+          v-if="!editingRecord && iOwnWorkspace && formState.kbType === 'team'"
+          label="归属团队"
+          name="teamId"
+        >
           <a-select
             v-model:value="formState.teamId"
-            placeholder="请选择你所在的团队"
+            placeholder="请选择你拥有的团队"
             :loading="teamsLoading"
             show-search
             :filter-option="(i, o) => o.label.toLowerCase().includes(i.toLowerCase())"
           >
-            <a-select-option v-for="t in myTeams" :key="t.id" :value="t.id" :label="t.teamName">
-              {{ t.teamName }}（{{ t.memberCount }} 人）
+            <a-select-option v-for="t in ownedTeams" :key="t.id" :value="t.id" :label="t.teamName">
+              {{ t.teamName }}
             </a-select-option>
+            <template #notFoundContent>
+              <div style="padding:8px;color:#999;font-size:12px">
+                没有可选的协作团队。个人空间不能作为团队库归属，如需团队协作请先到「团队」页创建一个团队。
+              </div>
+            </template>
           </a-select>
-          <div v-if="myTeams.length === 0" style="color:#fa8c16;font-size:12px;margin-top:2px">
-            你还没有加入任何团队，请先在「团队管理」中创建或加入团队，再建团队知识库。
-          </div>
         </a-form-item>
         <a-form-item label="知识库可见等级" name="sensitivityLevel">
           <a-select v-model:value="formState.sensitivityLevel" placeholder="请选择可见等级">
@@ -186,11 +258,11 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from "vue";
+import { ref, reactive, computed, onMounted } from "vue";
 import { useRouter, useRoute } from "vue-router";
-import { message } from "ant-design-vue";
-import { FolderOutlined } from "@ant-design/icons-vue";
-import { getKbList, createKb, updateKb, deleteKb, createKbFolder, getKbPaths, getMyTeams } from "@/api";
+import { message, Modal } from "ant-design-vue";
+import { FolderOutlined, DownOutlined } from "@ant-design/icons-vue";
+import { getKbList, createKb, updateKb, deleteKb, createKbFolder, getKbPaths, getUserInfo, getMyTeams } from "@/api";
 
 const router = useRouter();
 const route = useRoute();
@@ -214,35 +286,30 @@ const currentParentId = ref(null);
 // 面包屑
 const breadcrumbs = ref([]);
 
-// 表格列定义
-const columns = [
-  { title: "名称", dataIndex: "kbName", key: "kbName" },
-  { title: "编码", dataIndex: "kbCode", key: "kbCode", width: 150 },
-  { title: "类型", key: "kbType", width: 100 },
-  { title: "可见等级", key: "sensitivityLevel", width: 100 },
-  { title: "状态", key: "status", width: 100 },
-  { title: "更新时间", dataIndex: "updatedAt", key: "updatedAt", width: 180 },
-  { title: "操作", key: "action", width: 260, fixed: "right" },
-];
-
 // 列表数据
 const list = ref([]);
 const loading = ref(false);
+
+// 卡片分组：文件夹在前，知识库在后
+const folderCards = computed(() => list.value.filter((r) => r.kbType === "folder"));
+const kbCards = computed(() => list.value.filter((r) => r.kbType !== "folder"));
+
+function firstChar(name) {
+  return name ? name.charAt(0) : "库";
+}
 
 function formatTime(iso) {
   if (!iso) return "-";
   const d = new Date(iso);
   const pad = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 const searchKeyword = ref("");
 
 const pagination = reactive({
   current: 1,
-  pageSize: 10,
+  pageSize: 12,
   total: 0,
-  showSizeChanger: true,
-  showTotal: (total) => `共 ${total} 条`,
 });
 
 // 弹窗相关
@@ -254,46 +321,89 @@ const formRef = ref(null);
 const formState = reactive({
   kbCode: "",
   kbName: "",
-  kbType: "team",
+  kbType: "team",   // 仅本人空间可选；别人的空间忽略此值
   teamId: undefined,
   parentId: null,
   sensitivityLevel: "normal",
   description: "",
 });
 
-// 我所在的团队（团队知识库创建时绑定）
+// 当前登录用户 + 我加入的团队（TeamVO 带 ownerId / myRole / teamCode）
+const currentWorkspace = ref(null); // 当前登录用户（含 teamId / userId / ...）
 const myTeams = ref([]);
 const teamsLoading = ref(false);
 
-async function loadMyTeams() {
-  teamsLoading.value = true;
-  try {
-    const resp = await getMyTeams();
-    myTeams.value = resp.data?.data || [];
-  } catch (e) {
-    myTeams.value = [];
-  } finally {
-    teamsLoading.value = false;
-  }
+const currentWorkspaceTeam = computed(() =>
+  (myTeams.value || []).find((x) => String(x.id) === String(currentWorkspace.value?.teamId))
+);
+
+// 当前工作空间 owner 是不是我——决定建库入口形态
+const iOwnWorkspace = computed(() => {
+  const uid = currentWorkspace.value?.userId;
+  const t = currentWorkspaceTeam.value;
+  if (t?.myRole === "owner" || t?.myRole === "OWNER") return true;
+  return uid != null && t?.ownerId != null && String(t.ownerId) === String(uid);
+});
+
+// 是否个人空间（注册时自动生成，teamCode 以 personal- 开头）：仅自己可见、不可拉人，不能当协作团队用
+function isPersonalTeam(t) {
+  return !!t && String(t.teamCode || "").startsWith("personal-");
 }
 
+// 团队库归属下拉：只列我 owner 的【真实协作团队】。
+// 排除两类：① 我只是成员的团队（非 owner）；② 注册时自动生成的个人空间——个人空间不是团队，
+// 要团队协作得单独建团队，所以不在这里出现（与 team/list.vue、workbench.vue 口径一致）。
+const ownedTeams = computed(() =>
+  (myTeams.value || []).filter((t) => {
+    if (isPersonalTeam(t)) return false;
+    const uid = currentWorkspace.value?.userId;
+    return (t.myRole === "owner" || t.myRole === "OWNER")
+      || (uid != null && t.ownerId != null && String(t.ownerId) === String(uid));
+  })
+);
+
+const workspaceLabel = computed(() => {
+  const t = currentWorkspaceTeam.value;
+  if (t?.teamName) return t.teamName;
+  return currentWorkspace.value?.displayName
+    ? `${currentWorkspace.value.displayName}的个人空间`
+    : "当前工作空间（加载中…）";
+});
+
 function onKbTypeChange() {
-  if (formState.kbType === "team" && myTeams.value.length === 0) {
-    loadMyTeams();
+  if (formState.kbType === "team" && !formState.teamId) {
+    // 默认选中当前空间，但仅当它是真实协作团队（个人空间不能作为团队库归属）
+    const t = currentWorkspaceTeam.value;
+    if (t && !isPersonalTeam(t) && ownedTeams.value.some((x) => String(x.id) === String(t.id))) {
+      formState.teamId = t.id;
+    }
   }
   if (formState.kbType === "personal") {
     formState.teamId = undefined;
   }
 }
 
+async function loadWorkspace() {
+  teamsLoading.value = true;
+  try {
+    const [userResp, teamsResp] = await Promise.all([getUserInfo(), getMyTeams()]);
+    currentWorkspace.value = userResp.data?.data || null;
+    myTeams.value = teamsResp.data?.data || [];
+  } catch {
+    currentWorkspace.value = null;
+    myTeams.value = [];
+  } finally {
+    teamsLoading.value = false;
+  }
+}
+
 const formRules = {
   kbCode: [{ required: true, message: "请输入知识库编码" }],
   kbName: [{ required: true, message: "请输入知识库名称" }],
-  kbType: [{ required: true, message: "请选择知识库类型" }],
   teamId: [{
     validator: async (_rule, value) => {
-      if (formState.kbType === "team" && !value) {
-        throw new Error("团队知识库必须选择所属团队");
+      if (iOwnWorkspace.value && formState.kbType === "team" && !value) {
+        throw new Error("请选择归属团队");
       }
     },
     trigger: "change",
@@ -306,13 +416,12 @@ function showEditModal(record) {
   Object.assign(formState, {
     kbCode: "",
     kbName: record.kbName,
-    kbType: record.kbType === "project" ? "team" : (record.kbType || "team"),
-    teamId: record.teamId || undefined,
+    kbType: undefined, // 编辑不展示类型选择，避免 teamId 校验误触发
+    teamId: undefined,
     parentId: null,
     sensitivityLevel: record.sensitivityLevel || "normal",
     description: record.description || "",
   });
-  if (formState.kbType === "team") loadMyTeams();
   // 编辑时不校验 kbCode
   formRules.kbCode = [];
   modalVisible.value = true;
@@ -380,15 +489,15 @@ function onSearch() {
   fetchList();
 }
 
-// 表格分页变化
-function onTableChange(pag) {
-  pagination.current = pag.current;
-  pagination.pageSize = pag.pageSize;
+// 分页变化
+function onPageChange(page, pageSize) {
+  pagination.current = page;
+  if (pageSize) pagination.pageSize = pageSize;
   fetchList();
 }
 
 // 新建
-function showCreateModal() {
+async function showCreateModal() {
   editingRecord.value = null;
   Object.assign(formState, {
     kbCode: "",
@@ -400,8 +509,15 @@ function showCreateModal() {
     description: "",
   });
   formRules.kbCode = [{ required: true, message: "请输入知识库编码" }];
-  loadMyTeams();
   modalVisible.value = true;
+  await loadWorkspace();
+  // 本人空间默认把归属设为当前空间，减少一次选择；但个人空间不能当团队库归属，跳过
+  if (iOwnWorkspace.value && formState.kbType === "team") {
+    const t = currentWorkspaceTeam.value;
+    if (t && !isPersonalTeam(t) && ownedTeams.value.some((x) => String(x.id) === String(t.id))) {
+      formState.teamId = t.id;
+    }
+  }
 }
 
 // 提交表单
@@ -418,17 +534,21 @@ async function handleSubmit() {
     if (!data.parentId) {
       delete data.parentId;
     }
-    // 个人知识库不绑定团队；团队知识库必须带 teamId
-    if (data.kbType === "personal") {
-      delete data.teamId;
-    } else if (!data.teamId) {
-      message.error("请选择所属团队");
-      return;
-    }
     if (editingRecord.value) {
+      // 编辑只改元信息：归属不可变，去掉建库专属字段
+      delete data.kbType;
+      delete data.teamId;
       await updateKb(editingRecord.value.id, data);
       message.success("更新成功");
     } else {
+      // 别人的空间：不传归属，后端强制建团队库并归当前空间
+      if (!iOwnWorkspace.value) {
+        delete data.kbType;
+        delete data.teamId;
+      } else if (data.kbType === "personal") {
+        // 个人库：不传 teamId，后端归个人空间
+        delete data.teamId;
+      }
       await createKb(data);
       message.success("创建成功");
     }
@@ -449,6 +569,25 @@ async function handleDelete(kbId) {
     fetchList();
   } catch {
     message.error("删除失败，请检查后端服务是否正常");
+  }
+}
+
+// 「更多」下拉分发：低频操作收纳于此，删除保留二次确认
+function onMoreClick({ key }, record) {
+  const id = record.id;
+  if (key === "edit") showEditModal(record);
+  else if (key === "search") goSearch(id);
+  else if (key === "graph") goGraph(id);
+  else if (key === "graphQuery") goGraphQuery(id);
+  else if (key === "delete") {
+    Modal.confirm({
+      title: "确定删除该知识库？",
+      content: "删除后该知识库及其配置将不可用，请谨慎操作。",
+      okText: "确定删除",
+      cancelText: "取消",
+      okButtonProps: { danger: true },
+      onOk: () => handleDelete(id),
+    });
   }
 }
 
@@ -530,27 +669,162 @@ onMounted(() => {
 </script>
 
 <style lang="less" scoped>
-.kb-list-page {
-  background: #fff;
-  border-radius: 4px;
-  padding: 24px;
-  min-height: calc(100vh - 96px);
+.kb-card-page {
+  padding: 4px 2px 24px;
+}
+
+.path-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #8a94a0;
+  margin-bottom: 12px;
+  a { color: #5b6b63; }
+  a:hover { color: #2f6b52; }
+  .sep { color: #d0d7de; }
+  .current { color: #1d3028; font-weight: 500; }
 }
 
 .page-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 16px;
+  gap: 12px;
+  margin-bottom: 18px;
+  .header-actions { display: flex; gap: 10px; }
+}
 
-  h2 {
-    margin: 0;
-    font-size: 20px;
+.group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #43534b;
+  margin: 6px 2px 12px;
+  .group-count {
+    font-size: 11px;
+    font-weight: 400;
+    color: #9aa5af;
+    background: #f2f5f3;
+    border-radius: 10px;
+    padding: 1px 8px;
   }
+}
 
-  .header-actions {
-    display: flex;
-    gap: 12px;
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 14px;
+  margin-bottom: 22px;
+}
+
+.kb-card {
+  background: #fff;
+  border: 1px solid #e6ebef;
+  border-radius: 10px;
+  padding: 16px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  min-height: 158px;
+  transition: border-color .15s, box-shadow .15s, transform .15s;
+  &:hover {
+    border-color: #2f6b52;
+    box-shadow: 0 4px 14px rgba(47, 107, 82, .1);
+    transform: translateY(-2px);
   }
+}
+
+.card-top {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+
+.card-icon {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  font-weight: 500;
+  &.folder { background: #fff5e6; color: #d48806; font-size: 18px; }
+  &.kb { background: #e7f1eb; color: #2f6b52; }
+}
+
+.card-title-wrap { min-width: 0; flex: 1; }
+.card-title {
+  font-size: 14px;
+  font-weight: 500;
+  color: #1d3028;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.card-sub {
+  font-size: 11px;
+  color: #9aa5af;
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.status-tag { margin: 0; flex: 0 0 auto; }
+
+.card-body { margin-top: 14px; flex: 1; }
+.tag-row { display: flex; gap: 6px; flex-wrap: wrap; min-height: 22px; }
+.type-tag { margin: 0; color: #5b6b63; background: #f2f5f3; border-color: #e6ebef; }
+.count-line { font-size: 12px; color: #7a8694; margin-top: 8px; }
+.count-line .num { color: #2f6b52; font-weight: 500; }
+.count-line .dot { margin: 0 6px; color: #c8d0d8; }
+
+.folder-card .card-body { display: flex; align-items: center; }
+
+.card-foot {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  border-top: 1px solid #f0f3f5;
+  margin-top: 12px;
+  padding-top: 10px;
+  font-size: 12px;
+  a { color: #5b6b63; }
+  a:hover { color: #2f6b52; }
+  .danger-link { color: #ff4d4f; }
+  .danger-link:hover { color: #ff7875; }
+  .foot-time { margin-left: auto; color: #aeb7c0; font-size: 11px; }
+}
+
+.more-btn {
+  white-space: nowrap;
+  .anticon { margin-left: 2px; font-size: 11px; }
+}
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 64px 0;
+  color: #9aa5af;
+  .empty-icon { font-size: 40px; color: #c8d6cd; margin-bottom: 12px; }
+  .empty-title { font-size: 14px; color: #5b6b63; }
+  .empty-desc { font-size: 12px; margin-top: 6px; }
+}
+
+.pager { display: flex; justify-content: center; margin-top: 8px; }
+</style>
+
+<style lang="less">
+/* 下拉菜单渲染在 body，删除项需全局样式 */
+.ant-dropdown-menu-item-danger-item,
+.ant-dropdown-menu-item .danger-item,
+.ant-dropdown-menu-item.danger-item {
+  color: #ff4d4f !important;
 }
 </style>

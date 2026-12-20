@@ -1,3 +1,11 @@
+<!--
+  ⚠️ DEPRECATED / 已废弃（2026-12-18 核实）
+  本组件是「右下角浮窗 + 抽屉面板」方案的入口，已不再使用：
+  全项目源码中本组件零引用，未挂载到 App.vue / layout/main.vue / workbench.vue，
+  其监听的 open-chat 事件也无任何发送方。当前在用入口为 /chat 路由的 views/chat/index.vue
+  （侧边栏「会话」菜单，全页聊天，调用同一套 /rag/chatbot API）。
+  本文件仅为历史留档保留，请勿在其上新增功能；新需求一律改 views/chat/index.vue。
+-->
 <template>
   <!-- 浮动按钮 -->
   <div
@@ -26,7 +34,7 @@
 </template>
 
 <script setup>
-import { ref } from "vue";
+import { ref, onMounted, onUnmounted } from "vue";
 import ChatWidget from "@/components/ChatWidget.vue";
 
 const visible = ref(false);
@@ -39,6 +47,18 @@ function open() {
     chatWidgetRef.value.initIfNeeded();
   }
 }
+
+/** 响应侧栏「新建对话」与知识门户提问入口 */
+function onOpenChat(event) {
+  open();
+  const question = event && event.detail && event.detail.question;
+  if (question && chatWidgetRef.value) {
+    chatWidgetRef.value.prefill(question);
+  }
+}
+
+onMounted(() => window.addEventListener("open-chat", onOpenChat));
+onUnmounted(() => window.removeEventListener("open-chat", onOpenChat));
 
 function close() {
   visible.value = false;

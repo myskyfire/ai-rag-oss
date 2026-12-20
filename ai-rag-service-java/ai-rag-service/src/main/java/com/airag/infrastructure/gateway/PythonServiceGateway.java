@@ -4,6 +4,7 @@ import com.airag.common.constant.ErrorCodes;
 import com.airag.common.exception.BizException;
 import com.airag.common.trace.TraceIdHolder;
 import com.airag.domain.item.dto.TaskTriggerResult;
+import com.airag.domain.search.dto.ImageInput;
 import com.airag.domain.search.vo.SearchHitVO;
 import com.airag.infrastructure.gateway.config.PythonServiceProperties;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -34,6 +35,7 @@ public class PythonServiceGateway {
     private static final Logger LOGGER = LoggerFactory.getLogger(PythonServiceGateway.class);
 
     private static final String REWRITE_PATH = "/internal/search/rewrite";
+    private static final String OCR_PATH = "/internal/search/ocr";
     private static final String RERANK_PATH = "/internal/search/rerank";
     private static final String ROUTE_PATH = "/internal/search/route";
     private static final String HYDE_PATH = "/internal/search/hyde";
@@ -147,6 +149,48 @@ public class PythonServiceGateway {
         /** 用于 embedding / 向量检索的最佳查询词，优先返回 enhancedQuery */
         public String getEmbeddingQuery() {
             return enhancedQuery != null ? enhancedQuery : rewrittenQuery;
+        }
+    }
+
+    /**
+     * 查询侧图片 OCR：把 N 张图片的文字抽出来供问答侧并入 query。
+     *
+     * <p>fail-soft：视觉模型配置缺失、Python 不可用、单图失败等任何异常都降级为空串，
+     * 绝不阻断问答主链路（OCR 是增强项，不是必选项）。</p>
+     *
+     * @param images      待 OCR 图片列表
+     * @param modelConfig 视觉模型配置（model/api_url/api_key/timeout），可为 null
+     * @return 按图片顺序合并的 OCR 文字；无文字或失败返回空串
+     */
+    public String ocrImages(List<ImageInput> images, Map<String, Object> modelConfig) {
+        if (CollectionUtils.isEmpty(images) || modelConfig == null || modelConfig.isEmpty()) {
+            return "";
+        }
+        try {
+            Map<String, Object> request = buildBasePayload();
+            List<Map<String, Object>> imagePayload = new ArrayList<>(images.size());
+            for (ImageInput image : images) {
+                if (image == null || !StringUtils.hasLength(image.getBase64())) {
+                    continue;
+                }
+                Map<String, Object> one = new LinkedHashMap<>();
+                one.put("base64", image.getBase64());
+                if (image.getMime() != null) {
+                    one.put("mime", image.getMime());
+                }
+                imagePayload.add(one);
+            }
+            if (imagePayload.isEmpty()) {
+                return "";
+            }
+            request.put("images", imagePayload);
+            request.put("model_params", modelConfig);
+            Map<String, Object> response = post(OCR_PATH, request);
+            Object merged = response.get("merged_text");
+            return merged instanceof String ? (String) merged : "";
+        } catch (RuntimeException e) {
+            LOGGER.warn("【查询侧OCR】降级为空串 | reason={}", e.getMessage());
+            return "";
         }
     }
 

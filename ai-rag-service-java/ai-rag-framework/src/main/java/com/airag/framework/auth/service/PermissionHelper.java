@@ -56,6 +56,21 @@ public final class PermissionHelper {
                 user.setUserId(String.valueOf(userId));
                 user.setTeamId(identityProvider.getCurrentTeamId());
                 user.setRole(identityProvider.isAdmin() ? ROLE_ADMIN : "user");
+                // CurrentIdentityProvider 无 teamRole 概念；内部登录时从 Sa-Token session
+                // 补齐完整身份（尤其 teamRole），否则 isTeamAdmin() 恒为 false。
+                // 跨系统调用无 session，保持 null（由 isAdmin/platformAdmin 兜底）。
+                try {
+                    Object raw = StpUtil.getSession().get("user");
+                    if (raw instanceof SimpleLoginUser sessionUser
+                            && String.valueOf(userId).equals(sessionUser.getUserId())) {
+                        user.setTeamRole(sessionUser.getTeamRole());
+                        if (sessionUser.isPlatformAdmin()) {
+                            user.setPlatformAdmin(true);
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // 无 Sa-Token 会话的跨系统调用，跳过
+                }
                 return user;
             }
         }
@@ -97,6 +112,19 @@ public final class PermissionHelper {
             return false;
         }
         return user.isPlatformAdmin() || ROLE_ADMIN.equals(user.getRole());
+    }
+
+    /** 当前用户的团队角色：owner/admin/member/readonly，未解析到返回 null。 */
+    public static String getCurrentTeamRole() {
+        SimpleLoginUser user = getCurrentUser();
+        return user == null ? null : user.getTeamRole();
+    }
+
+    /** 团队管理员（owner / admin）；平台管理员与旧 admin 身份一并视为具备。 */
+    public static boolean isTeamAdmin() {
+        String teamRole = getCurrentTeamRole();
+        return isAdmin() || isPlatformAdmin()
+                || "owner".equals(teamRole) || "admin".equals(teamRole);
     }
 
     /**

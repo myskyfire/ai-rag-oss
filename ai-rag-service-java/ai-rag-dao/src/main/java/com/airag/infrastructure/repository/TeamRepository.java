@@ -46,6 +46,12 @@ public class TeamRepository {
                 .eq(TeamEntity::getTeamCode, teamCode));
     }
 
+    /** 列出所有团队（平台管理员视图，含各状态）。 */
+    public List<TeamEntity> listAll() {
+        return teamMapper.selectList(new LambdaQueryWrapper<TeamEntity>()
+                .orderByAsc(TeamEntity::getId));
+    }
+
     /** 我加入的启用团队（经成员表关联）。 */
     public List<TeamEntity> listByUser(Long userId) {
         if (userId == null) {
@@ -82,6 +88,32 @@ public class TeamRepository {
         return teamMemberMapper.selectOne(new LambdaQueryWrapper<TeamMemberEntity>()
                 .eq(TeamMemberEntity::getTeamId, teamId)
                 .eq(TeamMemberEntity::getUserId, userId));
+    }
+
+    /**
+     * 解析用户在指定团队的成员角色（仅 active）。
+     *
+     * <p>成员表无记录时回退到团队 owner_id 判断，兼容配置 admin 等不在 sys_user 中的账号。
+     * 返回 owner / admin / member / readonly，均无法命中时返回 null（前端按只读兜底）。</p>
+     */
+    public String resolveTeamRole(Long teamId, Long userId) {
+        if (teamId == null || userId == null) {
+            return null;
+        }
+        TeamMemberEntity membership = teamMemberMapper.selectOne(
+                new LambdaQueryWrapper<TeamMemberEntity>()
+                        .eq(TeamMemberEntity::getTeamId, teamId)
+                        .eq(TeamMemberEntity::getUserId, userId)
+                        .eq(TeamMemberEntity::getStatus, "active")
+                        .last("limit 1"));
+        if (membership != null && membership.getMemberRole() != null) {
+            return membership.getMemberRole();
+        }
+        TeamEntity team = teamMapper.selectById(teamId);
+        if (team != null && userId.equals(team.getOwnerId())) {
+            return "owner";
+        }
+        return null;
     }
 
     /** 加入团队：已存在记录则恢复为 active，否则新增。 */
