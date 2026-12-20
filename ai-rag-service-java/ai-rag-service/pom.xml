@@ -47,7 +47,7 @@
         <dependency>
             <groupId>com.openai</groupId>
             <artifactId>openai-java-client-okhttp</artifactId>
-            <version>4.101.0</version>
+            <version>5.7.0</version>
         </dependency>
         <!-- Jackson 3 迁移（2026-12-15）：移除 spring-boot-jackson2 过渡层
              （Boot 4.0 deprecated，4.3 移除）。Jackson3 由 spring-boot-starter-jackson 传递引入；
