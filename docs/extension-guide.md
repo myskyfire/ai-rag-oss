@@ -158,10 +158,15 @@ RAG_PARSER_ENGINES={"pdf":{"url":"http://mineru:8000/api/v1/parse","api_key":"xx
 日志同时记录。诊断用 `ParserRegistry.engine_status()`，可见每个 mode 的解析器来源、
 引擎名、URL、超时与是否配置 Key（Key 本身不回显）。
 
-**PDF 版面增强**（可选）：`ENABLE_PDF_LAYOUT=true` 开启，用 pypdfium2 做隐藏文本过滤
+**PDF 版面增强**（默认开启）：用 pypdfium2 做隐藏文本过滤
 （render-mode 3 / 页外字形，防隐藏文本注入）与多栏阅读顺序（XY-cut 切列 + 字号标题识别），
-默认关闭以保持既有解析结果；异常或结果异常时自动回退原始文本。相关旋钮：
+`ENABLE_PDF_LAYOUT=false` 可显式关闭；异常或结果异常时自动回退原始文本。相关旋钮：
 `RAG_PDF_FILTER_HIDDEN_TEXT`、`RAG_PDF_WORD_GAP_WIDTH_RATIO`、`RAG_PDF_MIN_HEADING_LINE_CHARS`。
+
+另有一项独立于版面增强、默认开启的**乱码页过滤**：字体无 Unicode map 时抽出的是 private-use
+码点（Unicode Co 区），embedding 会按多 token 计且检索永远匹配不到。借鉴 Onyx，按页统计
+可见字符中 private-use 占比，超过 `RAG_PDF_PRIVATE_USE_MAX_RATIO`（默认 0.5）即丢弃该页正文，
+走扫描页 OCR / 占位符链路。`RAG_PDF_DROP_UNMAPPED_GLYPH_TEXT=false` 可关闭。
 
 > 实现位置：`app/worker/ingest/parser_engines.py`（外挂引擎）、`pdf_layout.py`（版面增强）。
 > 设计取向：对齐 WeKnora 的「按文件类型选引擎 + 失败回退」，但不引入 gRPC / proto 重依赖，
