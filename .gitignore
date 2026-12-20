@@ -68,6 +68,7 @@ ai-rag-web/prototype/
 
 # 浏览器自动化验证 profile（体积大、纯临时）
 ai-rag-web/_cdp_*/
+ai-rag-web/_shot_*/
 
 # UI 验证截图 / 原型草稿（根目录，src 内无正规图片资源）
 ai-rag-web/*.png

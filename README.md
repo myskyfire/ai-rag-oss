@@ -9,6 +9,7 @@
 
 <p align="center">
   <a href="#概览">概览</a> ·
+  <a href="#界面速览">界面</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#功能一览">功能</a> ·
   <a href="#可替换的后端">后端</a> ·
@@ -33,6 +34,29 @@
 - **运营与评测**：检索质量分析、评测数据集与门禁、任务失败重试与死信队列、操作审计、Langfuse 链路追踪。
 - **可替换的存储**：对象存储支持 MinIO / RustFS / SeaweedFS，团队可配置自带 S3 凭据；向量库 Qdrant、关键词 OpenSearch、图谱 Neo4j 均为可选依赖。
 - **便于二次开发**：配置、扩展点、侧载、改源码四级方式，越往后才需要动主线代码。
+
+## 界面速览
+
+几张真实运行界面，看看日常怎么用。
+
+<table>
+  <tr>
+    <td width="50%" valign="top"><b>平台概览</b><br/><sub>注册用户、团队、模型、审计全平台一览</sub><br/><img src="docs/images/01-overview.png" alt="平台概览" width="100%"/></td>
+    <td width="50%" valign="top"><b>知识库</b><br/><sub>建库、传文档、FAQ、标签，团队与个人空间隔离</sub><br/><img src="docs/images/02-kb-list.png" alt="知识库列表" width="100%"/></td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><b>知识库详情</b><br/><sub>概览、模型与检索、知识图谱、问答 Prompt、访问权限</sub><br/><img src="docs/images/03-kb-detail.png" alt="知识库详情" width="100%"/></td>
+    <td width="50%" valign="top"><b>会话问答</b><br/><sub>带引用出处的回答，支持工具调用与流式输出</sub><br/><img src="docs/images/04-chat.png" alt="会话问答" width="100%"/></td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><b>检索分析</b><br/><sub>查询量、零结果率、平均耗时、召回来源分布</sub><br/><img src="docs/images/05-retrieval.png" alt="检索分析" width="100%"/></td>
+    <td width="50%" valign="top"><b>模型配置</b><br/><sub>Embedding / Reranker / LLM / 多模态，注册自带 Key</sub><br/><img src="docs/images/06-models.png" alt="模型配置" width="100%"/></td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><b>评测数据集</b><br/><sub>基准集与候选池、评测任务、质量门禁</sub><br/><img src="docs/images/07-eval.png" alt="评测数据集" width="100%"/></td>
+    <td width="50%" valign="top"><b>团队管理</b><br/><sub>成员邀请、角色、审批与存储，多租户隔离</sub><br/><img src="docs/images/08-team.png" alt="团队管理" width="100%"/></td>
+  </tr>
+</table>
 
 ## 快速开始
 
@@ -114,6 +138,8 @@ cd ai-rag-web && npm ci && npm run build
 | 可观测 | Langfuse（可选 profile） |
 
 ## 架构
+
+![知源 AI-RAG 系统架构](docs/images/architecture.svg)
 
 前端是 Vue 3 控制台；后端拆成两部分：Java 负责控制平面（鉴权、知识库、检索编排、评测、审计、对外 API），Python 负责数据平面（文档解析、分块、向量化、索引构建这类重 IO 的活）。两者通过内部 HTTP 通信，重任务走 MQ 异步回调。
 
