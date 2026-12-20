@@ -38,7 +38,7 @@
     "less-loader": "^10.0.1",
     "prettier": "^2.3.2",
     "sass": "^1.42.1",
-    "sass-loader": "^12.1.0",
+    "sass-loader": "^17.1.1",
     "vite": "^3.0.7",
     "vite-plugin-compression": "^0.3.6",
     "vite-plugin-html": "3.2.0",
