@@ -8,7 +8,7 @@
    —— 双栏论文按物理坐标切列后线性化，避免左右栏文字交替错乱。
 
 设计约束（与本项目一致）：
-- 默认关闭：ENABLE_PDF_LAYOUT=true 才启用，不改变既有部署的解析结果。
+- 默认开启：ENABLE_PDF_LAYOUT 缺省为 true；排障或回归验证时可显式设为 false 关闭。
 - 失败可控：任何异常/字形为空/结果异常都回退到调用方传入的原始 extract_text，
   绝不因增强逻辑让一个 PDF 解析失败。
 - 零新依赖：只用环境里已有的 pypdfium2。
@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import os
 import statistics
+import unicodedata
 
 logger = logging.getLogger(__name__)
 
@@ -44,13 +45,38 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
-# 开关：默认关闭，保持既有解析结果不变
-ENABLE_PDF_LAYOUT = _env_bool("ENABLE_PDF_LAYOUT", False)
+# 开关：默认开启，隐藏文本过滤与多栏阅读顺序开箱即用；显式 false 可关闭
+ENABLE_PDF_LAYOUT = _env_bool("ENABLE_PDF_LAYOUT", True)
+# 无 Unicode map 的字体抽出的是 private-use 码点，embedding 按多 token 计且检索永远匹配不到。
+# 借鉴 Onyx：整页 private-use 占比超阈值时丢弃该页文本；默认开启，显式 false 可关闭。
+DROP_UNMAPPED_GLYPH_TEXT = _env_bool("RAG_PDF_DROP_UNMAPPED_GLYPH_TEXT", True)
+PRIVATE_USE_MAX_RATIO = _env_float("RAG_PDF_PRIVATE_USE_MAX_RATIO", 0.5)
 FILTER_HIDDEN_TEXT = _env_bool("RAG_PDF_FILTER_HIDDEN_TEXT", True)
 WORD_GAP_WIDTH_RATIO = _env_float("RAG_PDF_WORD_GAP_WIDTH_RATIO", 0.4)
 MIN_HEADING_LINE_CHARS = _env_int("RAG_PDF_MIN_HEADING_LINE_CHARS", 8)
 MARGIN_COL_WIDTH_RATIO = _env_float("RAG_PDF_MARGIN_COL_WIDTH_RATIO", 0.12)
 MAX_LAYOUT_DEPTH = 10
+
+
+def is_unmapped_glyph_text(text: str | None) -> bool:
+    """无 Unicode map 的字体抽出的是 private-use 码点（Unicode Co 区）。
+
+    这类文本 embedding 会按多个 token 计、检索永远匹配不到用户 query，
+    和 Onyx 一样按比例判定整页为乱码文本。
+    """
+    if not text:
+        return False
+    visible = 0
+    private_use = 0
+    for ch in text:
+        if ch.isspace():
+            continue
+        visible += 1
+        if unicodedata.category(ch) == "Co":
+            private_use += 1
+    if visible == 0:
+        return False
+    return private_use > visible * PRIVATE_USE_MAX_RATIO
 
 
 def _collect_invisible_boxes(page, raw) -> list:

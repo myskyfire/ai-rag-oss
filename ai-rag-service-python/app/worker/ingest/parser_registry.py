@@ -201,8 +201,10 @@ class PdfParser(BaseParser):
             with pdfplumber.open(BytesIO(raw_bytes)) as pdf:
                 for page in pdf.pages:
                     page_num = page.page_number
-                    page_text = page.extract_text()
-                    # PDF 版面增强（默认关闭）：隐藏文本过滤 + 多栏阅读顺序。
+                    page_text = self._drop_unmapped_glyph_text(
+                        page.extract_text(), page_num, filename,
+                    )
+                    # PDF 版面增强（默认开启）：隐藏文本过滤 + 多栏阅读顺序。
                     # 只替换正文文本，表格抽取/扫描页判定仍走原 pdfplumber page。
                     try:
                         from app.worker.ingest import pdf_layout
@@ -313,6 +315,29 @@ class PdfParser(BaseParser):
         except ImportError:
             logger.warning("pdfplumber not installed, falling back to PyPDF2")
             return await self._parse_pypdf2(raw_bytes, filename)
+
+    @staticmethod
+    def _drop_unmapped_glyph_text(
+        page_text: str | None, page_num: int, filename: str = "",
+    ) -> str:
+        """无 Unicode map 的字体抽出的是 private-use 码点，按页丢弃。
+
+        借鉴 Onyx：这类文本 embedding 按多 token 计且检索永远匹配不到，
+        留在正文里只会污染召回。判定失败一律保留原文本，不阻断解析。
+        """
+        if not page_text:
+            return ""
+        try:
+            from app.worker.ingest import pdf_layout
+            if pdf_layout.DROP_UNMAPPED_GLYPH_TEXT and pdf_layout.is_unmapped_glyph_text(page_text):
+                logger.warning(
+                    "【解析】丢弃无 Unicode map 的乱码页文本 | page=%s | 文件=%s | 字符数=%d",
+                    page_num, filename, len(page_text),
+                )
+                return ""
+        except Exception as exc:  # noqa: BLE001 - 判定失败保留原文本
+            logger.warning("【解析】private-use 判定跳过 | page=%s | err=%s", page_num, exc)
+        return page_text
 
     @staticmethod
     def _title_of(filename: str) -> str:
@@ -463,7 +488,9 @@ class PdfParser(BaseParser):
             page_ranges: list[dict] = []
 
             for i, page in enumerate(reader.pages, start=1):
-                page_text = page.extract_text()
+                page_text = self._drop_unmapped_glyph_text(
+                    page.extract_text(), i, filename,
+                )
                 if page_text:
                     text_parts.append(page_text)
                     page_ranges.append({"page": i, "start": char_offset, "end": char_offset + len(page_text)})

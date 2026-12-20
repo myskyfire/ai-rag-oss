@@ -165,11 +165,38 @@ def test_registry_no_engine_unchanged(monkeypatch) -> None:
 
 # ---------- PDF 版面增强 ----------
 
-def test_pdf_layout_disabled_by_default(monkeypatch) -> None:
+def test_pdf_layout_disabled_when_flag_off(monkeypatch) -> None:
     monkeypatch.setattr(pdf_layout, "ENABLE_PDF_LAYOUT", False)
     text, applied = pdf_layout.extract_page_text_from_bytes(b"%PDF", 0, fallback_text="原文本")
     assert text == "原文本"
     assert applied is False
+
+
+def test_private_use_glyph_text_detection() -> None:
+    # 超过一半可见字符落在 private-use 区 → 判为无 Unicode map 的乱码页
+    assert pdf_layout.is_unmapped_glyph_text("\ue000\ue001\ue002\ue003中文") is True
+    # 正常中文/英文文本不误判；空白字符不参与计数
+    assert pdf_layout.is_unmapped_glyph_text("第一章 系统概述 normal text") is False
+    assert pdf_layout.is_unmapped_glyph_text("   \n\t ") is False
+    assert pdf_layout.is_unmapped_glyph_text(None) is False
+    # 刚好等于阈值不丢弃（严格大于）
+    assert pdf_layout.is_unmapped_glyph_text("\ue000\ue001\ue002正常中文") is False
+
+
+def test_pdf_parser_drops_unmapped_glyph_page(monkeypatch) -> None:
+    from app.worker.ingest.parser_registry import PdfParser
+
+    monkeypatch.setattr(pdf_layout, "DROP_UNMAPPED_GLYPH_TEXT", True)
+    dropped = PdfParser._drop_unmapped_glyph_text(
+        "\ue000\ue001\ue002\ue003中文", 1, "garbled.pdf",
+    )
+    assert dropped == ""
+    # 开关关闭时保留原文本（排障/回归用）
+    monkeypatch.setattr(pdf_layout, "DROP_UNMAPPED_GLYPH_TEXT", False)
+    kept = PdfParser._drop_unmapped_glyph_text(
+        "\ue000\ue001\ue002\ue003中文", 1, "garbled.pdf",
+    )
+    assert kept == "\ue000\ue001\ue002\ue003中文"
 
 
 def test_join_line_glyphs_spaces_and_numbers() -> None:
