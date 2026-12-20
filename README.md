@@ -118,7 +118,7 @@ cd ai-rag-web && npm ci && npm run build
 
 | 领域 | 能力 |
 |------|------|
-| [文档解析](docs/configuration.md) | 44 种格式，覆盖 PDF / Word / PPT / Excel / HTML / Markdown / EPUB / ODF / RTF / XMind / 图片 / 音频及 Office 宏格式；扫描页 OCR 回填，PDF 表格结构化，CSV 结构化与单元格级引用，可选 MinerU 增强版式与公式；HTML / EPUB / MHTML 保留标题、表格与列表结构，EPUB 内嵌图片入图库。格式清单与 WeKnora 对齐，长尾格式走标准库解析 |
+| [文档解析](docs/configuration.md) | 44 种格式，覆盖 PDF / Word / PPT / Excel / HTML / Markdown / EPUB / ODF / RTF / XMind / 图片 / 音频及 Office 宏格式；扫描页 OCR 回填，PDF 表格结构化，CSV 结构化与单元格级引用；HTML / EPUB / MHTML 保留标题、表格与列表结构，EPUB 内嵌图片入图库。可按文件类型挂外部 HTTP 解析引擎（MinerU / WeKnora 兼容服务 / 自建），失败回退内置；PDF 可选版面增强（隐藏文本过滤防注入、多栏阅读顺序、标题识别）。格式清单与 WeKnora 对齐，长尾格式走标准库解析 |
 | [检索](docs/api-fields-and-errors.md) | 五路召回 + 重排序、查询分档路由、Agentic 多跳与专家模式证据追链、Graph RAG、知识新鲜度衰减、Corrective RAG、父子分块与上下文扩展、检索缓存 |
 | [问答与 Agent](docs/external-api.md) | 引用溯源、置信度与拒答、多轮会话、多模态提问、工具调用、流式输出 |
 | [知识库](docs/faq-guide.md) | FAQ、标签、文档 ACL、密级与审批、目录树、切块编辑、结构化来源接入 |
@@ -347,6 +347,7 @@ L3 专家模式以基线或 L2 结果为证据池，按三个原子动作迭代�
 | 知识图谱 | Neo4j（可选 profile） |
 | 对象存储 | MinIO / RustFS / SeaweedFS；团队级自带 S3 凭据 |
 | 文档来源 | 本地上传、飞书 / Confluence / Jira / URL 导入、HTTP API 推送 |
+| 文档解析引擎 | 内置解析器；可按文件类型挂外部 HTTP 引擎（MinerU / WeKnora 兼容服务 / 自建深度解析），失败自动回退内置 |
 | 联网搜索 | Bing / Google / DuckDuckGo / Tavily / 智谱 / SearXNG |
 | 可观测 | Langfuse（可选 profile） |
 

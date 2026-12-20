@@ -125,6 +125,48 @@ class MyFormatParser(BaseParser):
 
 诊断：`supported_modes()` 列出所有模式，`extension_sources()` 标记来源（`builtin`/`extension`）。
 
+### 3.3 可配置外部解析引擎（按文件类型外挂）
+
+L2 的目录发现适合「用代码扩展新格式」；如果要把某个格式交给**独立部署的解析服务**
+（MinerU、WeKnora 兼容的 docreader、自建深度解析），走环境变量配置即可，零改代码。
+
+在 `.env` 配 `RAG_PARSER_ENGINES`（JSON，键是 parse_mode）：
+
+```bash
+RAG_PARSER_ENGINES={"pdf":{"url":"http://mineru:8000/api/v1/parse","api_key":"xxx","timeout":120,"label":"MinerU 版式解析"},"docx":{"url":"http://docreader:9000/parse","label":"深度解析","modes":["pptx"]}}
+```
+
+字段：
+
+| 字段 | 必填 | 说明 |
+|------|------|------|
+| `url` | 是 | 完整 endpoint（含路径）；为空则该项忽略 |
+| `api_key` | 否 | 作为 `Authorization: Bearer <key>` 发送 |
+| `timeout` | 否 | 秒，默认 120 |
+| `label` | 否 | 诊断展示名，默认取 URL 的 host |
+| `modes` | 否 | 该服务支持的其他文件类型，一个服务可覆盖多种格式 |
+
+外部服务契约：
+
+- 请求：`POST {url}`，`multipart` 上传 `file`（文件内容），带 `file_name`、`parse_mode` 表单字段；
+  配了 `api_key` 时带 `Authorization` 头。
+- 响应：JSON 对象，正文取 `markdown` / `content` / `text` / `raw_text` 之一（兼容 `data` 嵌套），
+  `tables` / `images` / `page_ranges` 原样透传。与内置 MinerU 客户端同一套适配逻辑。
+
+**失败回退**：外部服务不可达、超时、非 200、返回体无正文，一律回退该格式的内置解析器，
+不阻断入库。结果里带 `parse_engine`（实际引擎）与 `engine_fallback_reason`（回落原因），
+日志同时记录。诊断用 `ParserRegistry.engine_status()`，可见每个 mode 的解析器来源、
+引擎名、URL、超时与是否配置 Key（Key 本身不回显）。
+
+**PDF 版面增强**（可选）：`ENABLE_PDF_LAYOUT=true` 开启，用 pypdfium2 做隐藏文本过滤
+（render-mode 3 / 页外字形，防隐藏文本注入）与多栏阅读顺序（XY-cut 切列 + 字号标题识别），
+默认关闭以保持既有解析结果；异常或结果异常时自动回退原始文本。相关旋钮：
+`RAG_PDF_FILTER_HIDDEN_TEXT`、`RAG_PDF_WORD_GAP_WIDTH_RATIO`、`RAG_PDF_MIN_HEADING_LINE_CHARS`。
+
+> 实现位置：`app/worker/ingest/parser_engines.py`（外挂引擎）、`pdf_layout.py`（版面增强）。
+> 设计取向：对齐 WeKnora 的「按文件类型选引擎 + 失败回退」，但不引入 gRPC / proto 重依赖，
+> 走 HTTP 契约保持部署轻量。
+
 ---
 
 ## 4. L3 —— 侧载（已具备）

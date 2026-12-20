@@ -202,6 +202,18 @@ class PdfParser(BaseParser):
                 for page in pdf.pages:
                     page_num = page.page_number
                     page_text = page.extract_text()
+                    # PDF 版面增强（默认关闭）：隐藏文本过滤 + 多栏阅读顺序。
+                    # 只替换正文文本，表格抽取/扫描页判定仍走原 pdfplumber page。
+                    try:
+                        from app.worker.ingest import pdf_layout
+                        if pdf_layout.ENABLE_PDF_LAYOUT and page_text:
+                            enhanced, applied = pdf_layout.extract_page_text_from_bytes(
+                                raw_bytes, page_num - 1, fallback_text=page_text,
+                            )
+                            if applied:
+                                page_text = enhanced
+                    except Exception as exc:  # noqa: BLE001 - 增强不阻断主链路
+                        logger.warning("【解析】PDF 版面增强跳过 | page=%s | err=%s", page_num, exc)
                     text_len = len(page_text.strip()) if page_text else 0
 
                     # 借鉴 WeKnora：图片面积占比为主信号判定扫描页。
@@ -1239,11 +1251,60 @@ class ParserRegistry:
         self._sources: dict[str, str] = {mode: "builtin" for mode in self._parsers}
         self.config = config
         self._discover_extensions(extensions_dir)
+        self._apply_engine_config()
 
     def get_parser(self, parse_mode: str) -> BaseParser:
         parser = self._parsers.get(parse_mode, self._parsers["text"])
         logger.info("【解析器】已选择解析器 | parse_mode=%s | parser=%s", parse_mode, parser.__class__.__name__)
         return parser
+
+    # ---------- 外部解析引擎：按文件类型配置 + 失败回退内置 ----------
+
+    def _apply_engine_config(self) -> None:
+        """应用 RAG_PARSER_ENGINES：用 HttpEngineParser 包装对应 mode 的现有解析器。
+
+        顺序：内置 → L2 扩展 → 外挂引擎。外挂以当前解析器为 fallback，
+        调用失败时回退它，保证不阻断入库。未配置时本方法不产生任何变化。
+        """
+        try:
+            from app.worker.ingest.parser_engines import (
+                HttpEngineParser,
+                load_engine_specs,
+            )
+        except Exception as exc:  # noqa: BLE001 - 引擎模块异常不应阻断解析服务
+            logger.warning("【解析器】外部引擎模块加载失败，跳过 | err=%s", exc)
+            return
+        specs = load_engine_specs()
+        for mode, spec in specs.items():
+            if mode not in self._parsers:
+                logger.warning("【解析器】引擎配置了未知 mode，跳过 | mode=%s", mode)
+                continue
+            fallback = self._parsers[mode]
+            self._parsers[mode] = HttpEngineParser(spec, fallback, mode)
+            self._sources[mode] = "engine"
+            logger.info(
+                "【解析器】已挂载外部引擎 | mode=%s | engine=%s | url=%s",
+                mode, spec.display_name, spec.url,
+            )
+
+    def engine_status(self) -> dict[str, dict]:
+        """诊断：每个 mode 的解析器来源与引擎信息。"""
+        status: dict[str, dict] = {}
+        for mode, parser in self._parsers.items():
+            item: dict = {
+                "parser": parser.__class__.__name__,
+                "source": self._sources.get(mode, "builtin"),
+            }
+            spec = getattr(parser, "spec", None)
+            if spec is not None:
+                item.update({
+                    "engine": spec.display_name,
+                    "url": spec.url,
+                    "timeout": spec.timeout,
+                    "api_key_configured": bool(spec.api_key),
+                })
+            status[mode] = item
+        return status
 
     # ---------- L2 扩展点：注册与自动发现 ----------
 
