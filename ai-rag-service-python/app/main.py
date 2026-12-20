@@ -88,9 +88,26 @@ async def _check_infra_readiness() -> dict:
         logger.warning("Redis is disabled; only single-worker development/testing is supported")
         status["redis"] = "disabled"
 
-    # ===== Qdrant — 必须具备（若启用） =====
-    qdrant_enabled = settings.qdrant.enabled
-    if qdrant_enabled:
+    # ===== 向量库 — 按 VECTOR_STORE_TYPE 检查实际后端（qdrant / milvus） =====
+    store_type = getattr(settings, "vector_store_type", "qdrant") or "qdrant"
+    if store_type == "milvus":
+        try:
+            import httpx
+            async with httpx.AsyncClient(timeout=5) as hc:
+                headers = {}
+                if settings.milvus.api_key:
+                    headers["Authorization"] = f"Bearer {settings.milvus.api_key}"
+                resp = await hc.post(
+                    settings.milvus.url.rstrip("/") + "/v2/vectordb/collections/list",
+                    json={}, headers=headers,
+                )
+                resp.raise_for_status()
+            logger.info("Milvus is ready", extra={"url": settings.milvus.url, "collection": settings.milvus.collection})
+            status["vector_store"] = "milvus:ready"
+        except Exception as e:
+            logger.error("Milvus is unreachable", extra={"url": settings.milvus.url, "error": str(e)})
+            raise RuntimeError(f"Milvus unreachable: {settings.milvus.url}") from e
+    elif settings.qdrant.enabled:
         try:
             from qdrant_client import QdrantClient as RawQdrantClient
             qdrant_kwargs = {"url": settings.qdrant.url, "timeout": 5}
@@ -99,13 +116,13 @@ async def _check_infra_readiness() -> dict:
             client = RawQdrantClient(**qdrant_kwargs)
             await asyncio.to_thread(client.get_collections)
             logger.info("Qdrant is ready", extra={"url": settings.qdrant.url, "collection": settings.qdrant.chunk_collection})
-            status["qdrant"] = "ready"
+            status["vector_store"] = "qdrant:ready"
         except Exception as e:
             logger.error("Qdrant is unreachable", extra={"url": settings.qdrant.url, "error": str(e)})
             raise RuntimeError(f"Qdrant unreachable: {settings.qdrant.url}") from e
     else:
-        logger.info("Qdrant is disabled, skipping readiness check")
-        status["qdrant"] = "disabled"
+        logger.info("Vector store is disabled, skipping readiness check")
+        status["vector_store"] = "disabled"
 
     # ===== Elasticsearch — 必须具备（若启用） =====
     search_enabled = settings.search.enabled

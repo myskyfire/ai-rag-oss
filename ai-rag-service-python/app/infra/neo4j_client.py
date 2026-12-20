@@ -24,7 +24,7 @@ from app.core.config import Neo4jSettings
 
 if TYPE_CHECKING:
     from app.infra.model_clients import EmbeddingClient
-    from app.infra.storage import QdrantClient
+    from app.infra.vector_store import VectorStore
 
 logger = logging.getLogger(__name__)
 
@@ -814,7 +814,7 @@ class Neo4jClient:
         self,
         settings: Neo4jSettings,
         embedding_client: "EmbeddingClient | None" = None,
-        qdrant_client: "QdrantClient | None" = None,
+        qdrant_client: "VectorStore | None" = None,
     ) -> None:
         self._settings = settings
         self._driver = None

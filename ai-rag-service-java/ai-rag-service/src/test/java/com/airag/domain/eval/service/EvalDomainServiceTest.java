@@ -3,6 +3,9 @@ package com.airag.domain.eval.service;
 import com.airag.domain.eval.dto.CreateTaskCommand;
 import com.airag.domain.eval.dto.EvalTaskCallbackCommand;
 import com.airag.domain.eval.vo.EvalTaskVO;
+import com.airag.domain.kb.service.KnowledgeBaseDomainService;
+import com.airag.domain.model.service.ModelDomainService;
+import com.airag.framework.config.ApiKeyResolver;
 import com.airag.infrastructure.entity.EvalDatasetEntity;
 import com.airag.infrastructure.entity.EvalTaskEntity;
 import com.airag.infrastructure.gateway.PythonServiceGateway;
@@ -53,6 +56,12 @@ class EvalDomainServiceTest {
     private EvalBaselineRepository evalBaselineRepository;
     @Mock
     private EvalGateRepository evalGateRepository;
+    @Mock
+    private ModelDomainService modelDomainService;
+    @Mock
+    private KnowledgeBaseDomainService knowledgeBaseDomainService;
+    @Mock
+    private ApiKeyResolver apiKeyResolver;
 
     @Test
     void failedCallbackMustSetFinishedAt() {
@@ -191,6 +200,7 @@ class EvalDomainServiceTest {
     private EvalDomainService service() {
         return new EvalDomainService(evalDatasetRepository, evalCaseRepository, evalCaseLabelRepository,
                 evalTaskRepository, evalResultRepository, queryLogRepository, knowledgeBaseRepository,
-                pythonServiceGateway, evalBaselineRepository, evalGateRepository, new EvalGateEvaluator());
+                pythonServiceGateway, evalBaselineRepository, evalGateRepository, new EvalGateEvaluator(),
+                modelDomainService, knowledgeBaseDomainService, apiKeyResolver);
     }
 }

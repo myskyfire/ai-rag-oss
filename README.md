@@ -29,15 +29,17 @@
 知源支持 PDF、Word、Excel、网页、图片等文档导入，提供三种使用方式，共享同一套知识库和权限体系：
 
 - **RAG 问答**：五路召回与重排序，按查询分档处理简单、否定、多跳和专家追链问题；支持 Graph RAG 与知识新鲜度衰减，答案标注引用的文档和段落。
-- **Agent 推理**：多步拆解问题，调用知识库检索、联网搜索和 MCP 工具，流式输出，保留多轮上下文。
-- **知识库管理**：语义分块、FAQ、标签、文档审批、版本回溯；扫描件走 OCR，长文档保留上下文。
+- **Agent 推理**：多步拆解问题，调用知识库检索、联网搜索和 MCP 工具，流式输出，保留多轮上下文；跨会话长期记忆自动抽取用户偏好、背景与决策，按用户隔离，可查看和管理。
+- **知识库管理**：语义分块、FAQ、标签、文档审批、版本链与排期定时生效；扫描件走 OCR，长文档保留上下文。
 
 平台还包含以下工程能力：
 
 - 个人空间私有；团队协作库按角色授权（拥有者 / 管理员 / 成员 / 只读），文档支持 ACL、密级与审批；多团队、多租户隔离。
 - 对外 HTTP API 和 MCP Server，Cursor、Claude Desktop 或自研 Agent 可以查库；另支持 Webhook、范围受限的 API Key、数据源连接器（飞书 / Confluence / Jira / URL 导入）。
+- 数字员工可作为独立调用主体接入：支持委托与自主两种模式，身份由平台权威声明、调用方无法伪造，权限按委托人或显式配置的服务账号计算，不同数字员工之间会话与数据相互隔离，审计可追溯到具体执行主体。
 - 检索质量分析、评测数据集与门禁、任务失败重试与死信队列、操作审计、Langfuse 链路追踪。
-- 对象存储支持 MinIO / RustFS / SeaweedFS，团队可配置自带 S3 凭据；向量库 Qdrant、关键词检索 OpenSearch、图谱 Neo4j 均为可选依赖。
+- 异步任务默认走数据库任务表，不依赖 MQ，轻量开箱；需要削峰、高吞吐或死信隔离时，一个开关即可切到 RabbitMQ，任务数据始终落库、切换不丢。Python 服务无状态，可多副本水平扩展。
+- 对象存储支持 MinIO / RustFS / SeaweedFS，团队可配置自带 S3 凭据；向量库 Qdrant / Milvus 二选一、关键词检索 OpenSearch、图谱 Neo4j 均为可选依赖。
 - 配置、扩展点、侧载、改源码四级扩展方式，越往后才需要修改主线代码。
 
 ## 界面截图
@@ -118,18 +120,18 @@ cd ai-rag-web && npm ci && npm run build
 
 | 领域 | 能力 |
 |------|------|
-| [文档解析](docs/configuration.md) | 44 种格式，覆盖 PDF / Word / PPT / Excel / HTML / Markdown / EPUB / ODF / RTF / XMind / 图片 / 音频及 Office 宏格式；扫描页 OCR 回填，PDF 表格结构化，CSV 结构化与单元格级引用；HTML / EPUB / MHTML 保留标题、表格与列表结构，EPUB 内嵌图片入图库。可按文件类型挂外部 HTTP 解析引擎（MinerU / WeKnora 兼容服务 / 自建），失败回退内置；PDF 版面增强默认开启（隐藏文本过滤防注入、多栏阅读顺序、标题识别、无 Unicode map 乱码页丢弃），可显式关闭。格式清单与 WeKnora 对齐，长尾格式走标准库解析 |
-| [检索](docs/api-fields-and-errors.md) | 五路召回 + 重排序、查询分档路由、Agentic 多跳与专家模式证据追链、Graph RAG、知识新鲜度衰减、Corrective RAG、父子分块与上下文扩展、检索缓存 |
-| [问答与 Agent](docs/external-api.md) | 引用溯源、置信度与拒答、多轮会话、多模态提问、工具调用、流式输出 |
-| [知识库](docs/faq-guide.md) | FAQ、标签、文档 ACL、密级与审批、目录树、切块编辑、结构化来源接入 |
+| [文档解析](docs/configuration.md) | 38 种常见扩展名，覆盖 PDF / Word / PPT / Excel / HTML / Markdown / EPUB / ODF / RTF / XMind / 图片 / 音频及 Office 宏格式；扫描页 OCR 回填，PDF 表格结构化，CSV 结构化与单元格级引用；HTML / EPUB / MHTML 保留标题、表格与列表结构，EPUB 内嵌图片入图库。可按文件类型挂外部 HTTP 解析引擎（MinerU / WeKnora 兼容服务 / 自建），失败回退内置；PDF 版面增强默认开启（隐藏文本过滤防注入、多栏阅读顺序、标题识别、无 Unicode map 乱码页丢弃），可显式关闭。长尾格式走标准库解析 |
+| [检索](docs/api-fields-and-errors.md) | 五路召回 + 重排序、查询分档路由、Agentic 多跳与专家模式证据追链、Graph RAG、HyDE、知识新鲜度衰减、Corrective RAG、父子分块与上下文扩展、检索缓存 |
+| [问答与 Agent](docs/external-api.md) | 引用溯源、置信度与拒答、多轮会话、多模态提问、工具调用、流式输出、跨会话长期记忆（自动抽取偏好/事实/决策/计划，按用户隔离，可查看管理） |
+| [知识库](docs/faq-guide.md) | FAQ、标签、文档 ACL、密级与审批、目录树、切块编辑、版本链与回滚、新版本排期定时生效、结构化来源接入、文档结构化摘要、导入前真实解析预览 |
 | [权限与安全](docs/configuration.md) | 多租户隔离、四角色 RBAC、问答注入防护、密钥加密存储与轮换、操作审计 |
-| [评测](docs/evaluation-guide.md) | 评测数据集、召回等指标、发布门禁、失败重试与死信队列 |
+| [评测](docs/evaluation-guide.md) | 评测数据集、召回等指标、发布门禁与基线对比、自动化参数微调、失败重试与死信队列 |
 | [接入与集成](docs/mcp-api.md) | HTTP API、MCP Server、Webhook、API Key、数据源连接器、联网搜索 |
 | [运维](docs/deployment-and-operations.md) | 链路追踪、任务队列看板、检索质量分析、动态配置、日志 |
 
 ## 企业级能力
 
-知源面向私有化部署和多团队共用设计。租户、权限、安全、审计、质量与运维不是外挂模块，而是贯穿检索、问答和写入主链路的同一套机制。
+知源按企业级知识中台的能力框架设计，面向私有化部署和多团队共用。身份、权限、密级、安全、审计、质量与运维不是外挂模块，而是贯穿检索、问答和写入主链路的同一套机制；对数字员工等新型调用主体也已提前完成身份与权限适配。
 
 ### 租户与隔离
 
@@ -144,7 +146,7 @@ cd ai-rag-web && npm ci && npm run build
 | 维度 | 实现 |
 |------|------|
 | 四层权限 | 团队角色 RBAC、文档级 ACL（allow / deny）、文档密级与用户可见等级、连接器源端 ACL 继承，逐层收窄。 |
-| 调用主体 | 区分自然人（subject）与应用 / Agent（actor），actor 由平台权威声明、调用方不可自报；应用侧 scopes 与用户权限取交集，空集直接拒绝。 |
+| 调用主体 | 区分自然人与应用 / Agent，区分"为谁服务"与"谁在执行"，身份由平台权威声明、调用方不可自报；数字员工支持委托与自主两种模式，按委托人或显式服务账号计算权限，不同数字员工之间会话与数据相互隔离，审计记录具体执行主体；应用侧 scopes 与用户权限取交集，空集直接拒绝。 |
 | 拒绝优先 | ACL 采用 deny 优先、管理员豁免；权限过滤得到空集时直接拒绝，避免退化成全库检索。 |
 | 授权治理 | 授权变更、文档入库、额度扩容走审批流；权限可视化、定期复核，组织用户同步并支持离职回收。 |
 | 缓存一致性 | 规则变更递增权限版本，使检索缓存失效；命中缓存后仍按当前权限重判引用。 |
@@ -155,7 +157,8 @@ cd ai-rag-web && npm ci && npm run build
 |------|------|
 | 凭据管理 | API Key 支持 scope、过期与撤销；平台签发短效 token；撤销 Key 同时切断推送与 token。密钥信封加密存储，支持轮换。 |
 | 注入防护 | 问答与咨询双通道护栏分开配置；问答护栏拦截注入、越狱、系统提示词探测与指令泄露，命中后拒绝回答并记录审计。 |
-| 审计覆盖 | 操作审计覆盖读、拒绝与失败；Langfuse 记录链路，检索分析统计查询量、零结果率、耗时与召回来源。 |
+| 内容安全 | 入库前扫描隐私信息与凭据，支持提示、掩码、阻断等策略，审计只记类型与位置不落原文；答案输出侧另有脱敏。 |
+| 审计覆盖 | 操作审计覆盖读、拒绝与失败；审计日志定时外发并按保留期归档；Langfuse 记录链路，检索分析统计查询量、零结果率、耗时与召回来源。 |
 
 ### 质量与可靠性
 
@@ -164,7 +167,12 @@ cd ai-rag-web && npm ci && npm run build
 | 质量门禁 | 评测数据集、召回指标与发布门禁；入库前有零向量告警、切块质量检查和扫描页 OCR 面积占比校验。 |
 | 证据可核验 | 引用到 item / chunk / 页码 / 单元格，带诊断快照；证据支撑度与拒答在调用 LLM 之前执行；引用键只在本轮授权上下文中有效。 |
 | 失败可控 | 多路召回单路失败只跳过该路并可降级；任务失败重试与死信队列；检索缓存默认关闭，跨权限边界的请求不缓存。 |
+| 版本治理 | 文档保留完整版本链，可查看历史版本并回滚；新版本支持排期定时生效——提前上传解析建索引，到点自动切换，切换前旧版本持续对外服务，未生效版本仅作者与管理员可预览，排期可随时取消。 |
+| 模型高可用 | 模型可配置备用模型，主模型调用失败时自动切换，避免单点模型故障影响问答与入库。 |
+| 知识回流 | 答案可人工审核；用户反馈分级处理，高质量问答可一键转成评测集条目录入质量门禁，形成"反馈—评测—改进"闭环。 |
+| 数据留存与血缘 | 按保留期自动归档，历史内容可按需检索；数据源同步与声明式关系写入登记来源、记录批次与运行追溯，出问题可定位到具体来源并重放。 |
 | 可运维 | 动态配置目录只登记真正热更新的项；任务队列看板、日志与链路追踪齐全；模型连接测试探活模型列表接口，兼容常见 base_url 写法。 |
+| 伸缩与任务通道 | Python 服务无状态，任务状态与锁外置，可多副本水平扩展；任务驱动默认走数据库任务表，预留 MQ 通道，一个开关即可切换为消息队列投递，带削峰、死信与失败兜底，切换不影响任务真相。 |
 
 ## 能力对比
 
@@ -177,12 +185,16 @@ cd ai-rag-web && npm ci && npm run build
 | 产品定位 | 企业知识库与 RAG 平台 | 知识框架：RAG / Agent / Wiki | RAG 引擎 + Agent | Agent / Workflow 构建平台 | AI Agent 构建平台 | All-in-one AI 应用 | 团队上下文层，50+ 应用接入 |
 | 文档解析格式覆盖 | 38 种扩展名，HTML/EPUB 保留结构 | 36 种扩展名 | 深度文档理解、OCR、表格 | 文件与网页导入 | 多格式 + URL / CSV | 多格式 + 引用 | 索引文档，格式未列 |
 | 文档上传 / 解析模板 | —（语义自动切分，无上传模板） | 检索块编辑 | 内置，多模板可选 | 知识管线配置 | QA 拆分、chunk 编辑 | 文档管线 | — |
+| 导入预览 / 文档摘要 | 内置，导入前真实解析预览 + 结构化摘要 | — | — | 分块后预览、块摘要 | — | — | — |
 | 分块方式 | LLM 语义边界 + 降级 + 质量门禁 | 检索块编辑、diff、回滚、调试面板 | 模板化切片，可视化调整 | 知识管线配置切分与索引 | 手动输入、QA 拆分、chunk 编辑 | 文档管线 | — |
+| 版本链 / 回滚 | 文档版本链 + 回滚 | 检索块修订历史、Wiki 页面回滚 | — | — | — | — | — |
+| 排期定时生效 | 内置，新版本提前入库、到点瞬时切换，旧版持续服务 | — | — | — | — | — | — |
 | 多路召回 + 重排 | 五路召回 + weighted / RRF | 混合检索、RRF | 多路召回 + 融合重排 | 知识管线检索 | 混合检索 + 重排 | 向量检索 | 混合索引（向量 + 关键词） |
 | 查询分档路由 | 内置，L0–L3 + queryMode 覆盖 | — | — | — | — | — | — |
 | Agentic 多跳检索 | 内置，规则拆分 + 有界轮次 + RRF，零额外 LLM | 多步 Agent | Agentic Retrieval | Workflow 编排 | Flow 编排 | — | Agentic RAG |
 | 专家模式证据追链 | 内置，零 LLM、三重预算、fail-safe | 自动化 Agent | — | — | — | — | Deep Research 多步研究 |
 | 知识新鲜度衰减 | 内置，五档预设 + 指数 / 高斯 / 线性 | — | — | — | — | — | — |
+| HyDE 假设文档嵌入 | 内置 | — | — | — | — | — | — |
 | 检索后校正 / 上下文扩展 | 内置，Corrective RAG + 父子块上下文 | 父子块分块、检索块调试 | 检索测试 + 分块干预 | 父子块检索 | 检索测试、chunk 编辑 | 文档管线 | — |
 | 引用溯源 | item / chunk / 页码 / 单元格 + 诊断快照 | 引用到原文段落 | 引用快照 + 溯源 | 引用归因、检索段落测试 | 对话引用可反馈、删改 | 源引用 | 答案带编号引用 + Sources 面板 |
 | 拒答 / 证据支撑度 | 内置（默认关） | — | 相似度阈值过滤 | — | — | — | — |
@@ -193,8 +205,9 @@ cd ai-rag-web && npm ci && npm run build
 | Agent / 工作流 | 多步 Agent + 工具调用 | 多步 Agent、自动化、沙箱 | Agentic Retrieval | 可视化 Workflow + Agent + 沙箱 | Flow 编排 + 双向 MCP | No-code Agent + 技能 | Custom Agents + Deep Research + 沙箱 + Actions |
 | MCP / HTTP API / Webhook | 内置 | MCP、API Key | API | API、MCP、沙箱 | 双向 MCP、OpenAPI | MCP、Developer API | MCP + Slack / Discord bot + Chrome 扩展 |
 | 模型接入 | OpenAI 兼容注册，自带 Key | 31 家供应商 | 可配 LLM / Embedding / Reranker | 多模型供应商 | 模型调用 | 本地引擎 + 主流供应商 | 主流供应商 + 本地（Ollama / LiteLLM / vLLM） |
+| 模型主备 / 故障转移 | 内置，主模型失败自动切备用模型 | — | — | — | AI Proxy 多渠道负载均衡 + 故障转移（同模型） | — | — |
 | 数据源连接器 | 飞书 / Confluence / Jira / URL / HTTP | 飞书 / Confluence / GitLab / Notion 等 | 网站 / Sitemap / BigQuery 等 | 文件 / 网页 | URL / CSV / API 知识库 | 文档上传 | 50+ 应用 |
-| 评测 / 质量门禁 | 内置 | 端到端评测（召回 / BLEU / ROUGE） | 检索测试 | 日志标注、数据集评测 | 应用评测 | — | 官方 benchmark |
+| 评测 / 质量门禁 | 内置，基线对比 + 自动参数微调 | 端到端评测（召回 / BLEU / ROUGE） | 检索测试 | 日志标注、数据集评测 | 应用评测 | — | 官方 benchmark |
 | 可观测 | Langfuse + 检索分析 | Langfuse + 解析时间线 + 任务看板 | — | Opik / Langfuse / Phoenix | 全链路日志 | — | Analytics + Query History（企业版） |
 | 部署 | Docker Compose / 源码 | Docker / K8s / 自建 | Docker / 源码 | Docker Compose | Docker / Sealos | Docker / 多平台模板 | Docker / K8s / Helm / Terraform，可气隙 |
 
@@ -207,13 +220,16 @@ cd ai-rag-web && npm ci && npm run build
 | 文档密级 + 用户可见等级 | 内置（默认关） | — | — | — | — | — | — |
 | 连接器同步带权限 | 部分；飞书 / Confluence / Jira 源端 ACL 继承，身份映射 + fail-closed，覆盖 4 类外部源 | — | — | — | — | — | 内置；50+ 应用同步元数据与权限，检索按用户可见范围过滤 |
 | 权限过滤失败策略 | 空集直接拒绝，不退化全库检索 | — | — | — | — | — | — |
-| 人 / 应用 / Agent 双主体 | 内置；subject + actor，actor 由平台权威声明 | MCP principal；无 subject / actor 分离 | — | API / Web App；无双主体 | — | MCP 继承调用者权限 | MCP 继承调用者权限 |
+| 人 / 应用 / Agent / 数字员工主体 | 内置；subject + actor 双主体，数字员工可作为独立调用主体（委托 / 自主模式），身份由平台权威声明 | MCP principal；无 subject / actor 分离 | — | API / Web App；无双主体 | — | MCP 继承调用者权限 | MCP 继承调用者权限 |
 | 应用侧 scopes 收窄 | 内置；用户权限 ∩ 应用范围，空集拒绝 | — | — | — | — | — | — |
 | 短效 token / API Key 生命周期 | 内置；平台签发短效 token，撤销 Key 同时切断推送与 token | 租户 API Key + 按工作区 MCP 端点独立 token | API Key | API Key | OpenAPI | Developer API | API Key + 受限 scope token |
 | API Key 过期 / scope / 撤销 | 内置 | scoped API Key + 限流 | API Key 管理 | API Key 管理 | OpenAPI | Developer API | 受限 scope token |
 | 授权变更审批 / 权限可视化 / 定期复核 | 内置 | — | — | — | — | — | — |
 | 组织用户同步 / 离职回收 | 内置 | 租户成员 / 邀请 | — | 工作区 | — | — | SCIM 用户配置（企业版） |
-| 审计覆盖读 / 拒绝 / 失败 | 内置 | 工作区审计 | — | 运行日志、Tracing | 运营日志、调用链 | — | Query History（企业版） |
+| 内容安全扫描 / 输出脱敏 | 内置；入库前 PII / 凭据扫描（提示 / 掩码 / 阻断）+ 答案输出脱敏 | — | — | 内容审查（OpenAI / 关键词 / 自定义端点） | — | — | 企业版自定义代码移除 PII |
+| 知识回流（审核 / 反馈转评测） | 内置；答案人工审核 + 反馈分级转评测集 | — | — | 日志标注 / 标注优先回答 | 对话记录标注 | — | — |
+| 数据留存与血缘 | 内置；保留期归档 + 声明式关系登记 / 同步批次追溯 | — | — | 文档自动禁用 + 归档 | — | — | 会话保留期（连接器清理） |
+| 审计覆盖读 / 拒绝 / 失败 | 内置 + 定时外发 / 保留期 | 工作区审计 | — | 运行日志、Tracing | 运营日志、调用链 | — | Query History（企业版） |
 | 团队配额 + 扩容申请 | 内置硬拦截 + 申请审批 | 工作区配额 | — | — | — | — | — |
 | 团队自带 S3 凭据 | 内置，AK / SK 加密存储 | 工作区多存储实例 | MinIO 等 | — | — | — | — |
 | 密钥信封加密 + 轮换 | 内置 | 凭据管理 | — | — | — | — | — |
@@ -284,7 +300,7 @@ cd ai-rag-web && npm ci && npm run build
 | 组件 | 选项 |
 |------|------|
 | LLM / Embedding / Reranker | OpenAI 兼容接口，自行注册模型连接并填 Key；个人空间与团队各自隔离 |
-| 向量数据库 | Qdrant |
+| 向量数据库 | Qdrant（默认）/ Milvus，一个开关切换，写入与检索两侧同步 |
 | 关键词检索 | OpenSearch / Elasticsearch |
 | 知识图谱 | Neo4j（可选 profile） |
 | 对象存储 | MinIO / RustFS / SeaweedFS；团队级自带 S3 凭据 |
@@ -297,7 +313,9 @@ cd ai-rag-web && npm ci && npm run build
 
 ![知源 AI-RAG 系统架构](docs/images/architecture.svg)
 
-前端是 Vue 3 控制台。Java 服务负责鉴权、知识库、检索编排、评测、审计和对外 API；Python 服务负责文档解析、分块、向量化和索引构建。两者通过内部 HTTP 通信，重任务走 MQ 异步回调。
+前端是 Vue 3 控制台。Java 服务负责鉴权、知识库、检索编排、评测、审计和对外 API；Python 服务负责文档解析、分块、向量化和索引构建。两者通过内部 HTTP 通信，长任务异步执行、结果回调。
+
+Python 服务无状态，任务状态与分布式锁外置在 MySQL 和 Redis，进程可多副本水平扩展；任务驱动默认走数据库任务表 + HTTP 触发，预留 RabbitMQ 通道，改一个开关即可切换到 MQ 投递（削峰、死信队列、失败兜底），任务表始终是任务真相，MQ 只做传输。
 
 | 目录 | 说明 |
 |------|------|
@@ -328,7 +346,7 @@ cd ai-rag-web && npm ci && npm run build
 | 场景 | 文档 |
 |------|------|
 | 接入 | [对外 API 总览](docs/external-api.md) · [HTTP API](docs/http-api.md) · [MCP API](docs/mcp-api.md) · [MCP 客户端接入](docs/mcp-client-guide.md) |
-| 部署运维 | [配置指南](docs/configuration.md) · [对象存储替换](docs/object-storage.md) · [环境配置与运维](docs/deployment-and-operations.md) |
+| 部署运维 | [配置指南](docs/configuration.md) · [对象存储替换](docs/object-storage.md) · [向量库替换](docs/vector-store.md) · [环境配置与运维](docs/deployment-and-operations.md) |
 | 功能 | [FAQ](docs/faq-guide.md) · [结构化来源接入](docs/prd-source-http.md) · [评测指南](docs/evaluation-guide.md) |
 | 二次开发 | [扩展体系](docs/extension-guide.md) |
 | 接口细节 | [字段字典与错误码](docs/api-fields-and-errors.md) |

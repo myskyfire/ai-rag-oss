@@ -306,7 +306,9 @@ class EvalRunner:
         """answer 模式：在检索指标之上，用真实 QA 链路生成答案并评答案质量。
 
         生成走 LlmWorker.ask()，与线上问答同一 prompt 模板，保证评的是真实系统；
-        判官走 generate_raw() + judge_config 覆盖，默认独立模型（EVAL_JUDGE_*）。
+        判官走 generate_raw() + judge_config 覆盖。生成与判官的 LLM 配置均优先取
+        Java 随 eval_config 下发的 model_params（源自 Web 模型管理 kb_model），
+        未下发时回退进程内 ModelServiceSettings（.env，兼容旧部署）。
         答案质量指标只写入 answer_metrics_json 与 metric_summary，不改门禁判定
         （Java EvalGate 默认不配置这些键 → report_only）。
         """
@@ -316,10 +318,25 @@ class EvalRunner:
         worker = MultiRecallWorker()
         qa_worker = LlmWorker()
 
-        # judge 配置：独立于生成模型；记录实际使用的模型与是否自评偏差
-        model_cfg = self._settings.model_services
-        gen_model = model_cfg.llm_model
-        judge_config, self_bias = build_judge_config(model_cfg, gen_model)
+        # 生成模型配置：优先用 Java 下发的 llm_model_params；未下发走进程默认（.env）。
+        # 字段名与 LLMClient.generate 的 knowledge_base_config 契约一致。
+        gen_params = self._as_dict(eval_config.get("llm_model_params"))
+        if not gen_params:
+            # 兼容前端/旧调用方直接把 llm_* 平铺在 eval_config 里的写法
+            flat = {k: eval_config[k] for k in (
+                "llm_model", "llm_api_url", "llm_api_key", "llm_max_tokens", "llm_ext_config"
+            ) if k in eval_config}
+            gen_params = flat
+        gen_model = (
+            gen_params.get("llm_model")
+            or self._settings.model_services.llm_model
+        )
+
+        # judge 配置：优先用 Java 下发的 judge_model_params；回退 .env 与生成模型。
+        judge_override = self._as_dict(eval_config.get("judge_model_params"))
+        judge_config, self_bias = build_judge_config(
+            self._settings.model_services, gen_model, judge_override
+        )
         judge_model = judge_config.get("llm_model", gen_model)
 
         async def judge_generate_fn(prompt: str, config: dict | None) -> dict:
@@ -350,9 +367,10 @@ class EvalRunner:
                     })
                 contexts = [c["snippet"] for c in context_chunks]
 
-                # 2) 生成答案（复用线上 QA prompt 模板）
+                # 2) 生成答案（复用线上 QA prompt 模板，模型配置随任务下发）
                 gen_result = await qa_worker.ask(
-                    query=question, context=context_chunks, trace_id=task_code
+                    query=question, context=context_chunks,
+                    knowledge_base_config=gen_params or None, trace_id=task_code
                 )
                 answer = str(gen_result.get("answer", "") or "")
 
@@ -428,6 +446,7 @@ class EvalRunner:
         report = compute_aggregate_metrics(results, _DEFAULT_K_VALUES)
         report.update(aggregate_answer_metrics(results))
         report["eval_mode"] = "answer"
+        report["generation_model"] = gen_model
         report["judge_model"] = judge_model
         report["judge_self_bias"] = self_bias
 

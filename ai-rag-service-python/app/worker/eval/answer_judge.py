@@ -71,22 +71,40 @@ def _as_bool(value: Any) -> bool:
     return False
 
 
-def build_judge_config(model: dict | None, generation_model: str) -> tuple[dict, bool]:
+def build_judge_config(
+    model: dict | None,
+    generation_model: str,
+    override: dict | None = None,
+) -> tuple[dict, bool]:
     """构造判官调用覆盖配置，并标注是否为自评。
+
+    配置来源优先级（与项目「模型统一由 Web 模型管理配置」的方向一致）：
+      1. override —— Java 从 kb_model 解析后随 eval_config 下发的 judge_model_params；
+      2. model —— 进程内 ModelServiceSettings 的 eval_judge_*（兼容旧部署 / .env）；
+      3. generation_model —— 判官未单独配置时回退到生成模型（存在自评偏差，会标注）。
+
+    URL/key 未随判官下发时，沿用生成模型的 endpoint，仅替换 model name。
 
     Args:
         model: ModelServiceSettings 实例（含 eval_judge_* 与 llm_* 字段）。
         generation_model: 本次生成答案实际使用的模型名。
+        override: Java 下发的判官模型参数（llm_model/llm_api_url/llm_api_key/llm_max_tokens），
+                  可选；字段缺失时回退到 model 与 generation_model。
 
     Returns:
         (judge_config, self_bias)：judge_config 可直接传给 generate 的 knowledge_base_config；
         self_bias=True 表示判官回退到了生成模型，存在自评偏差。
     """
+    o = override or {}
     m = model or {}
-    judge_model = getattr(m, "eval_judge_model", None) or None
-    judge_url = getattr(m, "eval_judge_api_url", None) or None
-    judge_key = getattr(m, "eval_judge_api_key", None) or None
-    judge_max_tokens = getattr(m, "eval_judge_max_tokens", None) or 2048
+    judge_model = o.get("llm_model") or getattr(m, "eval_judge_model", None) or None
+    judge_url = o.get("llm_api_url") or getattr(m, "eval_judge_api_url", None) or None
+    judge_key = o.get("llm_api_key") or getattr(m, "eval_judge_api_key", None) or None
+    judge_max_tokens = (
+        o.get("llm_max_tokens")
+        or getattr(m, "eval_judge_max_tokens", None)
+        or 2048
+    )
 
     # 回退逻辑：判官模型没配 → 用生成模型；URL/key 没配 → 用生成服务的（同 endpoint 换 model）。
     active_model = judge_model or generation_model

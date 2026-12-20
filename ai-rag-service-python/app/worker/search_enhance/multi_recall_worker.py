@@ -22,7 +22,8 @@ import logging
 from app.core.config import load_settings
 from app.infra.model_clients import EmbeddingClient
 from app.infra.neo4j_client import Neo4jClient
-from app.infra.storage import OpenSearchClient, QdrantClient
+from app.infra.storage import OpenSearchClient
+from app.infra.vector_store import create_vector_store
 
 
 logger = logging.getLogger(__name__)
@@ -102,15 +103,7 @@ def get_recall_health() -> dict:
 class MultiRecallWorker:
     def __init__(self) -> None:
         settings = load_settings()
-        self._qdrant = QdrantClient(
-            url=settings.qdrant.url,
-            collection=settings.qdrant.chunk_collection,
-            vector_size=settings.qdrant.vector_size,
-            distance=settings.qdrant.distance,
-            api_key=settings.qdrant.api_key,
-            timeout_ms=settings.qdrant.timeout_ms,
-            enabled=settings.qdrant.enabled,
-        )
+        self._qdrant = create_vector_store(settings)
         self._opensearch = OpenSearchClient(
             host=settings.search.host,
             port=settings.search.port,

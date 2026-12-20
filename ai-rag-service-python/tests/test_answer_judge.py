@@ -118,6 +118,42 @@ def test_build_judge_config_detects_self_bias() -> None:
     assert cfg2["llm_ext_config"]["temperature"] == 0
 
 
+def test_build_judge_config_prefers_java_override() -> None:
+    """Java 随 eval_config 下发的 judge_model_params 优先于 .env 配置。"""
+    # 进程内有 .env 判官配置，但 Java 下发了不同模型 → 以下发为准
+    env_model = SimpleNamespace(
+        eval_judge_model="env-judge",
+        eval_judge_api_url="http://env/v1",
+        eval_judge_api_key="env-key",
+        eval_judge_max_tokens=512,
+    )
+    override = {
+        "llm_model": "kb-judge",
+        "llm_api_url": "http://kb/v1",
+        "llm_api_key": "kb-key",
+        "llm_max_tokens": 1024,
+    }
+    cfg, self_bias = build_judge_config(env_model, "gen-model", override)
+    assert self_bias is False
+    assert cfg["llm_model"] == "kb-judge"
+    assert cfg["llm_api_url"] == "http://kb/v1"
+    assert cfg["llm_api_key"] == "kb-key"
+    assert cfg["llm_max_tokens"] == 1024
+    assert cfg["llm_ext_config"]["temperature"] == 0
+
+    # 下发空 override → 回退 .env（兼容旧部署）
+    cfg2, self_bias2 = build_judge_config(env_model, "gen-model", {})
+    assert self_bias2 is False
+    assert cfg2["llm_model"] == "env-judge"
+    assert cfg2["llm_api_url"] == "http://env/v1"
+
+    # override 只给了 model，URL/key 缺失 → 只换 model，不覆盖 endpoint
+    cfg3, _ = build_judge_config(None, "gen-model", {"llm_model": "only-model"})
+    assert cfg3["llm_model"] == "only-model"
+    assert "llm_api_url" not in cfg3
+    assert "llm_api_key" not in cfg3
+
+
 def test_aggregate_answer_metrics_skips_failed_and_unfound() -> None:
     results = [
         {

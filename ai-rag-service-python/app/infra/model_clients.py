@@ -13,9 +13,27 @@ import time
 import httpx
 
 from app.infra.observability import get_observability
+from app.infra.model_rate_limiter import get_model_rate_limiter
 
 
 logger = logging.getLogger(__name__)
+
+
+def _limit_from_config(cfg: dict | None, prefix: str) -> tuple[int | None, int | None]:
+    """从模型配置提取每模型限流值，返回 (max_concurrency, qps)；缺省返回 (None, None) 回退全局。
+
+    embedding/rerank/llm 三类各自用不同前缀（embedding_/reranker_/llm_），
+    避免一个模型的限额误用到另一个模型。
+    """
+    cfg = cfg or {}
+    def _pick(key: str) -> int | None:
+        if key not in cfg or cfg[key] is None:
+            return None
+        try:
+            return max(0, int(cfg[key]))
+        except (ValueError, TypeError):
+            return None
+    return _pick(f"{prefix}max_concurrency"), _pick(f"{prefix}qps")
 
 
 # OpenAI 兼容服务的各能力端点。用户只需把 api_url 配到 base（如 .../v1），
@@ -181,14 +199,17 @@ class EmbeddingClient:
                 headers = {"Content-Type": "application/json"}
                 if api_key:
                     headers["Authorization"] = f"Bearer {api_key}"
-                response = await self._client.post(
-                    ensure_model_endpoint(active_api_url, "embeddings"),
-                    json={
-                        "model": active_model,
-                        "input": batch,
-                    },
-                    headers=headers,
-                )
+                # 跨副本模型限流：每模型限额（ext_config）优先，回退全局动态配置
+                max_cc, qps = _limit_from_config(knowledge_base_config, "embedding_")
+                async with get_model_rate_limiter().guard("embedding", active_model, max_cc, qps):
+                    response = await self._client.post(
+                        ensure_model_endpoint(active_api_url, "embeddings"),
+                        json={
+                            "model": active_model,
+                            "input": batch,
+                        },
+                        headers=headers,
+                    )
                 if response.status_code != 200:
                     error_body = response.text[:500]
                     logger.error(
@@ -306,15 +327,18 @@ class RerankClient:
             headers = {"Content-Type": "application/json"}
             if api_key:
                 headers["Authorization"] = f"Bearer {api_key}"
-            response = await self._client.post(
-                ensure_model_endpoint(active_api_url, "rerank"),
-                json={
-                    "model": active_model,
-                    "query": query,
-                    "documents": [c.get("snippet") or c.get("chunk_text") or c.get("text", "") for c in candidates],
-                },
-                headers=headers,
-            )
+            # 跨副本模型限流：每模型限额优先，回退全局动态配置
+            max_cc, qps = _limit_from_config(kb_cfg, "reranker_")
+            async with get_model_rate_limiter().guard("rerank", active_model, max_cc, qps):
+                response = await self._client.post(
+                    ensure_model_endpoint(active_api_url, "rerank"),
+                    json={
+                        "model": active_model,
+                        "query": query,
+                        "documents": [c.get("snippet") or c.get("chunk_text") or c.get("text", "") for c in candidates],
+                    },
+                    headers=headers,
+                )
             response.raise_for_status()
             payload = response.json()
             # 兼容两种格式：results (带 relevance_score) 或 candidates
@@ -412,10 +436,13 @@ class LLMClient:
             request_kwargs = {"json": payload, "headers": headers}
             if timeout_seconds is not None and timeout_seconds > 0:
                 request_kwargs["timeout"] = timeout_seconds
-            response = await self._client.post(
-                ensure_model_endpoint(active_api_url, "chat"),
-                **request_kwargs,
-            )
+            # 跨副本模型限流：每模型限额优先，回退全局动态配置
+            max_cc, qps = _limit_from_config(kb_config, "llm_")
+            async with get_model_rate_limiter().guard("llm", active_model, max_cc, qps):
+                response = await self._client.post(
+                    ensure_model_endpoint(active_api_url, "chat"),
+                    **request_kwargs,
+                )
             if response.status_code != 200:
                 error_body = response.text[:500]
                 logger.error(
@@ -549,14 +576,15 @@ class MultimodalEmbeddingClient:
                 headers = {"Content-Type": "application/json"}
                 if api_key:
                     headers["Authorization"] = f"Bearer {api_key}"
-                response = await self._client.post(
-                    ensure_model_endpoint(api_url, "chat"),
-                    json={
-                        "model": active_model,
-                        "messages": [{"role": "user", "content": text}],
-                    },
-                    headers=headers,
-                )
+                async with get_model_rate_limiter().guard("embedding", active_model):
+                    response = await self._client.post(
+                        ensure_model_endpoint(api_url, "chat"),
+                        json={
+                            "model": active_model,
+                            "messages": [{"role": "user", "content": text}],
+                        },
+                        headers=headers,
+                    )
                 if response.status_code != 200:
                     error_body = response.text[:500]
                     logger.error(
@@ -652,24 +680,25 @@ class MultimodalEmbeddingClient:
                 headers = {"Content-Type": "application/json"}
                 if api_key:
                     headers["Authorization"] = f"Bearer {api_key}"
-                response = await self._client.post(
-                    ensure_model_endpoint(api_url, "chat"),
-                    json={
-                        "model": active_model,
-                        "messages": [
-                            {
-                                "role": "user",
-                                "content": [
-                                    {
-                                        "type": "image_url",
-                                        "image_url": {"url": data_url},
-                                    }
-                                ],
-                            }
-                        ],
-                    },
-                    headers=headers,
-                )
+                async with get_model_rate_limiter().guard("embedding", active_model):
+                    response = await self._client.post(
+                        ensure_model_endpoint(api_url, "chat"),
+                        json={
+                            "model": active_model,
+                            "messages": [
+                                {
+                                    "role": "user",
+                                    "content": [
+                                        {
+                                            "type": "image_url",
+                                            "image_url": {"url": data_url},
+                                        }
+                                    ],
+                                }
+                            ],
+                        },
+                        headers=headers,
+                    )
                 if response.status_code != 200:
                     error_body = response.text[:500]
                     logger.error(

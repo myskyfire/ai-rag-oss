@@ -18,7 +18,8 @@ import os
 from dataclasses import dataclass, field
 
 from app.core.config import KnowledgeBaseRuntimeConfig, load_settings
-from app.infra.storage import ObjectStorageClient, OpenSearchClient, QdrantClient
+from app.infra.storage import ObjectStorageClient, OpenSearchClient
+from app.infra.vector_store import create_vector_store
 from app.infra.model_clients import EmbeddingClient, MultimodalEmbeddingClient
 from app.infra.neo4j_client import Neo4jClient
 from app.worker.ingest.parser_service import ParserService
@@ -142,17 +143,7 @@ class IngestDispatcher:
             secure=self._settings.object_storage.secure,
             enabled=self._settings.object_storage.enabled,
         )
-        self._qdrant_client = QdrantClient(
-            url=self._settings.qdrant.url,
-            collection=self._settings.qdrant.chunk_collection,
-            entity_collection=self._settings.qdrant.entity_collection,
-            api_key=self._settings.qdrant.api_key,
-            timeout_ms=self._settings.qdrant.timeout_ms,
-            vector_size=self._settings.qdrant.vector_size,
-            distance=self._settings.qdrant.distance,
-            enabled=self._settings.qdrant.enabled,
-            allow_memory_fallback=self._settings.pipeline.allow_in_memory_index_fallback,
-        )
+        self._qdrant_client = create_vector_store(self._settings)
         self._opensearch_client = OpenSearchClient(
             host=self._settings.search.host,
             port=self._settings.search.port,
@@ -357,12 +348,28 @@ class IngestDispatcher:
         embedding_api_url = embedding_config.get("apiUrl") or None
         embedding_api_key = embedding_config.get("apiKey") or None
 
+        # 每模型限流：优先取 kb_model.ext_config 下发值，回退 KB 快照里的旧字段。
+        def _limit(value: object, default: int = 0) -> int:
+            try:
+                parsed = int(value) if value is not None else default
+                return max(0, parsed)
+            except (ValueError, TypeError):
+                return default
+
+        ext = embedding_config.get("extConfig") or {}
+        if not isinstance(ext, dict):
+            ext = {}
+
         return KnowledgeBaseRuntimeConfig(
             effective_config_version=effective_version,
             embedding_model=embedding_model,
             embedding_api_url=embedding_api_url,
             embedding_api_key=embedding_api_key,
             embedding_dimension=int(config_snapshot.get("embeddingDimension", self._settings.qdrant.vector_size)),
+            embedding_max_concurrency=_limit(
+                ext.get("maxConcurrency", embedding_config.get("maxConcurrency"))
+            ),
+            embedding_qps=_limit(ext.get("qps", embedding_config.get("qps"))),
             reranker_model=config_snapshot.get("rerankerModel", self._settings.model_services.rerank_model),
             file_processing_model=config_snapshot.get("fileProcessingModel"),
             chunk_strategy=config_snapshot.get("chunkStrategy", self._settings.pipeline.chunk_default_strategy),

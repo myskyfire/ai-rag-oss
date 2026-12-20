@@ -28,30 +28,67 @@ public class DynamicConfigCatalogService {
     /** 单张图片上限在目录里按 MB 展示/输入，落库仍存字节（与业务读取口径一致）。 */
     private static final long MB = 1024L * 1024L;
 
+    /** Python 任务消费并发度：每次 poll 从同一 hash 读取，页面改完秒级生效。 */
+    public static final String SWITCH_TASK_MAX_CONCURRENT = "task.max-concurrent";
+    public static final int TASK_MAX_CONCURRENT_DEFAULT = 2;
+    public static final int TASK_MAX_CONCURRENT_MIN = 1;
+    public static final int TASK_MAX_CONCURRENT_MAX = 16;
+
+    /** Python 模型调用限流：并发上限 + QPS，Python 每次调用前从同一 hash 读取。 */
+    public static final String SWITCH_MODEL_MAX_CONCURRENCY = "model.max-concurrency";
+    public static final String SWITCH_MODEL_QPS = "model.qps";
+    public static final int MODEL_LIMIT_DEFAULT = 0;   // 0 = 不限流
+    public static final int MODEL_LIMIT_MIN = 0;
+    public static final int MODEL_LIMIT_MAX = 1000;
+
     private record ItemMeta(String key, String name, String description,
                             String type, String unit, String min, String max,
-                            boolean scaledByMb) {}
+                            boolean scaledByMb, String defaultValue) {}
 
     /**
-     * 可配置项注册表。当前仅多模态问答 3 项——这是代码里唯一真正读取 setSwitch 的地方。
-     * 其它能力均为静态 @Value，不支持页面热改，故不列入。
+     * 可配置项注册表。只登记真正有读取方的项，避免"改了也不生效"的假配置。
+     * <ul>
+     *   <li>多模态问答 3 项：值来自 {@link MultimodalImageSupport#describeSwitches()}；</li>
+     *   <li>任务并发度：值来自 Redis 页面开关，Python worker 每次 poll 读取。</li>
+     * </ul>
      */
     private static final List<ItemMeta> META = List.of(
         new ItemMeta(
             MultimodalImageSupport.SWITCH_ENABLED,
             "多模态图文问答",
             "开启后知识问答支持上传图片，需当前模型支持视觉能力；关闭时图片输入被忽略。",
-            "boolean", "", null, null, false),
+            "boolean", "", null, null, false, null),
         new ItemMeta(
             MultimodalImageSupport.SWITCH_MAX_IMAGES,
             "单轮图片上限",
             "一次问答最多可携带的图片张数，防止一次请求塞入过多图片拖垮视觉模型。",
-            "number", "张", "1", "20", false),
+            "number", "张", "1", "20", false, null),
         new ItemMeta(
             MultimodalImageSupport.SWITCH_MAX_BYTES,
             "单张图片大小上限",
             "单张图片解码后的最大字节数，超过将被拒绝；页面按 MB 展示，落库换算为字节。",
-            "number", "MB", "1", "200", true)
+            "number", "MB", "1", "200", true, null),
+        new ItemMeta(
+            SWITCH_TASK_MAX_CONCURRENT,
+            "任务并发度",
+            "单个 Python worker 同时执行的任务数；调大提升批量导入吞吐，但会加大模型与向量库压力，按配额调整。修改后下一次任务轮询生效，无需重启。",
+            "number", "个",
+            String.valueOf(TASK_MAX_CONCURRENT_MIN), String.valueOf(TASK_MAX_CONCURRENT_MAX),
+            false, String.valueOf(TASK_MAX_CONCURRENT_DEFAULT)),
+        new ItemMeta(
+            SWITCH_MODEL_MAX_CONCURRENCY,
+            "模型并发上限",
+            "单个模型同时进行的调用数上限，按模型与副本数跨实例生效，防止打爆供应商配额或触发 429。0 表示不限；多副本部署时按总配额除以副本数估算。",
+            "number", "路",
+            String.valueOf(MODEL_LIMIT_MIN), String.valueOf(MODEL_LIMIT_MAX),
+            false, String.valueOf(MODEL_LIMIT_DEFAULT)),
+        new ItemMeta(
+            SWITCH_MODEL_QPS,
+            "模型 QPS 上限",
+            "单个模型每秒最大请求数，按模型跨实例生效，与并发上限独立、可同时配置。0 表示不限；按供应商给的 QPS 配额设置。",
+            "number", "次/秒",
+            String.valueOf(MODEL_LIMIT_MIN), String.valueOf(MODEL_LIMIT_MAX),
+            false, String.valueOf(MODEL_LIMIT_DEFAULT))
     );
 
     private final DynamicConfigService dynamicConfigService;
@@ -82,6 +119,12 @@ public class DynamicConfigCatalogService {
                 item.put("value", display(meta, String.valueOf(d.get("value"))));
                 item.put("configDefault", display(meta, String.valueOf(d.get("configDefault"))));
                 item.put("overridden", d.get("overridden"));
+            } else if (meta.defaultValue() != null) {
+                // 简单页面开关型配置项：值直接来自 Redis（getSwitch 开箱即用、不依赖热更新总闸）。
+                String effective = dynamicConfigService.getSwitch(meta.key(), meta.defaultValue());
+                item.put("value", effective);
+                item.put("configDefault", meta.defaultValue());
+                item.put("overridden", !meta.defaultValue().equals(effective));
             }
             result.add(item);
         }

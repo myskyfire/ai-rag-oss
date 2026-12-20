@@ -708,7 +708,7 @@ async def _delete_graph_nodes(
 ) -> tuple[int, int]:
     """删除 Neo4j 图节点并清理孤儿实体向量，返回 (deleted_chunks, orphan_entities_deleted)。"""
     from app.infra.neo4j_client import Neo4jClient
-    from app.infra.storage import QdrantClient
+    from app.infra.vector_store import create_vector_store
     from app.core.config import load_settings
 
     settings = load_settings()
@@ -748,16 +748,7 @@ async def _delete_graph_nodes(
     qdrant_error: Exception | None = None
     qdrant_close_error: Exception | None = None
     if orphan_entities:
-        qdrant = QdrantClient(
-            url=settings.qdrant.url,
-            api_key=settings.qdrant.api_key,
-            collection=settings.qdrant.chunk_collection,
-            entity_collection=settings.qdrant.entity_collection,
-            timeout_ms=settings.qdrant.timeout_ms,
-            vector_size=settings.qdrant.vector_size,
-            distance=settings.qdrant.distance,
-            enabled=settings.qdrant.enabled,
-        )
+        qdrant = create_vector_store(settings)
         try:
             orphan_deleted = await qdrant.delete_entities_by_ids(orphan_entities)
         except Exception as exc:
@@ -1314,7 +1305,8 @@ async def reconcile_single(request: ReplicaCountRequest) -> ReplicaCountResponse
     供 Java 一致性巡检调度器调用，做实打实的计数对比。
     """
     from app.infra.mysql_client import MySQLClient
-    from app.infra.storage import OpenSearchClient, QdrantClient
+    from app.infra.storage import OpenSearchClient
+    from app.infra.vector_store import create_vector_store
     from app.core.config import load_settings
 
     settings = load_settings()
@@ -1337,15 +1329,7 @@ async def reconcile_single(request: ReplicaCountRequest) -> ReplicaCountResponse
         use_ssl=settings.search.use_ssl,
         enabled=settings.search.enabled,
     )
-    qdrant = QdrantClient(
-        url=settings.qdrant.url,
-        api_key=settings.qdrant.api_key,
-        collection=settings.qdrant.chunk_collection,
-        timeout_ms=settings.qdrant.timeout_ms,
-        vector_size=settings.qdrant.vector_size,
-        distance=settings.qdrant.distance,
-        enabled=settings.qdrant.enabled,
-    )
+    qdrant = create_vector_store(settings)
     item_id = request.item_id
 
     # MySQL side
@@ -1382,7 +1366,8 @@ async def reconcile_batch(request: ReconcileRequest) -> ReconcileResponse:
     供 Java Scheduler 每次巡检一批 items，发现不一致的返回给 Java 侧创建 reindex 任务。
     """
     from app.infra.mysql_client import MySQLClient
-    from app.infra.storage import OpenSearchClient, QdrantClient
+    from app.infra.storage import OpenSearchClient
+    from app.infra.vector_store import create_vector_store
     from app.core.config import load_settings
 
     settings = load_settings()
@@ -1405,15 +1390,7 @@ async def reconcile_batch(request: ReconcileRequest) -> ReconcileResponse:
         use_ssl=settings.search.use_ssl,
         enabled=settings.search.enabled,
     )
-    qdrant = QdrantClient(
-        url=settings.qdrant.url,
-        api_key=settings.qdrant.api_key,
-        collection=settings.qdrant.chunk_collection,
-        timeout_ms=settings.qdrant.timeout_ms,
-        vector_size=settings.qdrant.vector_size,
-        distance=settings.qdrant.distance,
-        enabled=settings.qdrant.enabled,
-    )
+    qdrant = create_vector_store(settings)
 
     items = []
     consistent_count = 0

@@ -26,6 +26,10 @@ from app.worker.consumer.task_state_machine import TaskStateMachine
 
 logger = logging.getLogger(__name__)
 
+# 与 Java 侧 DynamicConfigCatalogService 共用：页面可配项写在 rag:dynamic-config hash。
+_DYNAMIC_CONFIG_KEY = "rag:dynamic-config"
+_SWITCH_TASK_MAX_CONCURRENT = "task.max-concurrent"
+
 # 强引用集合：防止 fire-and-forget 的跟进任务（reindex 派生的子任务）被 GC 回收。
 _followup_tasks: set[asyncio.Task] = set()
 
@@ -101,26 +105,73 @@ class TaskConsumer:
             max(1, self._stale_task_timeout_seconds // 3),
         )
 
+    async def _resolve_max_concurrent(self) -> int:
+        """读取当前任务并发度：动态配置优先，回退 .env 的 TASK_MAX_CONCURRENT。
+
+        每次 poll 读一次，因此页面改完无需重启 worker 即可生效（秒级，随下一次轮询）。
+        Redis 未启用/异常/非法值一律回退默认值，不影响任务消费。
+        """
+        raw = await self._redis_client.hget(_DYNAMIC_CONFIG_KEY, _SWITCH_TASK_MAX_CONCURRENT)
+        if raw is None:
+            return self._max_concurrent_tasks
+        try:
+            value = int(str(raw).strip())
+        except (ValueError, TypeError):
+            logger.warning("【任务轮询】动态并发度非法，回退默认 | raw=%s", raw)
+            return self._max_concurrent_tasks
+        if not 1 <= value <= 16:
+            logger.warning("【任务轮询】动态并发度越界(1~16)，回退默认 | raw=%s", raw)
+            return self._max_concurrent_tasks
+        if value != self._max_concurrent_tasks:
+            logger.info("【任务轮询】并发度热更新 | %d → %d", self._max_concurrent_tasks, value)
+        return value
+
+    @staticmethod
+    def _task_pool(task: TaskRecord) -> str:
+        """按任务类型分池：重任务(ingest)与轻任务(enrich/sync)隔离，避免互相挤占。
+
+        - ingest：解析/分块/向量/重建/删除索引/回滚/预览，CPU 与向量库密集
+        - enrich：摘要 / chunk 问题生成，LLM 密集但单任务轻
+        - sync：数据源同步 / 索引重建编排，可能是长任务
+        未识别类型归入 ingest（保守）。
+        """
+        if task.task_type in {TaskType.SUMMARY, TaskType.CHUNK_QUESTION}:
+            return "enrich"
+        if task.task_type in {TaskType.SYNC, TaskType.REINDEX}:
+            return "sync"
+        return "ingest"
+
     async def poll_once(self) -> list[dict]:
         """拉取待处理任务并发消费。
 
         并发来自「一次 poll 内多个任务并行消费」，不是单任务内部开协程——
-        与 WeKnora 的多 worker 消费队列同构。并发度由 TASK_MAX_CONCURRENT 控制
-        （默认 2），每个任务仍由 Redis 锁互斥，重复领取在 consume 内部被拒绝。
+        与 WeKnora 的多 worker 消费队列同构。并发度由动态配置 task.max-concurrent
+        控制（回退 TASK_MAX_CONCURRENT，默认 2），每次轮询读取、页面改完即时生效。
 
-        注意：三处必须串行的语义（双写 Qdrant→OS、版本切换、chunk 序号生成）
-        位于 ingest_dispatcher 单任务内部，不受此处任务级并发影响。
+        三层隔离：
+        - 每个任务由 Redis 锁互斥，重复领取在 consume 内部被拒绝；
+        - 按任务类型分 ingest / enrich / sync 三池，各自 semaphore，重任务不挤占轻任务；
+        - 三处必须串行的语义（双写 Qdrant→OS、版本切换、chunk 序号生成）位于
+          ingest_dispatcher 单任务内部，不受此处任务级并发影响。
         """
         fetched_tasks = await self._mysql_client.fetch_pending_tasks(limit=10)
         if not fetched_tasks:
             logger.info("【任务轮询】无待处理任务")
             return []
 
-        semaphore = asyncio.Semaphore(self._max_concurrent_tasks)
+        max_concurrent = await self._resolve_max_concurrent()
+        # 三池共享同一个总并发度上限，但每池独立 semaphore；enrich/sync 池上限取
+        # 总并发度的一半（至少 1），保证 ingest 永远是主力、轻量池不会独吞配额。
+        light_limit = max(1, max_concurrent // 2)
+        semaphores = {
+            "ingest": asyncio.Semaphore(max_concurrent),
+            "enrich": asyncio.Semaphore(light_limit),
+            "sync": asyncio.Semaphore(light_limit),
+        }
 
         async def consume_one(payload: dict) -> dict:
             task = TaskRecord.from_dict(payload)
-            async with semaphore:
+            async with semaphores[self._task_pool(task)]:
                 return await self.consume(task)
 
         gathered = await asyncio.gather(

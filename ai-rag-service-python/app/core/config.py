@@ -87,6 +87,18 @@ class QdrantSettings(BaseModel):
     enabled: bool = Field(default=True)
 
 
+class MilvusSettings(BaseModel):
+    """Milvus 向量库配置（第二后端，基于 REST API v2）。"""
+    url: str = Field(default="http://localhost:19530")
+    api_key: str | None = Field(default=None)
+    collection: str = Field(default="rag-chunk")
+    entity_collection: str = Field(default="rag-entity")
+    timeout_ms: int = Field(default=3000)
+    vector_size: int = Field(default=3072)
+    metric_type: str = Field(default="COSINE")  # COSINE / L2 / IP
+    enabled: bool = Field(default=True)
+
+
 class ModelServiceSettings(BaseModel):
     # 模型端点/密钥/名称统一由 Web「系统管理→模型管理」(kb_model 表)配置，
     # Java 运行时解析后随任务 payload / model_params 下发；以下字段仅保留类型契约占位，
@@ -211,6 +223,13 @@ class KnowledgeBaseRuntimeConfig(BaseModel):
     embedding_api_url: str | None = Field(default=None)
     embedding_api_key: str | None = Field(default=None)
     embedding_dimension: int = Field(default=1024)
+    # 每模型限流（从 kb_model.ext_config 下发，0/None=不限）；guard 时作为 per-model 覆盖。
+    embedding_max_concurrency: int = Field(default=0, ge=0)
+    embedding_qps: int = Field(default=0, ge=0)
+    reranker_max_concurrency: int = Field(default=0, ge=0)
+    reranker_qps: int = Field(default=0, ge=0)
+    llm_max_concurrency: int = Field(default=0, ge=0)
+    llm_qps: int = Field(default=0, ge=0)
     reranker_model: str = Field(default="placeholder-rerank-model")
     # P2 预留：文件处理模型（AI 分块/QA 生成/文档摘要）
     file_processing_model: str | None = Field(default=None)
@@ -255,6 +274,8 @@ class KnowledgeBaseRuntimeConfig(BaseModel):
 class AppSettings(BaseModel):
     service_code: str = Field(default="ai-rag-service-python")
     env: str = Field(default="dev")
+    # 向量库后端：qdrant（默认）/ milvus。写入侧由工厂按此创建，检索侧 Java 同步切换。
+    vector_store_type: str = Field(default="qdrant")
     java_gateway: JavaGatewaySettings = Field(default_factory=JavaGatewaySettings)
     mysql: MySQLSettings = Field(default_factory=MySQLSettings)
     redis: RedisSettings = Field(default_factory=RedisSettings)
@@ -262,6 +283,7 @@ class AppSettings(BaseModel):
     object_storage: ObjectStorageSettings = Field(default_factory=ObjectStorageSettings)
     search: SearchSettings = Field(default_factory=SearchSettings)
     qdrant: QdrantSettings = Field(default_factory=QdrantSettings)
+    milvus: MilvusSettings = Field(default_factory=MilvusSettings)
     model_services: ModelServiceSettings = Field(default_factory=ModelServiceSettings)
     pipeline: PipelineSettings = Field(default_factory=PipelineSettings)
     neo4j: Neo4jSettings = Field(default_factory=Neo4jSettings)
@@ -272,6 +294,7 @@ def load_settings() -> AppSettings:
     return AppSettings(
         service_code=os.getenv("SERVICE_CODE", "ai-rag-service-python"),
         env=os.getenv("ENV", os.getenv("env", "dev")),
+        vector_store_type=os.getenv("VECTOR_STORE_TYPE", "qdrant").strip().lower(),
         java_gateway=JavaGatewaySettings(
             base_url=os.getenv("JAVA_INTERNAL_BASE_URL", "http://localhost:8080/ai-rag-service-java"),
             callback_path=os.getenv("JAVA_TASK_CALLBACK_PATH", "/internal/rag/tasks/callback"),
@@ -345,6 +368,16 @@ def load_settings() -> AppSettings:
             vector_size=int(os.getenv("QDRANT_VECTOR_SIZE", "3072")),
             distance=os.getenv("QDRANT_DISTANCE", "COSINE"),
             enabled=os.getenv("QDRANT_ENABLED", "true").lower() == "true",
+        ),
+        milvus=MilvusSettings(
+            url=os.getenv("MILVUS_URL", "http://localhost:19530"),
+            api_key=os.getenv("MILVUS_API_KEY") or None,
+            collection=os.getenv("MILVUS_COLLECTION", "rag-chunk"),
+            entity_collection=os.getenv("MILVUS_COLLECTION_ENTITY", "rag-entity"),
+            timeout_ms=int(os.getenv("MILVUS_TIMEOUT_MS", "10000")),
+            vector_size=int(os.getenv("MILVUS_VECTOR_SIZE", "3072")),
+            metric_type=os.getenv("MILVUS_METRIC_TYPE", "COSINE"),
+            enabled=os.getenv("MILVUS_ENABLED", "true").lower() == "true",
         ),
         model_services=ModelServiceSettings(
             # Embedding/Rerank 端点与模型统一由 Web 模型管理页(kb_model)配置，随任务 payload /

@@ -13,7 +13,7 @@ import logging
 
 from app.core.config import load_settings
 from app.infra.model_clients import EmbeddingClient
-from app.infra.storage import QdrantClient
+from app.infra.vector_store import VectorStore, create_vector_store
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +22,7 @@ class SimilarityCheckWorker:
     """文档相似度影子比对（无状态业务，组件模块级复用）。"""
 
     _embedding: EmbeddingClient | None = None
-    _qdrant: QdrantClient | None = None
+    _qdrant: VectorStore | None = None
 
     @classmethod
     def _ensure_components(cls) -> None:
@@ -30,7 +30,6 @@ class SimilarityCheckWorker:
             return
         settings = load_settings()
         ms = settings.model_services
-        q = settings.qdrant
         cls._embedding = EmbeddingClient(
             api_url=ms.embedding_api_url,
             model=ms.embedding_model,
@@ -38,15 +37,7 @@ class SimilarityCheckWorker:
             timeout_ms=ms.embedding_timeout_ms,
             api_key=ms.embedding_api_key,
         )
-        cls._qdrant = QdrantClient(
-            url=q.url,
-            collection=q.chunk_collection,
-            vector_size=q.vector_size,
-            distance=q.distance,
-            api_key=q.api_key,
-            timeout_ms=q.timeout_ms,
-            enabled=q.enabled,
-        )
+        cls._qdrant = create_vector_store(settings)
 
     async def check(
         self,

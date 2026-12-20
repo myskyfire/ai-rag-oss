@@ -16,6 +16,11 @@ import com.airag.domain.eval.vo.EvalCaseVO;
 import com.airag.domain.eval.vo.EvalDatasetVO;
 import com.airag.domain.eval.vo.EvalResultVO;
 import com.airag.domain.eval.vo.EvalTaskVO;
+import com.airag.domain.kb.service.KnowledgeBaseDomainService;
+import com.airag.domain.kb.vo.KbConfigVO;
+import com.airag.domain.model.service.ModelDomainService;
+import com.airag.domain.model.vo.ModelVO;
+import com.airag.framework.config.ApiKeyResolver;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.airag.infrastructure.entity.EvalCaseEntity;
 import com.airag.infrastructure.entity.EvalCaseLabelEntity;
@@ -68,6 +73,9 @@ public class EvalDomainService {
     private final EvalBaselineRepository evalBaselineRepository;
     private final EvalGateRepository evalGateRepository;
     private final EvalGateEvaluator evalGateEvaluator;
+    private final ModelDomainService modelDomainService;
+    private final KnowledgeBaseDomainService knowledgeBaseDomainService;
+    private final ApiKeyResolver apiKeyResolver;
 
     public EvalDomainService(EvalDatasetRepository evalDatasetRepository,
                              EvalCaseRepository evalCaseRepository,
@@ -79,7 +87,10 @@ public class EvalDomainService {
                              PythonServiceGateway pythonServiceGateway,
                              EvalBaselineRepository evalBaselineRepository,
                              EvalGateRepository evalGateRepository,
-                             EvalGateEvaluator evalGateEvaluator) {
+                             EvalGateEvaluator evalGateEvaluator,
+                             ModelDomainService modelDomainService,
+                             KnowledgeBaseDomainService knowledgeBaseDomainService,
+                             ApiKeyResolver apiKeyResolver) {
         this.evalDatasetRepository = evalDatasetRepository;
         this.evalCaseRepository = evalCaseRepository;
         this.evalCaseLabelRepository = evalCaseLabelRepository;
@@ -91,6 +102,9 @@ public class EvalDomainService {
         this.evalBaselineRepository = evalBaselineRepository;
         this.evalGateRepository = evalGateRepository;
         this.evalGateEvaluator = evalGateEvaluator;
+        this.modelDomainService = modelDomainService;
+        this.knowledgeBaseDomainService = knowledgeBaseDomainService;
+        this.apiKeyResolver = apiKeyResolver;
     }
 
     // ==================== 数据集管理 ====================
@@ -493,6 +507,24 @@ public class EvalDomainService {
                 evalConfigObj.set("gold_config", JSONUtil.parseObj(dataset.getGoldConfigJson()));
             }
 
+            // answer 模式：把生成模型与判官模型配置随 eval_config 下发给 Python。
+            // 生成模型沿用「KB 偏好 → 默认 LLM → ApiKeyResolver 解密」链路；
+            // 判官模型由调用方在 eval_config.judge_model_code 指定，未指定则回退生成模型。
+            // 这样评测用的模型与 Web「模型管理」(kb_model) 保持同源，避免此前 eval 通道
+            // 只传 search_mode/top_k、导致 Python 一直拿 placeholder 模型的问题。
+            if ("answer".equals(taskEvalMode)) {
+                Long effectiveKbId = command.getKbId() != null ? command.getKbId() : dataset.getKbId();
+                String judgeModelCode = evalConfigObj.getStr("judge_model_code");
+                Map<String, Object> genParams = resolveLlmModelParams(effectiveKbId, null);
+                Map<String, Object> judgeParams = resolveLlmModelParams(effectiveKbId, judgeModelCode);
+                if (genParams != null && !genParams.isEmpty()) {
+                    evalConfigObj.set("llm_model_params", genParams);
+                }
+                if (judgeParams != null && !judgeParams.isEmpty()) {
+                    evalConfigObj.set("judge_model_params", judgeParams);
+                }
+            }
+
             pythonServiceGateway.evalExecute(
                 taskCode,
                 dataset.getId(),
@@ -520,6 +552,77 @@ public class EvalDomainService {
             detail = detail.substring(0, 400);
         }
         return "触发 Python 评测执行失败: " + detail;
+    }
+
+    /**
+     * 解析评测用 LLM 模型参数为可下发 Python 的 Map。
+     *
+     * <p>字段与 Python {@code LLMClient.generate} 的 knowledge_base_config 契约一致：
+     * {@code llm_model / llm_api_url / llm_api_key / llm_max_tokens / llm_ext_config}。
+     * 密钥在此解密后进程内下发（不落库、不回显前端）。</p>
+     *
+     * @param kbId      知识库 ID，读取该 KB 的 LLM 模型偏好；可为空
+     * @param modelCode 指定模型编码（判官模型）；为空时按 KB 偏好 → 默认 LLM 解析
+     * @return 模型参数 Map；解析不到模型返回 null（Python 侧回退 .env / 生成模型）
+     */
+    private Map<String, Object> resolveLlmModelParams(Long kbId, String modelCode) {
+        try {
+            ModelVO model = null;
+            boolean explicit = modelCode != null && !modelCode.isBlank();
+            if (explicit) {
+                final String code = modelCode.trim();
+                model = modelDomainService.listByType("llm").stream()
+                        .filter(candidate -> code.equals(candidate.getModelCode()))
+                        .findFirst().orElse(null);
+            }
+            if (model == null && !explicit && kbId != null) {
+                // 仅生成模型走 KB 偏好；判官显式指定时不让 KB 偏好覆盖
+                try {
+                    KbConfigVO config = knowledgeBaseDomainService.getConfig(kbId);
+                    if (config != null && config.getLlmModel() != null && !config.getLlmModel().isBlank()) {
+                        final String kbModelCode = config.getLlmModel().trim();
+                        model = modelDomainService.listByType("llm").stream()
+                                .filter(candidate -> kbModelCode.equals(candidate.getModelCode()))
+                                .findFirst().orElse(null);
+                    }
+                } catch (Exception e) {
+                    LOGGER.debug("【评测】读取 KB 模型偏好失败，回退默认 LLM | kbId={}", kbId, e);
+                }
+            }
+            if (model == null) {
+                model = modelDomainService.getDefaultByType("llm");
+            }
+            if (model == null) {
+                LOGGER.warn("【评测】未解析到 LLM 模型，评测将回退 Python 默认配置 | kbId={} | modelCode={}",
+                        kbId, modelCode);
+                return null;
+            }
+
+            Map<String, Object> params = new LinkedHashMap<>();
+            params.put("llm_model", model.getModelCode());
+            if (model.getApiUrl() != null && !model.getApiUrl().isBlank()) {
+                params.put("llm_api_url", model.getApiUrl());
+            }
+            String apiKey = apiKeyResolver.resolve(model.getApiKeyRef());
+            if (apiKey != null && !apiKey.isBlank()) {
+                params.put("llm_api_key", apiKey);
+            }
+            if (model.getMaxTokens() != null) {
+                params.put("llm_max_tokens", model.getMaxTokens());
+            }
+            if (model.getExtConfig() != null && !model.getExtConfig().isBlank()) {
+                try {
+                    params.put("llm_ext_config", JSONUtil.parseObj(model.getExtConfig()));
+                } catch (Exception e) {
+                    LOGGER.debug("【评测】模型 ext_config 解析失败，忽略 | modelCode={}", model.getModelCode(), e);
+                }
+            }
+            return params;
+        } catch (Exception e) {
+            LOGGER.warn("【评测】解析 LLM 模型配置失败，回退 Python 默认配置 | kbId={} | modelCode={}",
+                    kbId, modelCode, e);
+            return null;
+        }
     }
 
     /**

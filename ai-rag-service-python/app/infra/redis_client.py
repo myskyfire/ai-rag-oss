@@ -156,6 +156,24 @@ class RedisClient:
                 await ownership_lost()
                 return
 
+    async def hget(self, key: str, field: str) -> str | None:
+        """读取 hash 字段（不套锁前缀），用于读 Java 下发的动态配置。
+
+        Java 侧 DynamicConfigService 把页面可配项写在 ``rag:dynamic-config`` hash。
+        Redis 不可用或未启用时返回 None，由调用方回退到 .env 默认值，不阻断任务。
+        """
+        if not self.enabled:
+            return None
+        try:
+            client = await self._get_client()
+            if client is None:
+                return None
+            return await client.hget(key, field)
+        except RedisError as exc:
+            logger.warning("【Redis】读取 hash 失败，回退默认值 | key=%s | field=%s | reason=%s",
+                           key, field, exc)
+            return None
+
     async def close(self) -> None:
         if self._client is not None:
             await self._client.aclose()

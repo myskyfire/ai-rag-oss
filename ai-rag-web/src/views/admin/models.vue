@@ -304,7 +304,7 @@
           <a-textarea v-model:value="form.description" placeholder="模型说明（可选）" :rows="2" />
         </a-form-item>
         <a-form-item label="扩展配置" name="extConfig">
-          <a-textarea v-model:value="form.extConfig" placeholder='JSON 格式，如 {"temperature": 0.7}；主备切换填 {"fallbackModelCode": "备用模型编码"}' :rows="3" />
+          <a-textarea v-model:value="form.extConfig" placeholder='JSON 格式，如 {"temperature": 0.7}；主备切换 {"fallbackModelCode": "备用模型编码"}；每模型限流 {"maxConcurrency": 4, "qps": 10}（0 或不填为不限）' :rows="3" />
           <div style="color: #999; font-size: 12px; margin-top: 2px">
             可选 JSON，用于传递 provider 特有的额外参数
           </div>

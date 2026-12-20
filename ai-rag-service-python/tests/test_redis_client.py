@@ -9,9 +9,13 @@ class FakeRedis:
     def __init__(self) -> None:
         self.values: dict[str, str] = {}
         self.expiries: dict[str, int] = {}
+        self.hashes: dict[str, dict[str, str]] = {}
 
     async def ping(self) -> bool:
         return True
+
+    async def hget(self, key: str, field: str) -> str | None:
+        return self.hashes.get(key, {}).get(field)
 
     async def set(self, key: str, value: str, ex: int, nx: bool) -> bool:
         if nx and key in self.values:
@@ -78,6 +82,23 @@ async def test_explicitly_disabled_redis_uses_single_process_lock() -> None:
     assert token
     assert await client.acquire_lock("task-4", 30) is None
     assert await client.release_lock("task-4", token) is True
+
+
+@pytest.mark.anyio
+async def test_hget_reads_hash_field_without_lock_prefix() -> None:
+    client = RedisClient("redis://unused", enabled=True)
+    fake = FakeRedis()
+    fake.hashes["rag:dynamic-config"] = {"task.max-concurrent": "8"}
+    client._client = fake  # type: ignore[assignment]
+    # 不套 kb_task: 前缀，读的就是原始 key
+    assert await client.hget("rag:dynamic-config", "task.max-concurrent") == "8"
+    assert await client.hget("rag:dynamic-config", "missing") is None
+
+
+@pytest.mark.anyio
+async def test_disabled_redis_hget_returns_none() -> None:
+    client = RedisClient("redis://unused", enabled=False)
+    assert await client.hget("rag:dynamic-config", "task.max-concurrent") is None
 
 
 @pytest.mark.anyio

@@ -145,6 +145,26 @@
         <a-form-item label="Top K" name="topK">
           <a-input-number v-model:value="formState.topK" :min="1" :max="100" style="width: 100%" />
         </a-form-item>
+        <a-form-item label="评测模式" name="evalMode">
+          <a-select v-model:value="formState.evalMode" placeholder="请选择评测模式">
+            <a-select-option value="id">检索质量（确定性）</a-select-option>
+            <a-select-option value="answer">答案质量（含 LLM 判官）</a-select-option>
+          </a-select>
+        </a-form-item>
+        <a-form-item v-if="formState.evalMode === 'answer'" label="判官模型" name="judgeModelCode">
+          <a-select
+            v-model:value="formState.judgeModelCode"
+            placeholder="默认复用生成模型（有自评偏差）"
+            allowClear
+            show-search
+            :filter-option="filterOption"
+          >
+            <a-select-option v-for="m in llmModels" :key="m.modelCode" :value="m.modelCode">
+              {{ m.modelName || m.modelCode }}{{ m.isDefault ? '（默认）' : '' }}
+            </a-select-option>
+          </a-select>
+          <div class="field-hint">建议选择与生成模型不同的模型，避免"自己评自己"的自偏好偏差。</div>
+        </a-form-item>
       </a-form>
     </a-modal>
 
@@ -166,7 +186,7 @@ import { ref, reactive, onMounted } from "vue";
 import { useRouter } from "vue-router";
 import { message } from "ant-design-vue";
 import { getEvalTaskList, createEvalTask, cancelEvalTask, getEvalDatasetList } from "@/api";
-import { getKbList } from "@/api";
+import { getKbList, getModelList } from "@/api";
 
 const router = useRouter();
 
@@ -210,21 +230,27 @@ const pagination = reactive({
   showTotal: (total) => `共 ${total} 条`,
 });
 
-// 数据集和知识库列表
+// 数据集、知识库与判官候选模型列表
 const datasetList = ref([]);
 const kbList = ref([]);
+const llmModels = ref([]);
 
 async function loadOptions() {
   try {
-    const [dsRes, kbRes] = await Promise.all([
+    const [dsRes, kbRes, modelRes] = await Promise.all([
       getEvalDatasetList({ pageNo: 1, pageSize: 200 }),
       getKbList({ pageNo: 1, pageSize: 200 }),
+      getModelList({ pageNo: 1, pageSize: 200, modelType: "llm" }),
     ]);
     if (dsRes && dsRes.data.code === "200") {
       datasetList.value = dsRes.data.data?.list || [];
     }
     if (kbRes && kbRes.data.code === "200") {
       kbList.value = (kbRes.data.data?.list || []).filter(k => k.kbType !== "folder");
+    }
+    if (modelRes && modelRes.data.code === "200") {
+      const all = modelRes.data.data?.list ?? modelRes.data.data ?? [];
+      llmModels.value = (Array.isArray(all) ? all : []).filter(m => m.modelType === "llm" && m.isEnabled !== 0);
     }
   } catch {
     // ignore
@@ -315,6 +341,8 @@ const formState = reactive({
   kbId: null,
   searchMode: "hybrid",
   topK: 20,
+  evalMode: "id",
+  judgeModelCode: undefined,
 });
 
 const formRules = {
@@ -328,6 +356,8 @@ function showCreateModal() {
     kbId: null,
     searchMode: "hybrid",
     topK: 20,
+    evalMode: "id",
+    judgeModelCode: undefined,
   });
   modalVisible.value = true;
 }
@@ -343,9 +373,13 @@ async function handleSubmit() {
     const data = {
       datasetId: formState.datasetId,
       kbId: formState.kbId,
+      evalMode: formState.evalMode,
       evalConfig: JSON.stringify({
         searchMode: formState.searchMode,
         topK: formState.topK,
+        ...(formState.evalMode === "answer" && formState.judgeModelCode
+          ? { judge_model_code: formState.judgeModelCode }
+          : {}),
       }),
     };
     const res = await createEvalTask(data);
@@ -417,5 +451,12 @@ onMounted(() => {
   overflow-y: auto;
   white-space: pre-wrap;
   word-break: break-all;
+}
+
+.field-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #999;
+  line-height: 1.4;
 }
 </style>

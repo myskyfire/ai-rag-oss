@@ -17,6 +17,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -32,6 +33,7 @@ import java.util.Map;
  * <p>设计依据：{@code RAG索引与检索底座配置设计文档.md}、{@code RAG参数中心与实验配置平台设计文档.md}</p>
  */
 @Component
+@ConditionalOnProperty(name = "rag.vector-store.type", havingValue = "qdrant", matchIfMissing = true)
 public class QdrantGateway implements VectorStore {
 
     private static final Logger log = LoggerFactory.getLogger(QdrantGateway.class);

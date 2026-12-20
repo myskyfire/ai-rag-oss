@@ -54,6 +54,7 @@ import com.airag.infrastructure.entity.ItemChunkEntity;
 import com.airag.infrastructure.entity.ItemVersionEntity;
 import com.airag.infrastructure.entity.KnowledgeItemEntity;
 import com.airag.infrastructure.entity.ModelEntity;
+import com.airag.domain.model.service.ModelRateLimitConfig;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -1407,7 +1408,17 @@ public class KnowledgeItemDomainService {
                     result.set("apiKey", resolvedKey);
                 }
             }
-            LOGGER.info("Resolved embedding config from kb_model: modelCode={}", modelEntity.getModelCode());
+            // 每模型限流（kb_model.ext_config）：随任务下发，Python 入库链路按此限额做跨副本限流。
+            int maxCc = ModelRateLimitConfig.maxConcurrency(modelEntity.getExtConfig());
+            int qps = ModelRateLimitConfig.qps(modelEntity.getExtConfig());
+            if (maxCc > 0) {
+                result.set("maxConcurrency", maxCc);
+            }
+            if (qps > 0) {
+                result.set("qps", qps);
+            }
+            LOGGER.info("Resolved embedding config from kb_model: modelCode={} | maxCc={} | qps={}",
+                    modelEntity.getModelCode(), maxCc, qps);
             return result;
         } catch (Exception e) {
             LOGGER.warn("Failed to resolve embedding model from kb_model", e);
