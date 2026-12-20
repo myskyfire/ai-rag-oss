@@ -596,7 +596,8 @@ const router = useRouter();
 const kbId = route.params.kbId;
 const parentId = route.query.parentId;
 
-const acceptTypes = ".pdf,.doc,.docx,.txt,.md,.csv,.png,.jpg,.jpeg,.bmp,.tiff,.tif";
+// 文档格式对齐 WeKnora（44 种），后端 FileSecurityValidator 白名单与 Python 解析器均已覆盖
+const acceptTypes = ".pdf,.doc,.docx,.docm,.odt,.rtf,.epub,.txt,.md,.markdown,.html,.htm,.mhtml,.xmind,.png,.jpg,.jpeg,.gif,.bmp,.tiff,.tif,.webp,.csv,.xlsx,.xls,.xlsm,.ods,.pptx,.ppt,.pptm,.odp,.json,.mp3,.wav,.m4a,.flac,.ogg,.aac";
 const step = ref(0);
 const importMode = ref("file");
 const urlForm = reactive({ url: "", itemTitle: "", description: "" });
@@ -923,7 +924,7 @@ async function loadPresets() {
 
 function isImageFile(file) {
   const ext = (file.name || "").split(".").pop()?.toLowerCase();
-  return ["png", "jpg", "jpeg", "bmp", "tiff", "tif"].includes(ext);
+  return ["png", "jpg", "jpeg", "gif", "bmp", "tiff", "tif", "webp"].includes(ext);
 }
 
 function formatFileSize(bytes) {

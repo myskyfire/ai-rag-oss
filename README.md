@@ -118,7 +118,7 @@ cd ai-rag-web && npm ci && npm run build
 
 | 领域 | 能力 |
 |------|------|
-| [文档解析](docs/configuration.md) | PDF / Word / PPT / Excel / HTML / Markdown / 图片 / 音频；扫描页 OCR 回填，PDF 表格结构化，可选 MinerU 增强版式与公式 |
+| [文档解析](docs/configuration.md) | 44 种格式，覆盖 PDF / Word / PPT / Excel / HTML / Markdown / EPUB / ODF / RTF / XMind / 图片 / 音频及 Office 宏格式；扫描页 OCR 回填，PDF 表格结构化，CSV 结构化与单元格级引用，可选 MinerU 增强版式与公式。格式清单与 WeKnora 对齐，走标准库解析、无新增解析依赖 |
 | [检索](docs/api-fields-and-errors.md) | 五路召回 + 重排序、查询分档路由、Agentic 多跳与专家模式证据追链、Graph RAG、知识新鲜度衰减、Corrective RAG、父子分块与上下文扩展、检索缓存 |
 | [问答与 Agent](docs/external-api.md) | 引用溯源、置信度与拒答、多轮会话、多模态提问、工具调用、流式输出 |
 | [知识库](docs/faq-guide.md) | FAQ、标签、文档 ACL、密级与审批、目录树、切块编辑、结构化来源接入 |
@@ -175,7 +175,7 @@ cd ai-rag-web && npm ci && npm run build
 | 能力 | 知源 | [WeKnora](https://github.com/Tencent/WeKnora) | [RAGFlow](https://github.com/infiniflow/ragflow) | [Dify](https://github.com/langgenius/dify) | [FastGPT](https://github.com/labring/FastGPT) | [AnythingLLM](https://github.com/Mintplex-Labs/anything-llm) | [Onyx](https://github.com/onyx-dot-app/onyx) |
 |------|------|------|------|------|------|------|------|
 | 产品定位 | 企业知识库与 RAG 平台 | 知识框架：RAG / Agent / Wiki | RAG 引擎 + Agent | Agent / Workflow 构建平台 | AI Agent 构建平台 | All-in-one AI 应用 | 团队上下文层，50+ 应用接入 |
-| 文档解析（PDF / Office / 图片 / OCR） | 内置 | 10+ 格式 | 深度文档理解、OCR、表格 | 文件与网页导入 | 多格式 + URL / CSV | 多格式 + 引用 | 索引文档，格式未列 |
+| 文档解析格式覆盖 | 44 种，与 WeKnora 对齐 | 44 种 | 深度文档理解、OCR、表格 | 文件与网页导入 | 多格式 + URL / CSV | 多格式 + 引用 | 索引文档，格式未列 |
 | 文档上传 / 解析模板 | —（语义自动切分，无上传模板） | 检索块编辑 | 内置，多模板可选 | 知识管线配置 | QA 拆分、chunk 编辑 | 文档管线 | — |
 | 分块方式 | LLM 语义边界 + 降级 + 质量门禁 | 检索块编辑、diff、回滚、调试面板 | 模板化切片，可视化调整 | 知识管线配置切分与索引 | 手动输入、QA 拆分、chunk 编辑 | 文档管线 | — |
 | 多路召回 + 重排 | 五路召回 + weighted / RRF | 混合检索、RRF | 多路召回 + 融合重排 | 知识管线检索 | 混合检索 + 重排 | 向量检索 | 混合索引（向量 + 关键词） |

@@ -1204,8 +1204,28 @@ class MineruPdfParser(BaseParser):
         return await self._builtin.parse_bytes(raw_bytes, filename)
 
 
+# ============ 扩展格式解析器适配器 ============
+# 把 extended_parsers 的纯函数（bytes -> dict）接入 BaseParser 接口，
+# 使 xmind/csv/epub/odf/rtf/mhtml/宏格式与内置解析器共用同一条调用链。
+class _FnParser(BaseParser):
+    def __init__(self, fn) -> None:
+        self._fn = fn
+
+    async def parse(self, raw_text: str) -> dict:
+        # 文本入口兜底：按 UTF-8 转回 bytes，交给同一解析函数。
+        # 这些格式生产链路都走二进制，这里仅保证 parse() 调用不抛 NotImplementedError。
+        return self._fn(raw_text.encode("utf-8"), "")
+
+    async def parse_bytes(self, raw_bytes: bytes, filename: str = "") -> dict:
+        return self._fn(raw_bytes, filename)
+
+
 class ParserRegistry:
     def __init__(self, config=None, extensions_dir: str | None = None) -> None:
+        from functools import partial
+
+        from app.worker.ingest import extended_parsers as ep
+
         _ocr_parser = ImageOcrParser(config=config)
         _asr_parser = AudioAsrParser(config=config)
         # 用普通 dict：内置优先，扩展 register_parser 可显式覆盖或新增模式
@@ -1227,6 +1247,17 @@ class ParserRegistry:
             "htm": HtmlParser(),
             "ocr": _ocr_parser,
             "mixed": _ocr_parser,
+            # WeKnora 对齐：扩展格式（标准库实现，无新依赖）
+            "xmind": _FnParser(ep.parse_xmind),
+            "csv": _FnParser(ep.parse_csv),
+            "epub": _FnParser(ep.parse_epub),
+            "odt": _FnParser(ep.parse_odf),
+            "ods": _FnParser(ep.parse_odf),
+            "odp": _FnParser(ep.parse_odf),
+            "rtf": _FnParser(ep.parse_rtf),
+            "mhtml": _FnParser(ep.parse_mhtml),
+            "docm": _FnParser(partial(ep.parse_ooxml_macro, kind="docm")),
+            "pptm": _FnParser(partial(ep.parse_ooxml_macro, kind="pptm")),
         }
         self._sources: dict[str, str] = {mode: "builtin" for mode in self._parsers}
         self.config = config

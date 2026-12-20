@@ -886,7 +886,8 @@ const reuploadEffectiveAt = ref(null);
 function disabledEffectiveDate(date) {
   return date && date.valueOf() < Date.now() - 24 * 60 * 60 * 1000;
 }
-const acceptTypes = ".pdf,.doc,.docx,.txt,.md,.csv,.png,.jpg,.jpeg,.bmp,.tiff,.tif";
+// 文档格式对齐 WeKnora（44 种），与导入页保持同一份清单
+const acceptTypes = ".pdf,.doc,.docx,.docm,.odt,.rtf,.epub,.txt,.md,.markdown,.html,.htm,.mhtml,.xmind,.png,.jpg,.jpeg,.gif,.bmp,.tiff,.tif,.webp,.csv,.xlsx,.xls,.xlsm,.ods,.pptx,.ppt,.pptm,.odp,.json,.mp3,.wav,.m4a,.flac,.ogg,.aac";
 
 // 重命名
 const renameVisible = ref(false);

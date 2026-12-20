@@ -12,26 +12,59 @@ from app.worker.ingest.parser_registry import ParserRegistry
 
 logger = logging.getLogger(__name__)
 
-_BINARY_MODES = frozenset({"pdf", "pptx", "ppt", "docx", "doc", "xlsx", "xls", "html", "htm", "png", "jpg", "jpeg", "tiff", "bmp", "ocr", "mixed"})
+_BINARY_MODES = frozenset({
+    "pdf", "pptx", "ppt", "pptm", "docx", "doc", "docm", "xlsx", "xls", "xlsm",
+    "html", "htm", "mhtml", "png", "jpg", "jpeg", "tiff", "tif", "bmp", "gif", "webp",
+    "ocr", "mixed",
+    # WeKnora 对齐：扩展格式（zip 文本 / 结构化表格 / 富文本）
+    "xmind", "csv", "epub", "odt", "ods", "odp", "rtf",
+    # 音频必须走二进制下载：此前只注册了解析器却不在集合里，会被 load_text 读成乱码
+    "mp3", "wav", "m4a", "flac", "ogg", "aac",
+})
 
 # 常见文件扩展名 → parse_mode。预览链路与正式入库链路共用同一份映射，
 # 避免两条链路对同一文件得出不同解析结论（曾导致预览一律 EMPTY_CONTENT 被误阻断）。
+# 扩展名清单对齐 WeKnora 的 supportedImportFileExtensions（44 种）。
 _EXT_TO_PARSE_MODE: dict[str, str] = {
     "pdf": "pdf",
     "pptx": "pptx",
     "ppt": "pptx",
+    "pptm": "pptm",
     "docx": "docx",
     "doc": "docx",
+    "docm": "docm",
     "xlsx": "xlsx",
     "xls": "xlsx",
+    "xlsm": "xlsx",  # openpyxl 原生支持宏工作簿，复用 Excel 解析器
     "html": "html",
     "htm": "html",
+    "mhtml": "mhtml",
+    "markdown": "markdown",
+    "md": "markdown",  # 让 Markdown 标题被识别，而非当纯文本
     "png": "mixed",
     "jpg": "mixed",
     "jpeg": "mixed",
     "tiff": "mixed",
     "tif": "mixed",
     "bmp": "mixed",
+    "gif": "mixed",   # 动图取首帧，走 OCR / 多模态
+    "webp": "mixed",
+    # WeKnora 对齐的扩展格式
+    "xmind": "xmind",
+    "csv": "csv",
+    "epub": "epub",
+    "odt": "odt",
+    "ods": "ods",
+    "odp": "odp",
+    "rtf": "rtf",
+    "json": "text",   # JSON 以纯文本入库，保留结构字符供检索
+    # 音频：映射到同名 ASR 解析器
+    "mp3": "mp3",
+    "wav": "wav",
+    "m4a": "m4a",
+    "flac": "flac",
+    "ogg": "ogg",
+    "aac": "aac",
 }
 
 

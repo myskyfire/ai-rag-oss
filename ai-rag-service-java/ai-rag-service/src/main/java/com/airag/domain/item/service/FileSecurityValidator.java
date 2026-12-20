@@ -35,8 +35,9 @@ public class FileSecurityValidator {
 
     // ---- 可配置白名单 ----
 
-    /** 允许的文件扩展名（小写，不含点号），可通过配置中心或环境变量覆盖 */
-    @Value("${rag.security.file.allowed-extensions:pdf,doc,docx,xls,xlsx,ppt,pptx,txt,csv,md,json,xml,log,jpg,jpeg,png,gif,bmp,webp,svg,ico,zip,rar,7z,gz,tar,mp3,wav,m4a,flac,ogg,aac}")
+    /** 允许的文件扩展名（小写，不含点号），可通过配置中心或环境变量覆盖。
+     *  文档格式清单对齐 WeKnora（44 种），Python 解析侧与前端 accept 保持一致。 */
+    @Value("${rag.security.file.allowed-extensions:pdf,doc,docx,docm,odt,rtf,epub,txt,md,markdown,xmind,html,htm,mhtml,csv,xls,xlsx,xlsm,ods,ppt,pptx,pptm,odp,json,xml,log,jpg,jpeg,png,gif,bmp,tiff,tif,webp,svg,ico,zip,rar,7z,gz,tar,mp3,wav,m4a,flac,ogg,aac}")
     private String allowedExtensionsConfig;
 
     /** 是否启用魔数校验（默认启用） */
@@ -98,11 +99,23 @@ public class FileSecurityValidator {
         MAGIC_SIGNATURES.put("doc", new byte[][]{{(byte) 0xD0, (byte) 0xCF, 0x11, (byte) 0xE0, (byte) 0xA1, (byte) 0xB1, 0x1A, (byte) 0xE1}});
         MAGIC_SIGNATURES.put("xls", new byte[][]{{(byte) 0xD0, (byte) 0xCF, 0x11, (byte) 0xE0, (byte) 0xA1, (byte) 0xB1, 0x1A, (byte) 0xE1}});
         MAGIC_SIGNATURES.put("ppt", new byte[][]{{(byte) 0xD0, (byte) 0xCF, 0x11, (byte) 0xE0, (byte) 0xA1, (byte) 0xB1, 0x1A, (byte) 0xE1}});
+        // RTF: {\rtf
+        MAGIC_SIGNATURES.put("rtf", new byte[][]{{0x7B, 0x5C, 0x72, 0x74, 0x66}});
+        // ZIP 家族（OOXML 宏格式 / OpenDocument / EPUB / XMind）: PK\x03\x04
+        MAGIC_SIGNATURES.put("docm", new byte[][]{{0x50, 0x4B, 0x03, 0x04}});
+        MAGIC_SIGNATURES.put("xlsm", new byte[][]{{0x50, 0x4B, 0x03, 0x04}});
+        MAGIC_SIGNATURES.put("pptm", new byte[][]{{0x50, 0x4B, 0x03, 0x04}});
+        MAGIC_SIGNATURES.put("odt", new byte[][]{{0x50, 0x4B, 0x03, 0x04}});
+        MAGIC_SIGNATURES.put("ods", new byte[][]{{0x50, 0x4B, 0x03, 0x04}});
+        MAGIC_SIGNATURES.put("odp", new byte[][]{{0x50, 0x4B, 0x03, 0x04}});
+        MAGIC_SIGNATURES.put("epub", new byte[][]{{0x50, 0x4B, 0x03, 0x04}});
+        MAGIC_SIGNATURES.put("xmind", new byte[][]{{0x50, 0x4B, 0x03, 0x04}});
     }
 
     // ---- 纯文本/无头格式，不参与魔数校验 ----
     private static final Set<String> TEXT_FORMATS = new HashSet<>(Arrays.asList(
-        "txt", "csv", "md", "json", "xml", "log", "svg"
+        "txt", "csv", "md", "markdown", "json", "xml", "log", "svg",
+        "html", "htm", "mhtml"
     ));
 
     // ---- MIME 类型映射 ----
@@ -118,7 +131,22 @@ public class FileSecurityValidator {
         EXTENSION_TO_MIME.put("txt", setOf("text/plain"));
         EXTENSION_TO_MIME.put("csv", setOf("text/csv", "text/plain", "application/csv"));
         EXTENSION_TO_MIME.put("md", setOf("text/markdown", "text/plain"));
+        EXTENSION_TO_MIME.put("markdown", setOf("text/markdown", "text/plain"));
         EXTENSION_TO_MIME.put("json", setOf("application/json", "text/plain"));
+        // WeKnora 对齐：扩展文档格式
+        // 这些格式已有魔数校验兜底，MIME 放宽接受 octet-stream，避免浏览器推断差异误拦截
+        EXTENSION_TO_MIME.put("docm", setOf("application/vnd.ms-word.document.macroEnabled.12", "application/octet-stream"));
+        EXTENSION_TO_MIME.put("xlsm", setOf("application/vnd.ms-excel.sheet.macroEnabled.12", "application/octet-stream"));
+        EXTENSION_TO_MIME.put("pptm", setOf("application/vnd.ms-powerpoint.presentation.macroEnabled.12", "application/octet-stream"));
+        EXTENSION_TO_MIME.put("odt", setOf("application/vnd.oasis.opendocument.text", "application/octet-stream"));
+        EXTENSION_TO_MIME.put("ods", setOf("application/vnd.oasis.opendocument.spreadsheet", "application/octet-stream"));
+        EXTENSION_TO_MIME.put("odp", setOf("application/vnd.oasis.opendocument.presentation", "application/octet-stream"));
+        EXTENSION_TO_MIME.put("epub", setOf("application/epub+zip", "application/octet-stream"));
+        EXTENSION_TO_MIME.put("xmind", setOf("application/zip", "application/x-xmind", "application/octet-stream"));
+        EXTENSION_TO_MIME.put("rtf", setOf("application/rtf", "text/rtf", "application/octet-stream"));
+        EXTENSION_TO_MIME.put("html", setOf("text/html"));
+        EXTENSION_TO_MIME.put("htm", setOf("text/html"));
+        EXTENSION_TO_MIME.put("mhtml", setOf("multipart/related", "message/rfc822", "text/html"));
         EXTENSION_TO_MIME.put("xml", setOf("application/xml", "text/xml", "text/plain"));
         EXTENSION_TO_MIME.put("log", setOf("text/plain"));
         EXTENSION_TO_MIME.put("jpg", setOf("image/jpeg"));
