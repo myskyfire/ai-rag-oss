@@ -1,17 +1,20 @@
-# 知源（AI-RAG）
+<h1 align="center">知源（AI-RAG）</h1>
 
 <p align="center">可私有化部署的企业知识库与 RAG 平台。支持文档导入、检索问答、Agent 工具调用和团队管理。</p>
 
-[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
-[![Java 21 / Spring Boot 4](https://img.shields.io/badge/Java%2021%20·%20Spring%20Boot%204-orange.svg)](ai-rag-service-java/pom.xml)
-[![Vue 3 / Python 3.11](https://img.shields.io/badge/Vue%203%20·%20Python%203.11-42b883.svg)](ai-rag-web)
-[![Docs](https://img.shields.io/badge/docs-read-2f80ed.svg)](docs/README.md)
+<p align="center">
+  <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-blue.svg"></a>
+  <a href="ai-rag-service-java/pom.xml"><img alt="Java 21 / Spring Boot 4" src="https://img.shields.io/badge/Java%2021%20·%20Spring%20Boot%204-orange.svg"></a>
+  <a href="ai-rag-web"><img alt="Vue 3 / Python 3.11" src="https://img.shields.io/badge/Vue%203%20·%20Python%203.11-42b883.svg"></a>
+  <a href="docs/README.md"><img alt="Docs" src="https://img.shields.io/badge/docs-read-2f80ed.svg"></a>
+</p>
 
 <p align="center">
   <a href="#概览">概览</a> ·
   <a href="#界面截图">界面</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#功能">功能</a> ·
+  <a href="#企业级能力">企业级</a> ·
   <a href="#能力对比">对比</a> ·
   <a href="#检索与问答实现">实现</a> ·
   <a href="#可替换的后端">后端</a> ·
@@ -25,14 +28,14 @@
 
 知源支持 PDF、Word、Excel、网页、图片等文档导入，提供三种使用方式，共享同一套知识库和权限体系：
 
-- **RAG 问答**：向量检索、关键词检索、知识图谱多路召回，重排序后交给大模型生成，答案标注引用的文档和段落。
+- **RAG 问答**：五路召回与重排序，按查询分档处理简单、否定、多跳和专家追链问题；支持 Graph RAG 与知识新鲜度衰减，答案标注引用的文档和段落。
 - **Agent 推理**：多步拆解问题，调用知识库检索、联网搜索和 MCP 工具，流式输出，保留多轮上下文。
 - **知识库管理**：语义分块、FAQ、标签、文档审批、版本回溯；扫描件走 OCR，长文档保留上下文。
 
 平台还包含以下工程能力：
 
-- 个人空间私有；团队协作库按角色授权（拥有者 / 管理员 / 成员 / 只读），文档可设密级与审批；多团队、多租户隔离。
-- 对外 HTTP API 和 MCP Server，Cursor、Claude Desktop 或自研 Agent 可以查库；另支持 Webhook、范围受限的 API Key、数据源连接器（飞书 / Confluence / URL 导入）。
+- 个人空间私有；团队协作库按角色授权（拥有者 / 管理员 / 成员 / 只读），文档支持 ACL、密级与审批；多团队、多租户隔离。
+- 对外 HTTP API 和 MCP Server，Cursor、Claude Desktop 或自研 Agent 可以查库；另支持 Webhook、范围受限的 API Key、数据源连接器（飞书 / Confluence / Jira / URL 导入）。
 - 检索质量分析、评测数据集与门禁、任务失败重试与死信队列、操作审计、Langfuse 链路追踪。
 - 对象存储支持 MinIO / RustFS / SeaweedFS，团队可配置自带 S3 凭据；向量库 Qdrant、关键词检索 OpenSearch、图谱 Neo4j 均为可选依赖。
 - 配置、扩展点、侧载、改源码四级扩展方式，越往后才需要修改主线代码。
@@ -116,41 +119,117 @@ cd ai-rag-web && npm ci && npm run build
 | 领域 | 能力 |
 |------|------|
 | [文档解析](docs/configuration.md) | PDF / Word / PPT / Excel / HTML / Markdown / 图片 / 音频；扫描页 OCR 回填，PDF 表格结构化，可选 MinerU 增强版式与公式 |
-| [检索](docs/api-fields-and-errors.md) | 向量 + 关键词混合召回、重排序、父子分块、知识图谱（GraphRAG）、检索路由与缓存 |
+| [检索](docs/api-fields-and-errors.md) | 五路召回 + 重排序、查询分档路由、Agentic 多跳与专家模式证据追链、Graph RAG、知识新鲜度衰减、Corrective RAG、父子分块与上下文扩展、检索缓存 |
 | [问答与 Agent](docs/external-api.md) | 引用溯源、置信度与拒答、多轮会话、多模态提问、工具调用、流式输出 |
-| [知识库](docs/faq-guide.md) | FAQ、标签、文档密级与审批、目录树、切块编辑、结构化来源接入 |
+| [知识库](docs/faq-guide.md) | FAQ、标签、文档 ACL、密级与审批、目录树、切块编辑、结构化来源接入 |
 | [权限与安全](docs/configuration.md) | 多租户隔离、四角色 RBAC、问答注入防护、密钥加密存储与轮换、操作审计 |
 | [评测](docs/evaluation-guide.md) | 评测数据集、召回等指标、发布门禁、失败重试与死信队列 |
 | [接入与集成](docs/mcp-api.md) | HTTP API、MCP Server、Webhook、API Key、数据源连接器、联网搜索 |
 | [运维](docs/deployment-and-operations.md) | 链路追踪、任务队列看板、检索质量分析、动态配置、日志 |
 
+## 企业级能力
+
+知源面向私有化部署和多团队共用设计。租户、权限、安全、审计、质量与运维不是外挂模块，而是贯穿检索、问答和写入主链路的同一套机制。
+
+### 租户与隔离
+
+| 维度 | 实现 |
+|------|------|
+| 三级空间 | 个人空间私有；团队库按角色协作；平台侧统一管理用户、团队、模型与审计。个人空间不可邀请成员，团队库必须归属真实团队。 |
+| 多租户隔离 | 数据、模型 Key、存储、检索范围按租户和团队边界隔离；身份以服务端会话为准，不信任请求里自报的团队 ID。 |
+| 存储隔离 | 团队可配置自带 S3 凭据，AK / SK 加密落库、脱敏展示；不同团队的对象存储相互独立。 |
+
+### 权限与合规
+
+| 维度 | 实现 |
+|------|------|
+| 四层权限 | 团队角色 RBAC、文档级 ACL（allow / deny）、文档密级与用户可见等级、连接器源端 ACL 继承，逐层收窄。 |
+| 调用主体 | 区分自然人（subject）与应用 / Agent（actor），actor 由平台权威声明、调用方不可自报；应用侧 scopes 与用户权限取交集，空集直接拒绝。 |
+| 拒绝优先 | ACL 采用 deny 优先、管理员豁免；权限过滤得到空集时用哨兵 `-1` 终止，避免退化成全库检索。 |
+| 授权治理 | 授权变更、文档入库、额度扩容走审批流；权限可视化、定期复核，组织用户同步并支持离职回收。 |
+| 缓存一致性 | 规则变更递增权限版本，使检索缓存失效；命中缓存后仍按当前权限重判引用。 |
+
+### 安全与审计
+
+| 维度 | 实现 |
+|------|------|
+| 凭据管理 | API Key 支持 scope、过期与撤销；平台签发 5 分钟短效 token；撤销 Key 同时切断推送与 token。密钥以 `ENC:v2` 信封加密存储，支持轮换。 |
+| 注入防护 | 问答与咨询双通道护栏分开配置；问答护栏拦截注入、越狱、系统提示词探测与指令泄露，命中后拒绝回答并记录审计。 |
+| 审计覆盖 | 操作审计覆盖读、拒绝与失败；Langfuse 记录链路，检索分析统计查询量、零结果率、耗时与召回来源。 |
+
+### 质量与可靠性
+
+| 维度 | 实现 |
+|------|------|
+| 质量门禁 | 评测数据集、召回指标与发布门禁；入库前有零向量告警、切块质量检查和扫描页 OCR 面积占比校验。 |
+| 证据可核验 | 引用到 item / chunk / 页码 / 单元格，带诊断快照；证据支撑度与拒答在调用 LLM 之前执行；引用键只在本轮授权上下文中有效。 |
+| 失败可控 | 多路召回单路失败只跳过该路并可降级；任务失败重试与死信队列；检索缓存默认关闭，跨权限边界的请求不缓存。 |
+| 可运维 | 动态配置目录只登记真正热更新的项；任务队列看板、日志与链路追踪齐全；模型连接测试只探活 `/models`，兼容 base_url 配到 `/v1`。 |
+
 ## 能力对比
 
-下表按各项目 README 的公开描述整理（2026-12-20），用于说明各自侧重，不是评分表。「内置」指 README 明确列为主能力；「部分」指可选、需外接或只覆盖一部分；「—」指 README 未作为平台能力列出，不代表技术上无法接入。
+对比以各项目公开 README 为主，结合公开源码和文档核对（2026-12-20）。「内置」指明确提供；「部分」指可选、需外接或只覆盖一部分；「—」指公开资料未见等价能力。这里比较的是产品取向，不是评分。
 
-| 能力 | 知源 | [WeKnora](https://github.com/Tencent/WeKnora) | [RAGFlow](https://github.com/infiniflow/ragflow) | [Dify](https://github.com/langgenius/dify) | [FastGPT](https://github.com/labring/FastGPT) | [AnythingLLM](https://github.com/Mintplex-Labs/anything-llm) |
-|------|------|------|------|------|------|------|
-| 产品定位 | 企业知识库与 RAG 平台 | 知识框架：RAG / Agent / Wiki | RAG 引擎 + Agent | Agent / Workflow 构建平台 | AI Agent 构建平台 | All-in-one AI 应用 |
-| 个人空间 + 团队库 + 平台管理 | 内置 | 多工作区 RBAC | — | 工作区；SSO / RBAC 在商业版 | — | 多用户、自定义角色（Docker） |
-| 知识库级权限 / 文档密级 / 审批 | 内置 | 工作区 RBAC、资源归属 | — | 商业版 RBAC | — | 自定义角色（Docker） |
-| 文档解析（PDF / Office / 图片 / OCR） | 内置 | 10+ 格式 | 深度文档理解、OCR、表格 | 文件与网页导入 | 多格式 + URL / CSV | 多格式 + 引用 |
-| 分块方式 | LLM 语义边界 + 降级 | 检索块可编辑、diff、回滚 | 模板化切片，可视化调整 | 知识管线配置切分与索引 | 手动输入、QA 拆分、chunk 编辑 | 文档管线 |
-| 多路召回 + 重排 | 五路召回 + weighted / RRF | 混合检索 | 多路召回 + 融合重排 | 知识管线检索 | 混合检索 + 重排 | 向量检索 |
-| 引用溯源 | item / chunk / 页码 / 单元格 | 引用到原文段落 | 引用快照 + 溯源 | 检索段落测试 | 对话引用可反馈、删改 | 源引用 |
-| 拒答 / 证据支撑度 | 内置（默认关） | — | — | — | — | — |
-| 知识图谱 | 可选 Neo4j | Wiki graph / 知识图谱 | 知识编译生成 Graph | — | — | — |
-| 知识编译 / Wiki | — | 内置 Wiki | Wiki / Graph / Tree 等 | — | — | — |
-| Agent / 工作流 | 多步 Agent + 工具调用 | 多步 Agent、自动化 | Agentic Retrieval | 可视化 Workflow + Agent | Flow 编排 + 双向 MCP | No-code Agent + 工具 |
-| MCP / HTTP API / Webhook | 内置 | MCP、API Key | API | API、MCP、沙箱 | 双向 MCP、OpenAPI | MCP、Developer API |
-| 模型接入 | OpenAI 兼容注册，自带 Key | 31 家供应商 | 可配 LLM / Embedding / Reranker | 多模型供应商 | 模型调用 | 本地引擎 + 主流供应商 |
-| 数据源连接器 | 飞书 / Confluence / URL / HTTP | 飞书 / Confluence / GitLab / Notion 等 | 网站 / Sitemap / BigQuery 等 | 文件 / 网页 | URL / CSV / API 知识库 | 文档上传 |
-| 评测 / 质量门禁 | 内置 | — | — | — | 应用评测 | — |
-| 审计 / 配额 / 审批 | 内置 | 审计、任务队列 | — | 运行日志、Tracing | 运营日志 | — |
-| 对象存储 | 团队自带 S3；MinIO / RustFS / SeaweedFS | 工作区多存储实例 | MinIO 等 | — | — | — |
-| 可观测 | Langfuse + 检索分析 | Langfuse | — | Opik / Langfuse / Phoenix | 全链路日志 | — |
-| 部署 | Docker Compose / 源码 | Docker / K8s / 自建 | Docker / 源码 | Docker Compose | Docker / Sealos | Docker / 多平台模板 |
+### RAG 内核
 
-从这张表看，知源的重心不在可视化 Flow、知识编译和通用 Agent 平台，而在团队协作治理、可核验引用、拒答与评测门禁、团队级存储隔离。这些是产品定位的差异，不是完成度排序。
+| 能力 | 知源 | [WeKnora](https://github.com/Tencent/WeKnora) | [RAGFlow](https://github.com/infiniflow/ragflow) | [Dify](https://github.com/langgenius/dify) | [FastGPT](https://github.com/labring/FastGPT) | [AnythingLLM](https://github.com/Mintplex-Labs/anything-llm) | [Onyx](https://github.com/onyx-dot-app/onyx) |
+|------|------|------|------|------|------|------|------|
+| 产品定位 | 企业知识库与 RAG 平台 | 知识框架：RAG / Agent / Wiki | RAG 引擎 + Agent | Agent / Workflow 构建平台 | AI Agent 构建平台 | All-in-one AI 应用 | 团队上下文层，50+ 应用接入 |
+| 文档解析（PDF / Office / 图片 / OCR） | 内置 | 10+ 格式 | 深度文档理解、OCR、表格 | 文件与网页导入 | 多格式 + URL / CSV | 多格式 + 引用 | 索引文档，格式未列 |
+| 文档上传 / 解析模板 | —（语义自动切分，无上传模板） | 检索块编辑 | 内置，多模板可选 | 知识管线配置 | QA 拆分、chunk 编辑 | 文档管线 | — |
+| 分块方式 | LLM 语义边界 + 降级 + 质量门禁 | 检索块编辑、diff、回滚、调试面板 | 模板化切片，可视化调整 | 知识管线配置切分与索引 | 手动输入、QA 拆分、chunk 编辑 | 文档管线 | — |
+| 多路召回 + 重排 | 五路召回 + weighted / RRF | 混合检索、RRF | 多路召回 + 融合重排 | 知识管线检索 | 混合检索 + 重排 | 向量检索 | 混合索引（向量 + 关键词） |
+| 查询分档路由 | 内置，L0–L3 + queryMode 覆盖 | — | — | — | — | — | — |
+| Agentic 多跳检索 | 内置，规则拆分 + 有界轮次 + RRF，零额外 LLM | 多步 Agent | Agentic Retrieval | Workflow 编排 | Flow 编排 | — | Agentic RAG |
+| 专家模式证据追链 | 内置，零 LLM、三重预算、fail-safe | 自动化 Agent | — | — | — | — | Deep Research 多步研究 |
+| 知识新鲜度衰减 | 内置，五档预设 + 指数 / 高斯 / 线性 | — | — | — | — | — | — |
+| 检索后校正 / 上下文扩展 | 内置，Corrective RAG + 父子块上下文 | 检索块调试 | — | — | — | — | — |
+| 引用溯源 | item / chunk / 页码 / 单元格 + 诊断快照 | 引用到原文段落 | 引用快照 + 溯源 | 检索段落测试 | 对话引用可反馈、删改 | 源引用 | — |
+| 拒答 / 证据支撑度 | 内置（默认关） | — | — | — | — | — | — |
+| Prompt 注入护栏 | 问答 / 咨询双通道 | — | — | — | — | — | 企业版自定义代码拒绝敏感查询 |
+| 缓存安全边界 | 权限版本失效 + 命中后重判 | — | — | — | — | — | — |
+| 知识图谱 | 可选 Neo4j | Wiki graph / 知识图谱 | 知识编译生成 Graph | — | — | — | — |
+| 知识编译 / Wiki | — | 内置 Wiki | Wiki / Graph / Tree 等 | — | — | — | — |
+| Agent / 工作流 | 多步 Agent + 工具调用 | 多步 Agent、自动化、沙箱 | Agentic Retrieval | 可视化 Workflow + Agent + 沙箱 | Flow 编排 + 双向 MCP | No-code Agent + 技能 | Custom Agents + Deep Research + 沙箱 + Actions |
+| MCP / HTTP API / Webhook | 内置 | MCP、API Key | API | API、MCP、沙箱 | 双向 MCP、OpenAPI | MCP、Developer API | MCP + Slack / Discord bot + Chrome 扩展 |
+| 模型接入 | OpenAI 兼容注册，自带 Key | 31 家供应商 | 可配 LLM / Embedding / Reranker | 多模型供应商 | 模型调用 | 本地引擎 + 主流供应商 | 主流供应商 + 本地（Ollama / LiteLLM / vLLM） |
+| 数据源连接器 | 飞书 / Confluence / Jira / URL / HTTP | 飞书 / Confluence / GitLab / Notion 等 | 网站 / Sitemap / BigQuery 等 | 文件 / 网页 | URL / CSV / API 知识库 | 文档上传 | 50+ 应用 |
+| 评测 / 质量门禁 | 内置 | — | — | — | 应用评测 | — | — |
+| 可观测 | Langfuse + 检索分析 | Langfuse | — | Opik / Langfuse / Phoenix | 全链路日志 | — | 企业版 Analytics + Query History |
+| 部署 | Docker Compose / 源码 | Docker / K8s / 自建 | Docker / 源码 | Docker Compose | Docker / Sealos | Docker / 多平台模板 | Docker / K8s / Helm / Terraform，可气隙 |
+
+### 平台治理与调用方
+
+| 能力 | 知源 | [WeKnora](https://github.com/Tencent/WeKnora) | [RAGFlow](https://github.com/infiniflow/ragflow) | [Dify](https://github.com/langgenius/dify) | [FastGPT](https://github.com/labring/FastGPT) | [AnythingLLM](https://github.com/Mintplex-Labs/anything-llm) | [Onyx](https://github.com/onyx-dot-app/onyx) |
+|------|------|------|------|------|------|------|------|
+| 个人空间 + 团队库 + 平台管理 | 内置 | 多工作区 RBAC | — | 工作区；SSO / RBAC 在商业版 | — | 多用户、自定义角色（Docker） | 工作区；SSO / SCIM / RBAC 在企业版 |
+| 文档级 ACL（allow / deny） | 内置（user / team 主体，deny 优先） | —（工作区 RBAC + 资源归属） | — | 商业版 RBAC | — | 自定义角色（Docker） | 细粒度权限随连接器同步 |
+| 文档密级 + 用户可见等级 | 内置（默认关） | — | — | — | — | — | — |
+| 连接器同步带权限 | 部分；飞书 / Confluence / Jira 源端 ACL 继承，身份映射 + fail-closed，覆盖 4 类外部源 | — | — | — | — | — | 内置；50+ 应用同步元数据与权限，检索按用户可见范围过滤 |
+| 权限过滤失败策略 | 空集哨兵 `-1`，拒绝退化全库检索 | — | — | — | — | — | — |
+| 人 / 应用 / Agent 双主体 | 内置；subject + actor，actor 由平台权威声明 | MCP principal；无 subject / actor 分离 | — | API / Web App；无双主体 | — | MCP 继承调用者权限 | MCP 继承调用者权限 |
+| 应用侧 scopes 收窄 | 内置；用户权限 ∩ 应用范围，空集拒绝 | — | — | — | — | — | — |
+| 短效 token / API Key 生命周期 | 内置；平台签发 5 分钟 token，撤销 Key 同时切断推送与 token | 租户 API Key | — | — | OpenAPI | Developer API | — |
+| API Key 过期 / scope / 撤销 | 内置 | — | — | — | — | — | — |
+| 授权变更审批 / 权限可视化 / 定期复核 | 内置 | — | — | — | — | — | — |
+| 组织用户同步 / 离职回收 | 内置 | 租户成员 / 邀请 | — | 工作区 | — | — | SCIM 用户配置（企业版） |
+| 审计覆盖读 / 拒绝 / 失败 | 内置 | 工作区审计 | — | 运行日志、Tracing | 运营日志、调用链 | — | Query History（企业版） |
+| 团队配额 + 扩容申请 | 内置硬拦截 + 申请审批 | 工作区配额 | — | — | — | — | — |
+| 团队自带 S3 凭据 | 内置，AK / SK 加密存储 | 工作区多存储实例 | MinIO 等 | — | — | — | — |
+| 密钥信封加密 + 轮换 | 内置，`ENC:v2` | 凭据管理 | — | — | — | — | — |
+| 动态配置目录 | 内置；只登记真正热更新的项 | 环境变量 | 配置 | 配置 | — | 配置 | 配置 |
+| 模型连接测试 | 只探活 `/models`，兼容 `/v1` | 模型管理 | 模型配置 | 模型供应商 | 模型调用 | 本地引擎 / 供应商 | 模型供应商 |
+| 入库质量护栏 | 零向量告警 + 切块质量门禁 + 扫描页面积占比 OCR | 分块调试面板、解析追踪 | 模板切片、深度文档理解 | 知识管线 | chunk 编辑、QA 拆分 | 文档管线 | — |
+| 任务失败重试 / 死信队列 | 内置 | 任务队列 | 工作流 | 工作流日志 | 调用链日志 | 定时任务 | 后台 worker 同步 |
+
+这两张表要说明的不是功能多少，而是三条取舍：
+
+- 权限做到文档 ACL、文档密级、连接器源端 ACL 和调用主体四层，而不是停在工作区 RBAC。
+- 调用方区分 subject 与 actor，让应用和 Agent 代用户调用时，权限、审计和 Key 生命周期都能收口。
+- 内核把证据可核验与失败可控做进主链路：引用到单元格、拒答、注入护栏、缓存边界、降级和质量门禁。
+- 检索做成可插拔的增强链路：查询分档、Agentic 多跳、专家模式证据追链、Graph RAG、新鲜度衰减和 Corrective RAG 都可单独开关，默认只走基线，增强失败回退到基线结果。
+
+相对薄弱的两块也在表里如实标出：连接器同步带权限我们已做源端 ACL 继承，但外部源只覆盖飞书、Confluence、Jira，远少于 Onyx 的 50+ 应用；文档上传走语义自动切分，没有 RAGFlow 那种可选的解析模板库。可视化 Flow、知识编译和通用 Agent 执行面同样不在当前重心。这些是产品定位的差异，不是完成度排序。
 
 ## 检索与问答实现
 
@@ -173,6 +252,38 @@ cd ai-rag-web && npm ci && npm run build
 每路召回独立记录健康状态：连续失败 3 次标记 ERROR 并降级，成功一次重置。单路失败只跳过该路，其余结果照常融合。
 
 Python 侧的 `multi_recall_worker` 用于评测和参数搜索，不承载前端生产流量。生产检索编排在 Java 的 `SearchDomainService`，两侧权重和融合口径保持一致。
+
+### 查询分档与 Agentic 检索
+
+查询先分档再检索，共四档：L0 单跳直接检索；L1 否定 / 排除类查询，扩大召回后按对比锚点和排除词抑制；L2 多跳查询，拆成 2–3 个子问题并行召回后做 RRF 融合；L3 专家模式证据追链。调用方可用 `queryMode=L0|L1|L2|EXPERT|AUTO` 显式覆盖，供 A/B 评测和问题定位。L3 只认显式 opt-in，不进入 AUTO 自动路由，默认关闭。
+
+L2 多跳对显式并列问句做规则拆分，不调用 LLM，最多 3 轮（硬上限 5），连续 2 轮没有带来新 chunk 即停；任一轮失败保留已融合证据退出，不把增强变成查询故障。
+
+L3 专家模式以基线或 L2 结果为证据池，按三个原子动作迭代找新证据。`follow_reference` 从命中片段抽取书名号、`[[wiki]]`、`sourceRef`、"见 X 文档"等引用线索，作为定向 query 再召回一轮；线索用 Pearce 风格规则抽取，只取真实出现的引用模式，不猜测。追链全程零 LLM 调用，受轮次（≤5）、单轮动作数、墙钟超时三重预算约束；每轮召回都经知识库权限过滤，按 itemId + chunkNo 去重，任一步异常保留当前证据返回。
+
+### Graph RAG
+
+知识图谱以 Neo4j 为可选后端（graph profile），在检索链路中有三处作用：实体锚定作为五路召回路之一（权重 0.10）；多跳问题从 query 提取实体名，取各知识库局部子图的关联分块，去重后并入候选作为额外证据，不覆盖原结果；Graph-to-Text 把局部子图序列化为自然语言，在启用图上下文时注入问答 prompt。
+
+无实体或空图返回空串，图谱关闭时不请求 Python / Neo4j。子图补召回仅在无 filters / exclude / itemScope 且查询被判为多跳时触发。
+
+### 知识新鲜度衰减
+
+重排后按知识新鲜度对结果衰减并重排，五档预设：
+
+| 预设 | 衰减模型 | 半衰期 | 最低新鲜度 |
+|------|----------|--------|------------|
+| REALTIME | 指数 | 7 天 | 0.5 |
+| RECENT | 指数 | 90 天 | 0.3 |
+| STANDARD（默认） | 指数 | 365 天 | 不过滤 |
+| LONGTERM | 线性 | 730 天 | 不过滤 |
+| PERMANENT | 不衰减 | — | 不过滤 |
+
+指数衰减为 `freshness = initialConfidence × 0.5^(ageDays / halfLife)`，另支持高斯与线性模型。参数优先级为：文档 `ext_attrs` 显式参数 > 请求 `minFreshness` > 预设 > 全局默认。低于最低新鲜度的结果被过滤；衰减与过滤有单元测试覆盖。
+
+### 检索后校正与上下文扩展
+
+检索不足时按 Corrective RAG 简化版改写 query 重检一次；命中分块可按 `contextWindow` 扩展相邻上下文窗口。所有增强、重排、衰减、扩展完成后统一截断，保证返回条数不突破调用方设定的 topK。
 
 ### 文档切分
 
@@ -235,7 +346,7 @@ Python 侧的 `multi_recall_worker` 用于评测和参数搜索，不承载前�
 | 关键词检索 | OpenSearch / Elasticsearch |
 | 知识图谱 | Neo4j（可选 profile） |
 | 对象存储 | MinIO / RustFS / SeaweedFS；团队级自带 S3 凭据 |
-| 文档来源 | 本地上传、飞书 / Confluence / URL 导入、HTTP API 推送 |
+| 文档来源 | 本地上传、飞书 / Confluence / Jira / URL 导入、HTTP API 推送 |
 | 联网搜索 | Bing / Google / DuckDuckGo / Tavily / 智谱 / SearXNG |
 | 可观测 | Langfuse（可选 profile） |
 
