@@ -36,7 +36,12 @@ class MetadataFieldRegistryTest {
                         "非法 operator: " + operator);
             }
         }
-        assertEquals(10, fields.size());
+        // 单一事实源：注册字段数与白名单一致，且双向覆盖（注册 ⊆ 白名单上面的循环已校验）
+        assertEquals(SearchFilterWhitelist.FILTER_WHITELIST.size(), fields.size());
+        for (String whitelisted : SearchFilterWhitelist.FILTER_WHITELIST) {
+            assertTrue(fields.stream().anyMatch(f -> whitelisted.equals(String.valueOf(f.get("field")))),
+                    "白名单字段未注册到能力清单: " + whitelisted);
+        }
     }
 
     @Test
@@ -47,7 +52,12 @@ class MetadataFieldRegistryTest {
         for (Map<String, Object> field : fields) {
             assertTrue(SearchFilterWhitelist.isSortFieldWhitelisted(String.valueOf(field.get("field"))));
         }
-        assertEquals(6, fields.size());
+        // 单一事实源：排序字段数与白名单一致，且双向覆盖
+        assertEquals(SearchFilterWhitelist.SORT_WHITELIST.size(), fields.size());
+        for (String whitelisted : SearchFilterWhitelist.SORT_WHITELIST) {
+            assertTrue(fields.stream().anyMatch(f -> whitelisted.equals(String.valueOf(f.get("field")))),
+                    "白名单排序字段未注册到能力清单: " + whitelisted);
+        }
     }
 
     @Test

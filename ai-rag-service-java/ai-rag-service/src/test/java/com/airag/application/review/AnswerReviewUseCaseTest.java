@@ -25,7 +25,7 @@ class AnswerReviewUseCaseTest {
         useCase = new AnswerReviewUseCase(repository);
         permission = mockStatic(PermissionHelper.class);
         permission.when(PermissionHelper::getCurrentUserId).thenReturn(9L);
-        permission.when(PermissionHelper::isAdmin).thenReturn(true);
+        permission.when(PermissionHelper::isTeamAdmin).thenReturn(true);
     }
 
     @AfterEach
@@ -70,7 +70,19 @@ class AnswerReviewUseCaseTest {
     @DisplayName("非管理员不能审核")
     void nonAdminRejected() {
         ReflectionTestUtils.setField(useCase, "enabled", true);
-        permission.when(PermissionHelper::isAdmin).thenReturn(false);
+        permission.when(PermissionHelper::isTeamAdmin).thenReturn(false);
         assertThrows(RuntimeException.class, () -> useCase.review(100L, true, null));
+    }
+
+    @Test
+    @DisplayName("团队管理员（owner/admin）可审核，即使非全局 admin")
+    void teamAdminCanReview() {
+        ReflectionTestUtils.setField(useCase, "enabled", true);
+        permission.when(PermissionHelper::isTeamAdmin).thenReturn(true);
+        AnswerReviewEntity entity = new AnswerReviewEntity();
+        entity.setId(101L);
+        when(repository.findById(101L)).thenReturn(entity);
+        assertDoesNotThrow(() -> useCase.review(101L, true, "通过"));
+        verify(repository).review(101L, "approved", 9L, "通过");
     }
 }
