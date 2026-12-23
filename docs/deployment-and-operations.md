@@ -101,6 +101,53 @@
 6. 同步开关
 7. 任务中心开关
 
+## 5.4 安全边界与线上部署注意事项
+
+> 这一节是**上线前必须逐条确认的安全边界**，不是功能说明。应用层对部分内部端点**不做签名校验**，其安全完全依赖网络层隔离；docker-compose 默认端口绑定会把内部端点暴露到公网。上线前请按本节逐项核对。
+
+### 5.4.1 `/internal/**` 的安全边界完全在网关 / 网络层（最重要）
+
+- **应用层对 `/internal/**` 免登且不做签名校验**：`WebMvcConfig` 的入站拦截器只注册了 TraceId / CrossSystemAuth / AuditTrail，均不覆盖 `/internal/**`；`SaTokenConfig` 的登录拦截只针对 `/rag/**`；`CrossSystemAuthInterceptor` 也只挂 `/rag/**` + `/mcp/**`。因此 `/internal/**` 的请求会**直接进入 Controller**，不经过任何入站鉴权拦截器。
+- **现状清单（共 7 个端点，全部免签）**：
+  | 端点 | 用途 |
+  |---|---|
+  | `POST /internal/rag/tasks/callback` | Python Worker 任务回调 |
+  | `POST /internal/rag/tasks/stages` | Python Worker 阶段时间线上报 |
+  | `POST /internal/rag/eval/callback` | Python Worker 评测回调 |
+  | `POST /internal/rag/tuning/callback` | Python Worker 调优回调 |
+  | `POST /internal/rag/datasources/{sourceId}/inventory-preview` | 数据源清点预览 |
+  | `POST /internal/rag/org-users/sync` | 组织用户同步 |
+  | `POST /internal/rag/users/{userId}/offboard` | 离职处理 |
+- **应用层只做业务幂等，不做身份校验**：`kb_callback_inbox` 的 `claim(caller, callbackId, type, subject, payload)` 只能防重放（同一 `callbackId` 不同内容返回 409），**不能防伪造**。任何人只要能直连到该端口，就能以合法载荷调用这些端点。
+- **必须做的网络层隔离（任选其一，缺一不可）**：
+  1. `docker-compose.yml` 中 Java 服务端口默认是 `${JAVA_SERVICE_PORT:-8080}:8080`，会监听 `0.0.0.0`。**线上必须改为仅绑定回环**（如 `127.0.0.1:8080:8080`）或只绑定内网网卡，**不得直接暴露公网**；
+  2. 前置反向代理 / 网关只放行 `/rag/**`、`/mcp/**`、`/health/**`，**显式屏蔽 `/internal/**`**（以及非预期的上下文路径）；`/internal/**` 只允许内网服务网段 / 受控 `service-gw` 访问；
+  3. 若已有 `service-gw`，由网关按 `sysid` + `sign-server-auth` 完成对 Python Worker 的服务身份校验，网关层拒绝不通过请求——**这个校验在网关做，Java 应用层不做**。
+- **不要指望应用层再兜底**：此前存在的 `InternalCallbackAuthInterceptor`（v2 HMAC + Redis nonce）**从未被注册进拦截器链**，已删除；删除后如需真正的应用层验签，需要重新设计并在 Java/Python 两侧同时改（Python 侧 `app/infra/java_gateway.py` 当前只发 v1 三段 MD5，且不带 `x-callback-id`）。
+
+### 5.4.2 `/rag/**` 与 `/mcp/**` 的鉴权通道（应用层强制）
+
+- `/rag/**`（除 `/rag/auth/**`、`/rag/api-push/**`、`/health/**`）：Sa-Token 会话强制 `checkLogin`，未登录返回 401；
+- `/rag/api-push/**`：独立 `X-API-Key`（`api:push`）鉴权，不走用户会话，控制器自行校验；
+- `/mcp/**`：跨系统 Bearer Token / API Key，**fail-closed**——无身份或令牌解析失败直接 401（`rag.cross-system.mcp-auth-required` 默认 `true`，灰度回退才显式设 `false`，不符合安全基线）；
+- `GatewayAuthFilter`（`@Order(HIGHEST_PRECEDENCE)`）只识别 `web-sign-server-auth` 头并打诊断日志、设置 `CROSS_SYSTEM_AUTH` 属性，**不阻断请求**，不能把它当成鉴权屏障；
+- Service Token 换取端点 `POST /rag/auth/service-token/exchange` **默认关闭**。对外开放前须显式开启（`RAG_SERVICE_TOKEN_EXCHANGE_ENABLED=true`），并配置强随机 `RAG_CROSS_JWT_SECRET` 与准入系统白名单（`systems[n]`）。
+
+### 5.4.3 出站签名头与入站鉴权不要混淆
+
+- `sysid`、`sign-server-auth`（v1 三段 `sysId|timestamp|MD5(sysId+timestamp+secret)`）是 **Java → Python 出站调用**、以及 Python → Java 经网关时携带的服务间签名头，由 `rag.auth.cross-system.sys-id` / `rag.auth.cross-system.access-key-secret` 配置；
+- Java 应用层**不对入站请求**的 `sign-server-auth` 做二次验签，校验发生在网关层；
+- 这两个配置项**不能删**（`HutoolPythonHttpInvoker` 等出站调用使用），生产务必通过环境变量注入，切勿写进配置文件。
+
+### 5.4.4 上线前安全自检清单
+
+- [ ] Java 服务端口未绑定 `0.0.0.0` 暴露公网（或已由反代屏蔽 `/internal/**`）
+- [ ] 反代 / 网关只放行 `/rag/**`、`/mcp/**`、`/health/**`，`/internal/**` 仅内网可达
+- [ ] `/mcp/**` 的 `RAG_MCP_AUTH_REQUIRED` 保持 `true`
+- [ ] Service Token 换取端点按需开启，且 `RAG_CROSS_JWT_SECRET` 已配为强随机值
+- [ ] `RAG_CROSS_SYS_ID` / `RAG_CROSS_ACCESS_KEY_SECRET` 通过环境变量注入，非硬编码
+- [ ] 默认管理员密码已通过 `RAG_ADMIN_USERNAME` / `RAG_ADMIN_PASSWORD` 覆盖
+
 ---
 
 ## 6. 部署前检查清单

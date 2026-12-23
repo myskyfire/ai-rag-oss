@@ -130,6 +130,14 @@ public class WebSearchProviderService {
     }
 
     private void validate(Command cmd, boolean create) {
+        if (create) {
+            if (StrUtil.isBlank(cmd.getName())) {
+                throw new IllegalArgumentException("name 不能为空");
+            }
+            if (StrUtil.isBlank(cmd.getProviderType())) {
+                throw new IllegalArgumentException("providerType 不能为空");
+            }
+        }
         if (!create && StrUtil.isBlank(cmd.getName()) && StrUtil.isBlank(cmd.getProviderType())
             && StrUtil.isBlank(cmd.getApiKey()) && StrUtil.isBlank(cmd.getBaseUrl())
             && StrUtil.isBlank(cmd.getEngineId()) && cmd.getMaxResults() == null) {

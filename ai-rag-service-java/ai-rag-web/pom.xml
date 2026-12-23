@@ -96,6 +96,12 @@
             <groupId>org.apache.commons</groupId>
             <artifactId>commons-pool2</artifactId>
         </dependency>
+        <!-- Bean Validation 实现（Hibernate Validator）：DTO 上的 @NotNull/@Size 需要它才真正校验；
+             缺失时启动日志报 NoProviderFoundException，所有 @Valid 静默失效。版本由 Boot BOM 管理。 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-validation</artifactId>
+        </dependency>
     </dependencies>
 
     <build>

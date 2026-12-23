@@ -38,7 +38,10 @@ Content-Type: application/json
 ```
 
 - `internalUserId` 由平台**权威解析**，调用方不能提供、也不能自报。
-- 默认关闭，需配置 `rag.cross-system.service-token-exchange-enabled=true` 开启。
+- **默认关闭**，外部程序接入前须完成三步配置（缺一不可）：
+  1. 开启换取端点：`.env` 设 `RAG_SERVICE_TOKEN_EXCHANGE_ENABLED=true`（映射 `rag.cross-system.service-token-exchange-enabled`）。
+  2. 配置 HS256 验签密钥：`.env` 设 `RAG_CROSS_JWT_SECRET=<强随机值>`（映射 `rag.cross-system.jwt-secret`）。未配置时 JWT 签出/校验均不可用。
+  3. 登记准入系统：在「系统管理 → 接入应用」注册应用、拿到 `clientId/clientSecret`，并映射外部用户与 scopes；也可用 `rag.cross-system.systems[n]` 静态配置（DB 优先、properties 回退）。
 - 默认有效期 300 秒；JWT 含 `subject` / `actor` / `scope`（`kb:<id>`）/ `keyId` / `tokenType=svc-short` / `iat/nbf/exp`。
 - 换取后调用普通接口：`Authorization: Bearer <token>`。
 - 绑定 `keyId` 的 token，若对应 API Key 被撤销或过期，验签时即失效（key 生命周期贯通）。

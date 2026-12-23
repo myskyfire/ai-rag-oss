@@ -182,7 +182,7 @@ RAG_PARSER_ENGINES={"pdf":{"url":"http://mineru:8000/api/v1/parse","api_key":"xx
 - Python 服务本身是 sidecar，Java 经 HTTP 调用（`HutoolPythonHttpInvoker`）；
 - LLM / Embedding / Rerank 走 OpenAI 兼容端点，模型注册表 DB 驱动，任意兼容服务可接入；
 - MinerU / OCR / ASR 等解析能力走外部 HTTP；
-- MCP Server（Spring AI，13 个工具，Streamable HTTP），外部 AI/Agent 可调本项目；
+- MCP Server（Spring AI，14 个工具，Streamable HTTP），外部 AI/Agent 可调本项目；
 - **MCP Client**（本次新增）：本项目作为 MCP client 经 Streamable HTTP 挂载外部 MCP server 的工具，聚合进 Chatbot Agent；
 - **出站 Webhook / 事件订阅**（本次新增）：把内部事件推给外部 HTTP 端点。
 
@@ -192,7 +192,7 @@ RAG_PARSER_ENGINES={"pdf":{"url":"http://mineru:8000/api/v1/parse","api_key":"xx
 - **配置层**：DB 动态配置，团队视角「MCP 服务」页（`/mcp/list`）+ 管理端 `/rag/mcp-client` CRUD；接口不接收 teamId，一律从登录态取当前工作空间，团队 ADMIN+（owner/admin）可管。密钥列加密落库、不回显。
 - **总开关**：`RAG_MCP_CLIENT_ENABLED`（默认 `false`，运维级）；关闭时零连接、零开销。
 - **协议**：Streamable HTTP（`HttpClientStreamableHttpTransport` → `McpClient.sync` → `SyncMcpToolCallbackProvider`），复用 Spring AI 2.1.0 已有依赖，无新增 Maven 依赖。
-- **接入点**：`ChatbotToolConfig.chatbotTools()` 的 lazy provider 从 `ChatbotTeamContext`（SSE 线程 ThreadLocal）读当前团队，`ExternalMcpClientManager.externalToolCallbacks(teamId)` 只返回该团队工具并合并本地 `@Tool`。控制器在 HTTP 线程取 teamId 显式传入推理线程（登录态不跨线程），工具在 `executeStream` 同步阶段固化成数组，避免异步链丢失上下文。
+- **接入点**：`ChatbotToolConfig.chatbotTools()` 返回自定义类型的 `ChatbotToolProvider`（**不是** Spring AI 的 `ToolCallbackProvider`，否则会被 MCP Server 自动聚合把内部工具暴露到 `/mcp`），其 `getToolCallbacks()` 从 `ChatbotTeamContext`（SSE 线程 ThreadLocal）读当前团队，`ExternalMcpClientManager.externalToolCallbacks(teamId)` 只返回该团队工具并合并本地 `@Tool`。控制器在 HTTP 线程取 teamId 显式传入推理线程（登录态不跨线程），工具在 `executeStream` 同步阶段固化成数组，避免异步链丢失上下文。
 - **缓存隔离**：`ExternalMcpClientManager` 按 teamId 分桶（`TeamBucket`），连接与工具缓存、配置版本均按团队独立；A 团队改配置只触发 A 团队重连。teamId 为 null（旧 admin 身份）返回空工具集，不做全量聚合。
 - **降级**：单个 server 连接失败只记状态并跳过，不影响其他 server 与主链路；开关/异常一律降级为空工具数组。
 - **运维**：支持"重连"（强制刷新本团队）与"连接状态"；`rag.mcp.client.connect-timeout-ms` 控制连接超时。

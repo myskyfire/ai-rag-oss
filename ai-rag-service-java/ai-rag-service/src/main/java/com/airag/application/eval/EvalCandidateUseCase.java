@@ -102,7 +102,7 @@ public class EvalCandidateUseCase {
     }
 
     public void triage(Long id, String status, Long reviewerId, String reason) {
-        if (!java.util.Set.of("reviewing", "accepted", "rejected", "merged").contains(status))
+        if (status == null || !java.util.Set.of("reviewing", "accepted", "rejected", "merged").contains(status))
             throw new BizException(ErrorCodes.BAD_REQUEST, "无效候选审核状态");
         get(id);
         candidateRepository.triage(id, status, reviewerId, reason);

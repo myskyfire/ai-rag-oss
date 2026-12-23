@@ -42,7 +42,6 @@ import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.ai.tool.ToolCallback;
-import org.springframework.ai.tool.ToolCallbackProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
@@ -140,7 +139,7 @@ public class ChatbotAgent {
     private final ModelDomainService modelDomainService;
     private final ApiKeyResolver apiKeyResolver;
     private final ObjectMapper objectMapper;
-    private final ToolCallbackProvider chatbotTools;
+    private final ChatbotToolProvider chatbotTools;
     private final SearchPermissionFilterService permissionFilterService;
     private final WebSearchFacade webSearchFacade;
     private final UserMemoryService userMemoryService;
@@ -182,7 +181,7 @@ public class ChatbotAgent {
                         ChatMessageRepository messageRepository,
                         ModelDomainService modelDomainService,
                         ApiKeyResolver apiKeyResolver,
-                        @org.springframework.context.annotation.Lazy ToolCallbackProvider chatbotTools,
+                        @org.springframework.context.annotation.Lazy ChatbotToolProvider chatbotTools,
                         @Qualifier("jacksonObjectMapper") ObjectMapper objectMapper,
                         SearchPermissionFilterService permissionFilterService,
                         UserMemoryService userMemoryService,
@@ -357,7 +356,7 @@ public class ChatbotAgent {
             // 同步解析工具集：lazy provider 此刻读取 ChatbotTeamContext 里的 teamId，
             // 把该团队的外部 MCP 工具固化成数组。后续 .subscribe() 是异步链，
             // finally 的 cleanup() 会清掉 ThreadLocal，故必须在同步阶段完成解析。
-            ToolCallback[] resolvedTools = chatbotTools.getToolCallbacks();
+            ToolCallback[] resolvedTools = chatbotTools.getToolCallbacks(); // ChatbotToolProvider：本轮仅内部工具+当前团队外部工具
             ChatClient chatClient = ChatClient.builder(chatModel)
                 .defaultToolCallbacks(resolvedTools)
                 .build();

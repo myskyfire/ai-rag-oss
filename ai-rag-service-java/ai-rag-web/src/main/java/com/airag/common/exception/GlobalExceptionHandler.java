@@ -15,26 +15,32 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.validation.BindException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /**
  * 全局异常处理器。
  * <p>
- * 使用 {@code @Order(HIGHEST_PRECEDENCE)} 确保它在外部框架的
- * {@code RJGlobalDefaultExceptionHandler} 之前执行，避免 MCP SSE 端点
+ * 优先级设为 {@code HIGHEST_PRECEDENCE + 1}：既仍早于外部框架的
+ * {@code RJGlobalDefaultExceptionHandler}（避免 MCP SSE 端点
  * （Content-Type: text/event-stream）中的异常被框架 handler 捕获后尝试
- * 写入 {@code RemoteResult} JSON 而导致 HttpMessageNotWritableException。
+ * 写入 {@code RemoteResult} JSON 而导致 HttpMessageNotWritableException），
+ * 又把最高位让给 {@code SaTokenExceptionHandler}，保证未登录/无权限
+ * 异常按 401/403 语义返回，而不是被本类的 {@code Exception} 兜底吞成 500。
  * </p>
  *
  * @author Copilot
  * @since 2026-06-23
  */
 @RestControllerAdvice
-@Order(Ordered.HIGHEST_PRECEDENCE)
+@Order(Ordered.HIGHEST_PRECEDENCE + 1)
 public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
@@ -82,11 +88,48 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler({MethodArgumentNotValidException.class, BindException.class, ConstraintViolationException.class,
             IllegalArgumentException.class, MissingServletRequestParameterException.class,
-            MethodArgumentTypeMismatchException.class, HttpMessageNotReadableException.class})
+            MethodArgumentTypeMismatchException.class, HttpMessageNotReadableException.class,
+            HandlerMethodValidationException.class})
     public ResponseEntity<ApiResponse<Void>> handleValidationException(Exception exception) {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(ApiResponse.fail(ErrorCodes.PARAM_VALIDATION_ERROR, "Request validation failed", TraceIdHolder.getOrCreate()));
+    }
+
+    /**
+     * 路径不存在：返回 404，而不是被兜底吞成 500。
+     *
+     * <p>Spring 6.1+ / Boot 4 在未匹配到 Controller 时抛出
+     * {@link NoResourceFoundException}（静态资源亦无匹配），此前落入
+     * {@code Exception} 兜底，调用方误以为服务端内部错误。</p>
+     */
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<ApiResponse<Void>> handleNoResourceFound(NoResourceFoundException exception) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(ApiResponse.fail(ErrorCodes.RESOURCE_NOT_FOUND, "请求的接口不存在", TraceIdHolder.getOrCreate()));
+    }
+
+    /**
+     * HTTP 方法不支持：返回 405，而不是 500。
+     */
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMethodNotSupported(HttpRequestMethodNotSupportedException exception) {
+        return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(ApiResponse.fail("405", "不支持的请求方法: " + exception.getMethod(), TraceIdHolder.getOrCreate()));
+    }
+
+    /**
+     * Content-Type 不支持：返回 415，而不是 500。
+     *
+     * <p>例如向 multipart 上传端点发送 application/json 时，映射阶段即抛出本异常。</p>
+     */
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMediaTypeNotSupported(HttpMediaTypeNotSupportedException exception) {
+        return ResponseEntity.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(ApiResponse.fail("415", "不支持的 Content-Type", TraceIdHolder.getOrCreate()));
     }
 
     /**

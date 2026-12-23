@@ -7,10 +7,10 @@ import com.airag.common.ratelimit.RedisRateLimiter;
 import com.airag.common.response.ApiResponse;
 import com.airag.common.trace.TraceIdHolder;
 import com.airag.domain.datasource.dto.ApiPushCommand;
+import com.airag.domain.datasource.dto.ApiPushItemCommand;
 import com.airag.domain.datasource.vo.SourceSyncRunVO;
 import com.airag.infrastructure.entity.ApiKeyEntity;
 import com.airag.infrastructure.repository.ApiKeyRepository;
-import jakarta.validation.Valid;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -66,12 +66,57 @@ public class ApiPushController {
     public ApiResponse<SourceSyncRunVO> pushItems(
             @RequestHeader(value = API_KEY_HEADER, required = false) String apiKey,
             @PathVariable Long sourceId,
-            @Valid @RequestBody ApiPushCommand command) {
+            @RequestBody(required = false) ApiPushCommand command) {
+        // 鉴权必须先于参数校验：无 Key / Key 无效时应返回 401，而不是先抛出 400 校验错误，
+        // 否则未鉴权调用方会拿到参数校验细节，且无法区分"没带 Key"与"请求体不合法"。
         ApiKeyEntity keyEntity = authenticate(apiKey);
         checkRateLimit(keyEntity);
 
+        if (command == null) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, "request body is required");
+        }
+        validateCommand(command);
+
         SourceSyncRunVO run = apiPushUseCase.push(sourceId, command);
         return ApiResponse.success(run, TraceIdHolder.getOrCreate());
+    }
+
+    /** 手动校验请求体，等价于原先的 @Valid 约束（鉴权已先行执行）。 */
+    private void validateCommand(ApiPushCommand command) {
+        if (command.getItems() == null || command.getItems().isEmpty()) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, "items must not be empty");
+        }
+        if (command.getItems().size() > ApiPushCommand.MAX_ITEMS_PER_BATCH) {
+            throw new BizException(ErrorCodes.BAD_REQUEST,
+                    "items must not exceed " + ApiPushCommand.MAX_ITEMS_PER_BATCH + " per batch");
+        }
+        if (command.getIdempotencyKey() != null && command.getIdempotencyKey().length() > 128) {
+            throw new BizException(ErrorCodes.BAD_REQUEST,
+                    "idempotencyKey must not exceed 128 characters");
+        }
+        for (ApiPushItemCommand item : command.getItems()) {
+            if (item == null) {
+                throw new BizException(ErrorCodes.BAD_REQUEST, "items must not contain null");
+            }
+            if (item.getSourceRef() != null && item.getSourceRef().length() > 255) {
+                throw new BizException(ErrorCodes.BAD_REQUEST, "sourceRef must not exceed 255 characters");
+            }
+            if (item.getDocKey() != null && item.getDocKey().length() > 255) {
+                throw new BizException(ErrorCodes.BAD_REQUEST, "docKey must not exceed 255 characters");
+            }
+            if (item.getTitle() != null && item.getTitle().length() > 500) {
+                throw new BizException(ErrorCodes.BAD_REQUEST, "title must not exceed 500 characters");
+            }
+            if (item.getSourceUrl() != null && item.getSourceUrl().length() > 2048) {
+                throw new BizException(ErrorCodes.BAD_REQUEST, "sourceUrl must not exceed 2048 characters");
+            }
+            if (item.getSummary() != null && item.getSummary().length() > 2000) {
+                throw new BizException(ErrorCodes.BAD_REQUEST, "summary must not exceed 2000 characters");
+            }
+            if (item.getExternalVersion() != null && item.getExternalVersion().length() > 64) {
+                throw new BizException(ErrorCodes.BAD_REQUEST, "externalVersion must not exceed 64 characters");
+            }
+        }
     }
 
     private ApiKeyEntity authenticate(String apiKey) {

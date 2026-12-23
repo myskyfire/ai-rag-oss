@@ -5,6 +5,7 @@ import com.airag.common.response.PageVO;
 import com.airag.common.response.ApiResponse;
 import com.airag.common.trace.TraceIdHolder;
 import com.airag.domain.kb.vo.KnowledgeBaseSummaryVO;
+import com.airag.domain.identity.service.UnifiedIdentityProvider;
 import com.airag.framework.auth.service.PermissionHelper;
 import com.airag.infrastructure.entity.ApiKeyEntity;
 import com.airag.infrastructure.entity.ApiKeyScope;
@@ -38,11 +39,14 @@ public class ApiKeyController {
 
     private final ApiKeyRepository apiKeyRepository;
     private final KnowledgeBaseQueryUseCase knowledgeBaseQueryUseCase;
+    private final UnifiedIdentityProvider unifiedIdentityProvider;
 
     public ApiKeyController(ApiKeyRepository apiKeyRepository,
-                            KnowledgeBaseQueryUseCase knowledgeBaseQueryUseCase) {
+                            KnowledgeBaseQueryUseCase knowledgeBaseQueryUseCase,
+                            UnifiedIdentityProvider unifiedIdentityProvider) {
         this.apiKeyRepository = apiKeyRepository;
         this.knowledgeBaseQueryUseCase = knowledgeBaseQueryUseCase;
+        this.unifiedIdentityProvider = unifiedIdentityProvider;
     }
 
     /** 创建请求体。 */
@@ -66,12 +70,22 @@ public class ApiKeyController {
         return PermissionHelper.isTeamAdmin();
     }
 
-    /** 当前管理的作用域团队 ID：平台 admin 为 null（跨团队），团队管理员为本团队。 */
+    /** 当前管理的作用域团队 ID：平台 admin 为 null（跨团队列表），团队管理员为本团队。 */
     private Long scopeTeamId() {
         if (PermissionHelper.isPlatformAdmin()) {
             return null;
         }
         return PermissionHelper.getCurrentUserTeamId();
+    }
+
+    /**
+     * 签发/吊销 Key 时归属的团队：始终取"当前工作空间"。
+     *
+     * <p>平台管理员在列表里跨团队看（scopeTeamId 返回 null），但签发/吊销必须落到
+     * 明确团队，否则会产生无归属的孤儿 Key。团队管理员与当前工作空间一致。</p>
+     */
+    private Long currentWorkspaceTeamId() {
+        return unifiedIdentityProvider.getCurrentTeamId();
     }
 
     /** 可选能力清单 + 当前团队可选知识库（供创建表单渲染）。 */
@@ -123,8 +137,8 @@ public class ApiKeyController {
         if (userId == null) {
             return ApiResponse.fail("401", "未获取到当前用户", TraceIdHolder.getOrCreate());
         }
-        Long teamId = scopeTeamId();
-        // 团队管理员必须有明确团队；平台 admin 未切团队时拒绝，避免产生孤儿 key
+        Long teamId = currentWorkspaceTeamId();
+        // 必须有明确的当前工作空间团队，避免产生孤儿 key
         if (teamId == null) {
             return ApiResponse.fail("400", "请先选择团队再创建 API Key", TraceIdHolder.getOrCreate());
         }
@@ -160,7 +174,7 @@ public class ApiKeyController {
         if (!canManage()) {
             return ApiResponse.fail("403", "仅团队管理员可管理 API Key", TraceIdHolder.getOrCreate());
         }
-        Long teamId = scopeTeamId();
+        Long teamId = currentWorkspaceTeamId();
         boolean hit = apiKeyRepository.revokeByIdAndTeam(keyId, teamId);
         if (!hit) {
             return ApiResponse.fail("403", "无权吊销该 Key 或 Key 不存在", TraceIdHolder.getOrCreate());

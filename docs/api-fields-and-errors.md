@@ -1072,10 +1072,11 @@ AI-to-AI需求对齐通道问题状态：
 | `400` | `BAD_REQUEST` | 参数错误 | 缺参、格式错误、范围不合法 |
 | `401` | `UNAUTHORIZED` | 未认证 | 未登录、token 无效；内部 callback 未通过受控服务网关的服务身份或签名校验时由网关拒绝，Java 应用层不对 callback 做二次 HMAC/nonce 验签 |
 | `403` | `FORBIDDEN` | 无权限 | 无法访问知识库/文档/接口 |
-| `404` | `RESOURCE_NOT_FOUND` | 资源不存在 | 记录不存在 |
+| `404` | `RESOURCE_NOT_FOUND` | 资源不存在 | 记录不存在；**未匹配到任何路由**时同样返回 HTTP 404 + 本码（此前被兜底吞成 500，已修） |
+| `405` | `METHOD_NOT_ALLOWED` | 请求方法不支持 | 对只接受 POST 的路径发 GET 等；响应为 HTTP 405 + 业务码 `405`（此前被兜底吞成 500，已修） |
 | `409` | `CONFLICT` | 资源冲突 | 重复创建、唯一约束冲突；内部 callback 相同 `callbackId` 绑定到不一致的调用方、回调类型或业务对象 |
 | `413` | `FILE_TOO_LARGE` | **v2.0 新增** 文件过大 | 上传文件超过大小上限（50MB） |
-| `415` | `FILE_TYPE_NOT_ALLOWED` | **v2.0 新增** 文件类型不允许 | 文件扩展名不在白名单 |
+| `415` | `FILE_TYPE_NOT_ALLOWED` / 协议级 `415` | **v2.0 新增** 文件类型不允许 | 业务侧文件扩展名不在白名单；协议层 `Content-Type` 不被接口接受（如向 multipart 端点发 JSON）返回 HTTP 415 + 业务码 `415`（此前被兜底吞成 500，已修） |
 | `422` | `UNPROCESSABLE` | 状态不允许 | 当前状态不允许执行该操作；**文件安全**：MIME/魔数校验失败也返回此码（`FILE_TYPE_MISMATCH`） |
 | `429` | `TOO_MANY_REQUESTS` | 请求过于频繁 | 限流触发 |
 | `500` | `SYSTEM_ERROR` | 系统异常 | 未分类内部异常 |

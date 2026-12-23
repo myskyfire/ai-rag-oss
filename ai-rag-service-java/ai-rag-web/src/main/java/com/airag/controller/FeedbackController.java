@@ -192,6 +192,9 @@ public class FeedbackController {
     public ApiResponse<Void> batchTriage(@Valid @RequestBody BatchTriageRequest request) {
         Long reviewerId = requireUserId();
         requireAdmin();
+        if (request.getFeedbackIds() == null) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, "feedbackIds is required");
+        }
         for (Long feedbackId : request.getFeedbackIds()) {
             if (feedbackId == null) continue;
             feedbackLogRepository.updateTriage(feedbackId, request.getTriageStatus(), reviewerId,

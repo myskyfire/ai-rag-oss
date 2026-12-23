@@ -46,7 +46,7 @@ import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.stereotype.Service;
 
 /**
- * MCP 工具服务（Spring AI @Tool 注解，目前对外暴露 11 个工具）。
+ * MCP 工具服务（Spring AI @Tool 注解，目前对外暴露 14 个工具）。
  *
  * <p>设计依据：{@code RAG平台MCP接口文档（对外）.md} §5</p>
  * <p>通过 {@code spring-ai-starter-mcp-server-webmvc} + {@code protocol=STREAMABLE}

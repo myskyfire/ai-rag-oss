@@ -1,5 +1,7 @@
 package com.airag.controller;
 
+import com.airag.common.constant.ErrorCodes;
+import com.airag.common.exception.BizException;
 import com.airag.common.response.ApiResponse;
 import com.airag.common.response.PageVO;
 import com.airag.common.trace.TraceIdHolder;
@@ -256,6 +258,9 @@ public class EvalController {
      */
     @PostMapping("/gates")
     public ApiResponse<?> configureGate(@RequestBody GateCommand command) {
+        if (command == null || command.getKbId() == null) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, "kbId 不能为空");
+        }
         Long userId = PermissionHelper.getCurrentUserId();
         return ApiResponse.success(evalDomainService.configureGate(
                 command.getKbId(), command.getPolicyJson(),

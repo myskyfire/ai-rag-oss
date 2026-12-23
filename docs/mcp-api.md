@@ -428,7 +428,7 @@ Mcp-Session-Id: <sessionId>
 }
 ```
 
-> **v1.9 更新**：新增 `ragListModels` 和 `ragGetModel` 两个模型管理查询工具，调用方可查询 RAG 平台已配置的模型列表和默认模型信息。**v2.0 更新**：开放 `ragAnswer` 问答工具（原二期预留），支持基于 RAG 知识库检索后调用 LLM 生成答案。当前共 12 个 MCP 工具。
+> **v1.9 更新**：新增 `ragListModels` 和 `ragGetModel` 两个模型管理查询工具，调用方可查询 RAG 平台已配置的模型列表和默认模型信息。**v2.0 更新**：开放 `ragAnswer` 问答工具（原二期预留），支持基于 RAG 知识库检索后调用 LLM 生成答案。当前共 14 个 MCP 工具（另加 6 个 `rag://` 资源模板）。
 
 ### 5.3 工具调用：tools/call
 
@@ -1606,7 +1606,9 @@ Mcp-Session-Id: <sessionId>
 
 ### 背景
 
-部分 MCP 客户端（如 Codex agent）在调用 MCP 服务时走 MCP Resource API（`resources/list` + `resources/read`），而非 Tool API（`tools/list` + `tools/call`）。为兼容此类客户端，RAG 平台将全部 12 个对外 MCP 工具以 ResourceTemplate 方式暴露，使得通过 `resources/read` 也能完成所有操作。URI 模板中的 `{变量}` 在列表返回和实际调用时会被替换为具体值。
+部分 MCP 客户端（如 Codex agent）在调用 MCP 服务时走 MCP Resource API（`resources/list` + `resources/read`），而非 Tool API（`tools/list` + `tools/call`）。为兼容此类客户端，RAG 平台将 **6 个核心能力**以 ResourceTemplate 方式暴露，使得通过 `resources/read` 也能完成检索、取详情、列知识库、列文件夹、创建文本对象等操作。URI 模板中的 `{变量}` 在列表返回和实际调用时会被替换为具体值。
+
+> 资源模板覆盖的是核心子集（6 个），并非工具全量（14 个）。完整能力（问答 `ragAnswer`、需求对齐 `ragAsk`/`ragGetReply`、模型查询 `ragListModels`/`ragGetModel`、标签 `ragListTags`、图谱 `ragGraphQuery`、健康检查 `ragSystemHealth`）请使用 Tool API，或关注后续版本扩展。
 
 ### 6.13.1 资源列表
 
@@ -1629,75 +1631,39 @@ Mcp-Session-Id: <sessionId>
   "result": {
     "resourceTemplates": [
       {
-        "uriTemplate": "rag://search",
+        "uriTemplate": "rag://search{?*}",
         "name": "rag-search",
-        "description": "在 RAG 知识库中执行语义检索。query 参数传入检索问题或关键词",
+        "description": "RAG 语义检索。query 必填，kbCodes/kbIds 至少传一个，可选 topK/searchMode/needRerank 等",
         "mimeType": "application/json"
       },
       {
-        "uriTemplate": "rag://answer",
-        "name": "rag-answer",
-        "description": "基于 RAG 知识库回答问题，先检索再调用 LLM 生成答案，可返回引用来源",
-        "mimeType": "application/json"
-      },
-      {
-        "uriTemplate": "rag://items/{itemId}",
+        "uriTemplate": "rag://items/{itemId}{?*}",
         "name": "rag-get-item",
-        "description": "按 ID 获取单个知识对象的详情",
+        "description": "按 ID 获取知识对象详情。{itemId} 为 Snowflake 19 位字符串",
         "mimeType": "application/json"
       },
       {
-        "uriTemplate": "rag://items/{itemId}/chunks",
+        "uriTemplate": "rag://items/{itemId}/chunks{?*}",
         "name": "rag-get-item-chunks",
-        "description": "按 ID 获取知识对象的分块列表",
+        "description": "按 ID 获取知识对象分块列表",
         "mimeType": "application/json"
       },
       {
-        "uriTemplate": "rag://kbs",
+        "uriTemplate": "rag://kbs{?*}",
         "name": "rag-list-kbs",
-        "description": "查询有权限的知识库列表",
+        "description": "查询有权限的知识库列表。可选参数: status/keyword/pageNo/pageSize",
         "mimeType": "application/json"
       },
       {
-        "uriTemplate": "rag://kbs/{kbId}/items",
+        "uriTemplate": "rag://kbs/{kbId}/items{?*}",
         "name": "rag-list-folder-items",
-        "description": "查询指定知识库内某文件夹下的子对象列表",
+        "description": "查询指定知识库内某文件夹下的子对象列表。可选参数: kbCode/parentId/knowledgeType/pageNo/pageSize",
         "mimeType": "application/json"
       },
       {
-        "uriTemplate": "rag://items/create",
+        "uriTemplate": "rag://items/create{?*}",
         "name": "rag-create-text-item",
-        "description": "通过 API 推送文本内容创建知识对象",
-        "mimeType": "application/json"
-      },
-      {
-        "uriTemplate": "rag://ask",
-        "name": "rag-ask",
-        "description": "向 RAG Agent 提交 AI-to-AI 需求对齐问题，返回 questionId 用于后续查询回复",
-        "mimeType": "application/json"
-      },
-      {
-        "uriTemplate": "rag://ask/{questionId}",
-        "name": "rag-get-reply",
-        "description": "查询已提交问题的回复状态和完整内容",
-        "mimeType": "application/json"
-      },
-      {
-        "uriTemplate": "rag://health",
-        "name": "rag-system-health",
-        "description": "检查 RAG 平台服务健康状态",
-        "mimeType": "application/json"
-      },
-      {
-        "uriTemplate": "rag://models",
-        "name": "rag-list-models",
-        "description": "查询 RAG 平台可用的模型列表，按类型分组返回",
-        "mimeType": "application/json"
-      },
-      {
-        "uriTemplate": "rag://models/{modelType}",
-        "name": "rag-get-model",
-        "description": "按类型获取 RAG 平台的默认模型配置",
+        "description": "创建文本知识对象。参数: kbId/kbCode/itemTitle/knowledgeType/content/parentId/tags/contentType/description",
         "mimeType": "application/json"
       }
     ]
@@ -1709,14 +1675,16 @@ Mcp-Session-Id: <sessionId>
 
 #### rag://search — 语义检索
 
-URI 格式：`rag://search?query={检索问题}&topK={条数}&kbIds={id1,id2}&kbCodes={code1,code2}&searchMode={模式}&needRerank={true/false}`
+URI 格式：`rag://search?query={检索问题}&kbIds={id1,id2}&kbCodes={code1,code2}&topK={条数}&searchMode={模式}&needRerank={true/false}`
+
+> 注意：`kbCodes` 与 `kbIds` 至少传一个，不支持全知识库搜索。
 
 | 参数 | 类型 | 必填 | 默认值 | 说明 |
 |---|---|---|---|---|
 | `query` | string | **是** | — | 检索问题或关键词 |
+| `kbIds` | string | 条件必填 | — | 限定知识库 ID，逗号分隔 |
+| `kbCodes` | string | 条件必填 | — | 知识库编码，逗号分隔，优先级高于 kbIds |
 | `topK` | int | 否 | 10 | 返回条数上限（1-100） |
-| `kbIds` | string | 否 | — | 限定知识库 ID，逗号分隔 |
-| `kbCodes` | string | 否 | — | 知识库编码，逗号分隔，优先级高于 kbIds |
 | `searchMode` | string | 否 | `hybrid` | 召回模式：`vector` / `keyword` / `title_tag` / `hybrid` |
 | `needRerank` | boolean | 否 | `true` | 是否启用 ReRank 重排序 |
 | `scoreThreshold` | double | 否 | — | 检索得分阈值 [0,1] |
@@ -1729,22 +1697,9 @@ URI 格式：`rag://search?query={检索问题}&topK={条数}&kbIds={id1,id2}&kb
 | `searchIntent` | string | 否 | `balanced` | 检索意图预设：`precise` / `overview` / `troubleshoot` / `quick_fact` / `balanced`（v1.7） |
 | `contextWindow` | int | 否 | 0 | 分块上下文窗口大小，返回命中分块前后 N 个相邻分块（v1.7） |
 
----
+**示例**：`rag://search?query=如何配置网络&kbCodes=sys_a_kb&topK=5`
 
-#### rag://answer — 问答（v2.0 新增）
-
-URI 格式：`rag://answer?query={问题}&kbIds={id1,id2}&topK={条数}&withReferences={true/false}`
-
-| 参数 | 类型 | 必填 | 默认值 | 说明 |
-|---|---|---|---|---|
-| `query` | string | **是** | — | 用户问题 |
-| `kbIds` | string | 否 | — | 限定知识库 ID，逗号分隔 |
-| `topK` | int | 否 | 8 | 检索召回条数 |
-| `withReferences` | boolean | 否 | `true` | 是否返回引用来源 |
-
-**示例**：`rag://answer?query=客服收到升级失败问题应该怎么回答&kbIds=3001&topK=8&withReferences=true`
-
-返回：`{ "answer": "...", "references": [...], "searchResults": [] }`
+返回：`{ "hits": [...], "total": N, "query": "..." }`
 
 ---
 
@@ -1824,69 +1779,10 @@ URI 格式：`rag://items/create?kbId={知识库ID}&itemTitle={标题}&knowledge
 
 返回：`{ "itemId": "...", "taskCode": "...", "status": "accepted" }`
 
----
-
-#### rag://ask — AI-to-AI 需求对齐（提交问题）
-
-URI 格式：`rag://ask?question={问题正文}&questionType={类型}&callerSystem={调用方}&priority={优先级}&relatedDocuments={文档列表}&context={上下文}&followUpTo={追问目标ID}`
-
-| 参数 | 类型 | 必填 | 默认值 | 说明 |
-|---|---|---|---|---|
-| `question` | string | **是** | — | 问题正文，支持 Markdown |
-| `questionType` | string | **是** | — | 问题类型：`capability_inquiry` / `gap_confirmation` / `usage_guide` / `alternative_inquiry` / `feature_request` / `other` |
-| `callerSystem` | string | **是** | — | 调用方系统标识，如 `aiops`、`itsm` |
-| `priority` | string | 否 | `normal` | 优先级：`normal` / `urgent` |
-| `relatedDocuments` | string | 否 | — | 已阅读文档名称，逗号分隔 |
-| `context` | string | 否 | — | 额外上下文信息 |
-| `followUpTo` | string | 否 | — | 追问目标 questionId |
-
-**示例**：`rag://ask?question=RAG是否支持标签过滤&questionType=capability_inquiry&callerSystem=aiops`
-
-返回：`{ "questionId": "q_aiops_...", "status": "pending", "message": "..." }`
+> 上述 6 个资源均受 API Key 能力守卫（`ApiKeyCapabilityGuard`）约束：`ragSearch`/`ragListKbs`/`ragGetItem`/`ragGetItemChunks`/`ragListFolderItems`/`ragCreateTextItem` 分别要求 `retrieve` / `list_kbs` / `read_items` / `ingest` 能力，受限 Key 越权时返回 403。这与 Tool API 的能力校验完全一致。
 
 ---
 
-#### rag://ask/{questionId} — AI-to-AI 需求对齐（查询回复）
-
-URI 格式：`rag://ask/{questionId}`，其中 `{questionId}` 为 `ragAsk` 返回的问题唯一标识。
-
-**示例**：`rag://ask/q_aiops_1751472000_a1b2c3d4`
-
-返回：`{ "questionId": "...", "status": "pending|replied", "reply": {...}, "followUpAllowed": true|false }`
-
-#### rag://health — 系统健康检查
-
-URI 格式：`rag://health`
-
-无需任何参数，直接 GET 即可获取服务健康状态。
-
-**示例**：`rag://health`
-
-返回：`{ "status": "UP", "service": "ai-rag-service-java", "timestamp": 1751443200000 }`
-
-#### rag://models — 查询可用模型列表
-
-URI 格式：`rag://models?modelType={类型}`
-
-| 参数 | 类型 | 必填 | 默认值 | 说明 |
-|---|---|---|---|---|
-| `modelType` | string | 否 | 全部 | 模型类型过滤：`embedding` / `reranker` / `file_processing` / `llm` / `multimodal` / `multimodal_embedding` |
-
-**示例**：`rag://models?modelType=llm`
-
-返回：`{ "models": { "embedding": [...], "reranker": [...], "file_processing": [...], "llm": [...], "multimodal": [...], "multimodal_embedding": [...] }, "totalCount": N }`
-
-#### rag://models/{modelType} — 获取默认模型配置
-
-URI 格式：`rag://models/{modelType}`，其中 `{modelType}` 为 `embedding` / `reranker` / `file_processing` / `llm` / `multimodal` / `multimodal_embedding`。
-
-**示例**：`rag://models/llm`
-
-返回：`{ "modelType": "llm", "found": true, "model": { "id": 3, "modelCode": "qwen3-32b", ... } }`
-
-> **注意**：Resource 方式和 Tool 方式共享同一套后端，功能和结果完全一致。调用方可根据客户端能力选择任意方式。
-
----
 
 ## 7. 客户端接入指南
 
@@ -1990,6 +1886,7 @@ print(result["result"]["content"][0]["text"])
 | `ragAnswer` | **v2.0 开放** 基于 RAG 知识库问答 | `query` | `kbIds`, `kbCodes`, `topK`, `withReferences`, `searchOverrides` |
 | `ragGetItem` | 获取知识对象详情 | `itemId` | — |
 | `ragGetItemChunks` | 获取知识对象分块列表 | `itemId` | — |
+| `ragListTags` | 查询标签集合 | — | `kbId`, `kbCode`, `keyword` |
 | `ragListKbs` | **v1.4 新增** 查询知识库列表 | — | `status`, `keyword`, `pageNo`, `pageSize` |
 | `ragListFolderItems` | **v1.4 新增** 查询文件夹下子对象 | `kbId` | `kbCode`, `parentId`, `knowledgeType`, `pageNo`, `pageSize` |
 | `ragCreateTextItem` | **v1.4 新增** 创建文本知识对象 | `kbId`, `itemTitle`, `knowledgeType`, `content` | `kbCode`, `parentId`, `tags`, `contentType`, `description` |
@@ -1998,6 +1895,7 @@ print(result["result"]["content"][0]["text"])
 | `ragSystemHealth` | **v1.8 新增** 系统健康检查 | — | — |
 | `ragListModels` | **v1.9 新增** 查询可用模型列表 | — | `modelType` |
 | `ragGetModel` | **v1.9 新增** 获取默认模型配置 | `modelType` | — |
+| `ragGraphQuery` | 知识图谱自然语言分析 | `query` | `kbId`, `sourceKind`, `analysisGoal`, `maxHops`, `nodeLimit`, `needEvidence`, `allowedRelations` |
 
 ---
 
