@@ -331,7 +331,7 @@ public class AskUseCase {
             if (chatModel != null) {
                 // Graph-to-Text（可选开关）：命中实体时注入局部子图自然语言描述。
                 // 必须复用已完成敏感知识隔离过滤后的 KB 范围，避免图谱内容越权泄露。
-                String graphText = enableGraphContext
+                String graphText = isGraphContextEnabled(command.getKbIds())
                         ? searchDomainService.buildGraphContextText(command.getQuery(), searchRequest.getKnowledgeBaseIds())
                         : "";
                 // P1-5: 多轮历史（归属校验失败时返回 null，按单轮处理，不泄露他人对话）
@@ -605,9 +605,11 @@ public class AskUseCase {
                 return;
             }
             resolvedModelCode = resolved.modelCode();
-            String graphText = enableGraphContext
-                ? searchDomainService.buildGraphContextText(command.getQuery(), searchRequest.getKnowledgeBaseIds())
-                : "";
+            // 关系增强：KB 页面开关打开即生效，配置文件 enable-graph-context 仅作全局兜底。
+            SearchDomainService.GraphContext graphContext = isGraphContextEnabled(command.getKbIds())
+                ? searchDomainService.buildGraphContext(command.getQuery(), searchRequest.getKnowledgeBaseIds())
+                : SearchDomainService.GraphContext.empty();
+            String graphText = graphContext.text();
             String historyText = resolveHistory(command);
             if (historyText == null) {
                 historyText = "";
@@ -729,6 +731,25 @@ public class AskUseCase {
                             }
                             sendSseEvent(emitter, "references", java.util.Map.of("hits", refList));
                         }
+                        // 关系增强依据（只增不改）：关系三元组 + 可回链原文的分块，
+                        // 供前端展示「关系依据」标签，让用户看见图谱为何影响答案。
+                        if (!graphContext.relations().isEmpty()) {
+                            java.util.Map<String, Object> evidence = new java.util.LinkedHashMap<>();
+                            evidence.put("relations", graphContext.relations().stream().limit(8).toList());
+                            List<java.util.Map<String, Object>> evidenceHits = new java.util.ArrayList<>();
+                            for (SearchHitVO hit : graphContext.chunks().stream().limit(5).toList()) {
+                                java.util.Map<String, Object> ev = new java.util.LinkedHashMap<>();
+                                ev.put("title", hit.getTitle());
+                                ev.put("itemTitle", hit.getItemTitle());
+                                ev.put("itemId", hit.getItemId());
+                                ev.put("chunkId", hit.getChunkId());
+                                ev.put("sourceUrl", hit.getSourceUrl());
+                                ev.put("snippet", hit.getSnippet());
+                                evidenceHits.add(ev);
+                            }
+                            evidence.put("hits", evidenceHits);
+                            sendSseEvent(emitter, "graph_evidence", evidence);
+                        }
                         // 落库（含 usage）
                         Usage usage = lastUsage[0];
                         if (usage != null && usage.getTotalTokens() != null) {
@@ -846,6 +867,14 @@ public class AskUseCase {
         LOGGER.info("【FAQ直接回答·流式】命中标准口径 | query={} | score={}",
             command.getQuery() == null ? "" : command.getQuery().substring(0, Math.min(command.getQuery().length(), 40)),
             faqMatch.score());
+    }
+
+    /**
+     * 关系增强是否生效：KB 设置页开关（ext_attrs.enableGraph）打开即生效，
+     * 配置文件 {@code rag.search.enable-graph-context} 作为全局兜底（默认关）。
+     */
+    private boolean isGraphContextEnabled(List<Long> kbIds) {
+        return enableGraphContext || searchDomainService.isGraphEnabled(kbIds);
     }
 
     private void sendSseEvent(SseEmitter emitter, String event, Object data) {

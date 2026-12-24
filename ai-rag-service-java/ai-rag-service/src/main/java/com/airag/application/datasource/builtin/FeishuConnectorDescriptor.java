@@ -27,11 +27,19 @@ import org.springframework.stereotype.Component;
 public class FeishuConnectorDescriptor implements ConnectorDescriptor {
 
     private static final String CIPHER_FIELD = "credentialCipher";
+    private static final String ACL_PULL_ENABLED = "aclPullEnabled";
+    private static final String DOC_TYPE = "docType";
     private static final List<ConfigField> SCHEMA = List.of(
         ConfigField.text("docId", "飞书文档 ID 或 Docx 链接", true,
             "要同步的飞书文档标识，可粘贴文档链接，系统自动提取文档 ID"),
         ConfigField.text("docUrl", "文档访问链接", false,
             "可选，用于回跳源文档；留空时以文档 ID 为准"),
+        ConfigField.select("docType", "资源类型", false,
+            List.of("docx", "doc", "sheet", "file", "wiki", "bitable"),
+            "拉取文档协作者/权限设置时传给飞书接口的 type，需与 docId 对应资源一致；默认 docx"),
+        ConfigField.bool("aclPullEnabled", "同步文档权限", false,
+            "默认开启：按飞书协作者列表与链接分享设置生成文档 ACL，应用未获文档授权时同步会明确失败；"
+                + "设为 false 则显式回退为继承知识库可见范围"),
         ConfigField.secret("appId", "应用 App ID", true,
             "飞书自建应用的 App ID，仅用于服务端拉取，加密存储且不回显"),
         ConfigField.secret("appSecret", "应用 App Secret", true,
@@ -68,6 +76,30 @@ public class FeishuConnectorDescriptor implements ConnectorDescriptor {
         if (StrUtil.isNotBlank(docUrl)) {
             config.set("docUrl", docUrl);
         }
+        String docType = firstNonBlank(config.getStr("docType"), input.getStr("docType")).toLowerCase();
+        if (StrUtil.isNotBlank(docType)) {
+            config.set(DOC_TYPE, docType);
+        }
+        normalizeAclPullEnabled(config, input);
+    }
+
+    /**
+     * 规范化 aclPullEnabled：未配置时不显式写入（执行面默认开启），
+     * 配置为字符串 true/false 时统一成布尔值，避免下游解析歧义。
+     */
+    static void normalizeAclPullEnabled(JSONObject config, JSONObject input) {
+        Object raw = input.containsKey(ACL_PULL_ENABLED) ? input.get(ACL_PULL_ENABLED) : config.get(ACL_PULL_ENABLED);
+        if (raw == null) {
+            return;
+        }
+        if (raw instanceof Boolean) {
+            config.set(ACL_PULL_ENABLED, raw);
+            return;
+        }
+        String text = String.valueOf(raw).trim().toLowerCase();
+        if ("true".equals(text) || "false".equals(text)) {
+            config.set(ACL_PULL_ENABLED, Boolean.parseBoolean(text));
+        }
     }
 
     @Override
@@ -101,6 +133,10 @@ public class FeishuConnectorDescriptor implements ConnectorDescriptor {
         JSONObject result = JSONUtil.createObj();
         copyIfPresent(config, result, "docId");
         copyIfPresent(config, result, "docUrl");
+        copyIfPresent(config, result, DOC_TYPE);
+        if (config.containsKey(ACL_PULL_ENABLED) && config.get(ACL_PULL_ENABLED) != null) {
+            result.set(ACL_PULL_ENABLED, config.getBool(ACL_PULL_ENABLED, true));
+        }
         copyIfPresent(config, result, CIPHER_FIELD);
         return result;
     }

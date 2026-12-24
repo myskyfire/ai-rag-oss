@@ -119,7 +119,7 @@ public class SourceAclFilter {
                     kept.add(hit);
                     continue;
                 }
-                if (allows(item.getSourceType() == null ? "" : item.getSourceType().getCode(),
+                if (allows(item.getSourceType() == null ? "" : item.getSourceType(),
                         item.getAclJson(), currentUserId, currentTeamId)) {
                     kept.add(hit);
                 } else {

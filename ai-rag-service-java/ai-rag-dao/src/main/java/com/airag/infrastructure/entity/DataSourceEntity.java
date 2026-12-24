@@ -11,7 +11,11 @@ public class DataSourceEntity {
     @TableId(value = "id", type = IdType.ASSIGN_ID)
     private Long id;
     private String sourceName;
-    private SourceType sourceType;
+    /**
+     * 连接器类型 code（开放字符串，不再限定内置枚举）：内置 feishu/confluence/url_import，
+     * 也允许扩展连接器自定义 type（如 my_source），同步/检索链路按字符串透传。
+     */
+    private String sourceType;
     private Long kbId;
     private String configJson;
     private String syncMode;
@@ -22,8 +26,12 @@ public class DataSourceEntity {
     public void setId(Long id) { this.id = id; }
     public String getSourceName() { return sourceName; }
     public void setSourceName(String sourceName) { this.sourceName = sourceName; }
-    public SourceType getSourceType() { return sourceType; }
-    public void setSourceType(SourceType sourceType) { this.sourceType = sourceType; }
+    public String getSourceType() { return sourceType; }
+    public void setSourceType(String sourceType) { this.sourceType = sourceType; }
+    /** 兼容旧调用：允许仍以枚举赋值。 */
+    public void setSourceType(SourceType sourceType) {
+        this.sourceType = sourceType == null ? null : sourceType.getCode();
+    }
     public Long getKbId() { return kbId; }
     public void setKbId(Long kbId) { this.kbId = kbId; }
     public String getConfigJson() { return configJson; }

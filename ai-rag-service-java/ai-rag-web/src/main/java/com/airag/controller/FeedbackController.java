@@ -2,6 +2,7 @@ package com.airag.controller;
 
 import com.airag.common.response.ApiResponse;
 import com.airag.common.response.PageVO;
+import com.airag.application.governance.FeedbackTicketBridge;
 import com.airag.common.trace.TraceIdHolder;
 import com.airag.common.constant.ErrorCodes;
 import com.airag.common.exception.BizException;
@@ -52,19 +53,22 @@ public class FeedbackController {
     private final EvalDomainService evalDomainService;
     private final AgentObservability observability;
     private final FeedbackRoutingService feedbackRoutingService;
+    private final FeedbackTicketBridge feedbackTicketBridge;
 
     public FeedbackController(FeedbackLogRepository feedbackLogRepository,
                               QueryLogRepository queryLogRepository,
                               UnifiedIdentityProvider unifiedIdentityProvider,
                               EvalDomainService evalDomainService,
                               AgentObservability observability,
-                              FeedbackRoutingService feedbackRoutingService) {
+                              FeedbackRoutingService feedbackRoutingService,
+                              FeedbackTicketBridge feedbackTicketBridge) {
         this.feedbackLogRepository = feedbackLogRepository;
         this.queryLogRepository = queryLogRepository;
         this.unifiedIdentityProvider = unifiedIdentityProvider;
         this.evalDomainService = evalDomainService;
         this.observability = observability;
         this.feedbackRoutingService = feedbackRoutingService;
+        this.feedbackTicketBridge = feedbackTicketBridge;
     }
 
     /**
@@ -84,6 +88,7 @@ public class FeedbackController {
         if (existing != null) {
             // 幂等：相同绑定直接返回既有记录（点赞/点踩重复点击不重复入库）
             feedbackRoutingService.enrich(existing);
+            feedbackTicketBridge.onFeedbackSubmitted(existing);
             return ApiResponse.success(existing, TraceIdHolder.getOrCreate());
         }
 
@@ -101,6 +106,7 @@ public class FeedbackController {
                 feedbackLogRepository.save(oppositeLog);
                 publishScore(queryLog, type, request.getCategory());
                 feedbackRoutingService.enrich(oppositeLog);
+                feedbackTicketBridge.onFeedbackSubmitted(oppositeLog);
                 LOGGER.info("【反馈】互斥切换反馈类型 | queryLogId={} | itemId={} | userId={} | type={}",
                         request.getQueryLogId(), itemId, userId, type.getCode());
                 return ApiResponse.success(oppositeLog, TraceIdHolder.getOrCreate());
@@ -119,6 +125,7 @@ public class FeedbackController {
         feedbackLogRepository.save(log);
         publishScore(queryLog, type, request.getCategory());
         feedbackRoutingService.enrich(log);
+        feedbackTicketBridge.onFeedbackSubmitted(log);
         LOGGER.info("【反馈】反馈已保存 | feedbackId={} | queryLogId={} | itemId={} | category={}",
                 log.getId(), request.getQueryLogId(), itemId, log.getCategory());
         return ApiResponse.success(log, TraceIdHolder.getOrCreate());

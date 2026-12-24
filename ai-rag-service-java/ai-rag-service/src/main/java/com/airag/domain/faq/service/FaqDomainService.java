@@ -49,6 +49,7 @@ public class FaqDomainService {
         FaqEntity entity = new FaqEntity();
         entity.setKbId(command.getKbId());
         entity.setItemId(command.getItemId());
+        entity.setTeamId(command.getTeamId());
         entity.setQuestion(command.getQuestion());
         entity.setQuestionAlias(normalizeJsonList(command.getQuestionAlias()));
         entity.setNegativeQuestions(normalizeJsonList(command.getNegativeQuestions()));
@@ -66,6 +67,7 @@ public class FaqDomainService {
         entity.setStatus("active");
         entity.setIsDeleted(0);
         entity.setCreatedBy(command.getCreatedBy());
+        entity.setOwnerId(command.getCreatedBy());
         FaqEntity saved = faqRepository.save(entity);
         LOGGER.info("【FAQ】FAQ已创建 | faqId={} | kbId={}", saved.getId(), saved.getKbId());
         return toVO(saved);

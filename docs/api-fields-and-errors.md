@@ -640,7 +640,7 @@
 | `snippet` | string | chunk 正文片段 |
 | `chunkType` | string | chunk 类型：`text` / `table` / `code` / `faq` / `image` |
 | `knowledgeType` | string | 知识类型：`document` / `faq` / `guide` |
-| `sourceType` | string | 来源类型：`upload` / `manual_input` / `feishu` / `jira` / `api_push` |
+| `sourceType` | string | 来源类型：`upload` / `manual_input` / `feishu` / `confluence` / `url_import` / `api_push` 及扩展连接器类型 |
 | `sourceUrl` | string | 原始文件链接 |
 | `sourceRef` | string | 外部引用编号 |
 | `sourcePage` | integer | 来源页码（PDF 等） |
@@ -988,7 +988,6 @@ MCP 对外建议保持 snake_case 或工具侧标准字段，但进入内部应�
 - `upload_file`
 - `manual_input`
 - `feishu_sync`
-- `jira_sync`
 - `wiki_sync`
 - `api_push`
 - `url_import`：单个公开 URL 的受控服务端导入；规范化 URL 为 sourceRef，正文 hash 用于幂等与版本更新。

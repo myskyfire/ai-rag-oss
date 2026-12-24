@@ -237,4 +237,28 @@ class DataSourceUseCaseTest {
         verify(sourceSyncRunRepository).insert(any(SourceSyncRunEntity.class));
         verify(sourceSyncRunRepository).bindTaskCode(500L, "TASK_SYNC_1_ABC");
     }
+
+    @Test
+    void shouldCreateApiPushDataSourceThroughBuiltinDescriptor() {
+        when(dataSourceRepository.save(any(DataSourceEntity.class))).thenAnswer(inv -> {
+            DataSourceEntity entity = inv.getArgument(0);
+            entity.setId(88L);
+            return entity;
+        });
+        com.airag.domain.datasource.dto.CreateDataSourceCommand command =
+            new com.airag.domain.datasource.dto.CreateDataSourceCommand();
+        command.setSourceType("api_push");
+        command.setSourceName("CRM 推送入口");
+        command.setKbId(101L);
+        command.setConfigJson("{}");
+
+        com.airag.domain.datasource.vo.DataSourceVO vo = service().create(command);
+
+        ArgumentCaptor<DataSourceEntity> captor = ArgumentCaptor.forClass(DataSourceEntity.class);
+        verify(dataSourceRepository).save(captor.capture());
+        assertEquals("api_push", captor.getValue().getSourceType());
+        assertEquals("active", captor.getValue().getStatus());
+        assertEquals("api_push", vo.getSourceType());
+        assertEquals("{}", vo.getConfigJson());
+    }
 }

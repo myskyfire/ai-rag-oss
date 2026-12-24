@@ -62,7 +62,7 @@ class SourceSyncPreviewUseCaseTest {
 
     @Test
     void 源端已无的条目生成删除候选() {
-        when(items.findActiveByKbIdAndSourceType(100L, SourceType.API_PUSH))
+        when(items.findActiveByKbIdAndSourceType(100L, "api_push"))
                 .thenReturn(List.of(item(1L, "a"), item(2L, "b"), item(3L, "c")));
 
         SourceSyncChangeSetEntity set = useCase.preview(1L, Set.of("a", "c"), true);
@@ -84,7 +84,7 @@ class SourceSyncPreviewUseCaseTest {
 
     @Test
     void 源端清单齐全时无删除候选() {
-        when(items.findActiveByKbIdAndSourceType(100L, SourceType.API_PUSH))
+        when(items.findActiveByKbIdAndSourceType(100L, "api_push"))
                 .thenReturn(List.of(item(1L, "a"), item(2L, "b")));
         SourceSyncChangeSetEntity set = useCase.preview(1L, Set.of("a", "b"), true);
         assertEquals(0, set.getDeletionCandidateCount());
@@ -92,7 +92,7 @@ class SourceSyncPreviewUseCaseTest {
 
     @Test
     void checksum基于排序后的refs与顺序无关() {
-        when(items.findActiveByKbIdAndSourceType(100L, SourceType.API_PUSH)).thenReturn(List.of());
+        when(items.findActiveByKbIdAndSourceType(100L, "api_push")).thenReturn(List.of());
         SourceSyncChangeSetEntity s1 = useCase.preview(1L, new java.util.LinkedHashSet<>(List.of("b", "a")), true);
         SourceSyncChangeSetEntity s2 = useCase.preview(1L, new java.util.LinkedHashSet<>(List.of("a", "b")), true);
         assertEquals(s1.getChecksum(), s2.getChecksum(), "refs 顺序不同但集合相同，checksum 应一致");

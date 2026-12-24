@@ -75,7 +75,7 @@ public class FaqQuestionUseCase {
                 payload.set("configSnapshot", new JSONObject());
             }
             // 沿用源条目的数据来源类型；为空时回退 UPLOAD
-            SourceType sourceType = item.getSourceType() != null ? item.getSourceType() : SourceType.UPLOAD;
+            String sourceType = item.getSourceType() != null ? item.getSourceType() : SourceType.UPLOAD.getCode();
             taskRepository.saveTask(taskCode, TaskType.CHUNK_QUESTION, TaskStatus.PENDING,
                     itemId, item.getFileId(), sourceType, payload.toString());
             LOGGER.info("【问题生成】已派生旁路任务 | itemId={} | kbId={} | maxQuestions={}",

@@ -100,6 +100,14 @@ public class KnowledgeItemDomainService {
     private DocumentPreScanService preScanService;
     private ItemScanReportRepository scanReportRepository;
 
+    /** 当前操作人解析依赖：可选注入，缺席时回退 Sa-Token 登录态（兼容既有单测直接 new）。 */
+    private com.airag.common.auth.CurrentIdentityProvider currentIdentityProvider;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setCurrentIdentityProvider(com.airag.common.auth.CurrentIdentityProvider currentIdentityProvider) {
+        this.currentIdentityProvider = currentIdentityProvider;
+    }
+
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setPreScanService(DocumentPreScanService preScanService) {
         this.preScanService = preScanService;
@@ -288,6 +296,11 @@ public class KnowledgeItemDomainService {
         if (uploaderId != null) {
             record.put("createdBy", uploaderId);
         }
+        // V2 归属：团队 ID 冗余落 kb_item.team_id，供待审列表与权限过滤直接命中索引
+        Long ownerTeamId = resolveKbTeamId(command.getKbId());
+        if (ownerTeamId != null) {
+            record.put("teamId", ownerTeamId);
+        }
         // V2 审批判态：按 (团队, 上传者角色, 预审扫描裁决) 决定初始态，不信任前端传参
         record.put("reviewStatus", resolveReviewStatus(command.getKbId(), scanVerdict));
 
@@ -395,7 +408,7 @@ public class KnowledgeItemDomainService {
                     TaskStatus.PENDING,
                     itemId,
                     fileId,
-                    SourceType.fromCode(command.getSourceType() == null ? "upload" : command.getSourceType()),
+                    command.getSourceType() == null ? "upload" : command.getSourceType(),
                     payload
                 );
                 try {
@@ -498,7 +511,8 @@ public class KnowledgeItemDomainService {
 
         // v1.37: 外部 ID（sourceRef / docKey）是身份；未带 ID 时服务端生成并回传。
         String effectiveSourceType = command.getSourceType() == null ? "api_push" : command.getSourceType();
-        SourceType srcType = SourceType.fromCode(effectiveSourceType);
+        // 开放化：sourceType 直接使用字符串，不要求属于内置枚举（支持扩展连接器自定义类型）
+        String srcType = effectiveSourceType;
         String sourceRef = DocumentKeys.normalize(command.getSourceRef());
         String docKey = sourceRef.isEmpty()
             ? DocumentKeys.generate(DocumentKeys.SCOPE_API_PUSH) : sourceRef;
@@ -614,7 +628,7 @@ public class KnowledgeItemDomainService {
                     sourceRef, null, command.getItemTitle(), null, newVersion, effectiveAt);
                 TaskEntity taskEntity = taskRepository.saveTask(
                     taskCode, TaskType.PARSE, TaskStatus.PENDING, existing.getId(), null,
-                    SourceType.fromCode(effectiveSourceType), payload);
+                    effectiveSourceType, payload);
 
                 try {
                     outboxEventRepository.insertEvent("item_updated", existing.getId(), payload, taskCode);
@@ -678,6 +692,15 @@ public class KnowledgeItemDomainService {
         record.put("parentId", command.getParentId() != null ? command.getParentId() : 0L);
         // V1.4 审批判态：按 (团队, 上传者角色) 决定初始态，不信任前端传参
         record.put("reviewStatus", resolveReviewStatus(command.getKbId()));
+        // V2 归属：团队 ID + 创建者落库（文本/API/MCP/导入创建统一从此处写入）
+        Long ownerTeamId = resolveKbTeamId(command.getKbId());
+        if (ownerTeamId != null) {
+            record.put("teamId", ownerTeamId);
+        }
+        Long creatorId = resolveCurrentUserId();
+        if (creatorId != null) {
+            record.put("createdBy", creatorId);
+        }
         record.put("objectKey", objectKey);
         // v1.9: 存储 contentHash 用于外部更新场景的增量检测
         record.put("contentHash", fileHash);
@@ -771,7 +794,7 @@ public class KnowledgeItemDomainService {
             docKey, null, command.getItemTitle(), null);
         TaskEntity taskEntity = taskRepository.saveTask(
             taskCode, TaskType.PARSE, TaskStatus.PENDING, itemId, null,
-            SourceType.fromCode(effectiveSourceType), payload);
+            effectiveSourceType, payload);
 
         try {
             outboxEventRepository.insertEvent("item_created", itemId, payload, taskCode);
@@ -853,7 +876,7 @@ public class KnowledgeItemDomainService {
             // CAS 仅对 published 生效：admin 豁免/已在审批中的条目不受影响。
             // bypassed=true 表示管理员/超管豁免（与上传判态一致），不打断；普通成员才打回待审
             // 排期版本不改审批态：旧版本仍生效，整条打回 in_review 会让旧版本一起从检索消失。
-            if (!scheduled && !reviewPolicyService.resolveInitialStatus(existing.getTeamId()).bypassed()) {
+            if (!scheduled && !reviewPolicyService.resolveInitialStatus(resolveItemTeamId(existing)).bypassed()) {
                 int rows = knowledgeItemRepository.updateReviewStatus(itemId,
                         ReviewStatus.PUBLISHED.getCode(), ReviewStatus.IN_REVIEW.getCode(),
                         null, "文件内容更新，重新进入审批", null);
@@ -874,7 +897,7 @@ public class KnowledgeItemDomainService {
                 knowledgeItemRepository.saveVersion(itemId, "v" + newVersion, existing.getFileId(),
                     "文件替换更新", fileHash, mergedConfig);
             }
-            String srcType = existing.getSourceType() != null ? existing.getSourceType().getCode() : "api_push";
+            String srcType = existing.getSourceType() != null ? existing.getSourceType() : "api_push";
             String payload = buildTaskPayload(existing.getKbId(), itemId, existing.getFileId(),
                 objectKey, deriveParseMode(objectKey), mergedConfig,
                 existing.getKnowledgeType(), srcType,
@@ -882,7 +905,7 @@ public class KnowledgeItemDomainService {
             String taskCode = "TASK_ITEM_" + itemId + "_" + IdUtil.fastSimpleUUID().substring(0, 8).toUpperCase();
             TaskEntity taskEntity = taskRepository.saveTask(
                 taskCode, TaskType.PARSE, TaskStatus.PENDING, itemId, existing.getFileId(),
-                SourceType.fromCode(srcType), payload);
+                srcType, payload);
             triggerPythonTaskByObjectKey(taskEntity, objectKey,
                 existing.getKnowledgeType(), srcType);
         }
@@ -1004,8 +1027,8 @@ public class KnowledgeItemDomainService {
      * @param currentRefs    外部系统当前返回的 sourceRef 集合（null 或空表示跳过补偿）
      * @return 被软删除的 itemId 列表（可能为空列表）
      */
-    public List<Long> reconcileExternalItems(Long kbId, SourceType sourceType, Set<String> currentRefs) {
-        if (kbId == null || sourceType == null || currentRefs == null || currentRefs.isEmpty()) {
+    public List<Long> reconcileExternalItems(Long kbId, String sourceType, Set<String> currentRefs) {
+        if (kbId == null || sourceType == null || sourceType.isBlank() || currentRefs == null || currentRefs.isEmpty()) {
             LOGGER.info("External reconcile skipped: kbId={}, sourceType={}, currentRefs size={}",
                 kbId, sourceType, currentRefs != null ? currentRefs.size() : 0);
             return new ArrayList<>();
@@ -1035,8 +1058,13 @@ public class KnowledgeItemDomainService {
         }
 
         LOGGER.info("External reconcile complete: kbId={}, sourceType={}, total={}, deleted={}",
-            kbId, sourceType.getCode(), dbItems.size(), deletedIds.size());
+            kbId, sourceType, dbItems.size(), deletedIds.size());
         return deletedIds;
+    }
+
+    /** 兼容旧调用：枚举入参转 code 后委托字符串重载。 */
+    public List<Long> reconcileExternalItems(Long kbId, SourceType sourceType, Set<String> currentRefs) {
+        return reconcileExternalItems(kbId, sourceType == null ? null : sourceType.getCode(), currentRefs);
     }
 
     /**
@@ -1191,7 +1219,7 @@ public class KnowledgeItemDomainService {
         KnowledgeItemEntity item = knowledgeItemRepository.findById(taskEntity.getItemId());
         if (item != null) {
             String objectKey = KnowledgeItemConverter.toDetail(item, knowledgeItemRepository.findFileAsset(item.getFileId())).getObjectKey();
-            String srcType = item.getSourceType() != null ? item.getSourceType().getCode() : null;
+            String srcType = item.getSourceType();
             triggerPythonTaskByObjectKey(taskEntity, objectKey, item.getKnowledgeType(), srcType);
         }
         TaskEntity updated = taskRepository.findByCode(taskCode);
@@ -1256,7 +1284,7 @@ public class KnowledgeItemDomainService {
         KnowledgeItemDetailVO detail = KnowledgeItemConverter.toDetail(
             item, knowledgeItemRepository.findFileAsset(item.getFileId()));
         String objectKey = detail == null ? null : detail.getObjectKey();
-        String sourceTypeCode = item.getSourceType() == null ? "upload" : item.getSourceType().getCode();
+        String sourceTypeCode = item.getSourceType() == null ? "upload" : item.getSourceType();
         String kbBaseConfig = knowledgeBaseRepository.getConfigSnapshot(item.getKbId());
         String itemPreset = getItemPresetTemplate(itemId);
         String mergedConfig = mergeRuntimeConfig(kbBaseConfig, itemPreset);
@@ -1267,7 +1295,7 @@ public class KnowledgeItemDomainService {
             item.getSourceRef(), null, item.getTitle(), null);
         TaskEntity task = taskRepository.saveTask(
             taskCode, TaskType.PARSE, TaskStatus.PENDING, itemId, item.getFileId(),
-            SourceType.fromCode(sourceTypeCode), payload);
+            sourceTypeCode, payload);
         try {
             outboxEventRepository.insertEvent("item_created", itemId, payload, taskCode);
         } catch (Exception e) {
@@ -1349,6 +1377,9 @@ public class KnowledgeItemDomainService {
             payload.set("configSnapshot", JSONUtil.parseObj(configJson));
         }
         if (kbId != null) payload.set("kbId", kbId);
+        // V2 归属：团队 ID 随任务下发，Python 入库写 kb_item_chunk.team_id 及向量/全文索引 payload
+        Long teamId = resolveKbTeamId(kbId);
+        if (teamId != null) payload.set("teamId", teamId);
         if (itemId != null) payload.set("itemId", itemId);
         if (fileId != null) payload.set("fileId", fileId);
         if (objectKey != null) payload.set("objectKey", objectKey);
@@ -1626,7 +1657,7 @@ public class KnowledgeItemDomainService {
         }
         KnowledgeItemDetailVO detail = KnowledgeItemConverter.toDetail(item, knowledgeItemRepository.findFileAsset(item.getFileId()));
         triggerPythonTaskByObjectKey(task, detail.getObjectKey(), item.getKnowledgeType(),
-            item.getSourceType() != null ? item.getSourceType().getCode() : null);
+            item.getSourceType());
 
         AsyncTaskRefVO taskRef = new AsyncTaskRefVO();
         taskRef.setTaskId(task.getId());
@@ -1969,12 +2000,26 @@ public class KnowledgeItemDomainService {
 
     /**
      * 解析当前操作人 userId（无登录上下文时返回 null）。
+     *
+     * <p>优先走 {@code CurrentIdentityProvider}（同时支持内部登录会话与跨系统 Bearer 调用，
+     * 且对 admin 配置账号等非数字 userId 安全）；不可用时再回退 Sa-Token 登录态，
+     * 兼容登录 ID 经 Redis 反序列化后为字符串（数字串）的情况。</p>
      */
     private Long resolveCurrentUserId() {
         try {
+            Long fromIdentity = currentIdentityProvider == null ? null : currentIdentityProvider.getCurrentUserId();
+            if (fromIdentity != null) {
+                return fromIdentity;
+            }
             cn.dev33.satoken.stp.StpUtil.checkLogin();
             Object id = cn.dev33.satoken.stp.StpUtil.getLoginId();
-            return id instanceof Number ? ((Number) id).longValue() : null;
+            if (id instanceof Number) {
+                return ((Number) id).longValue();
+            }
+            if (id instanceof String str && !str.isBlank()) {
+                return Long.parseLong(str.trim());
+            }
+            return null;
         } catch (Exception e) {
             return null;
         }
@@ -2235,6 +2280,10 @@ public class KnowledgeItemDomainService {
         }
         KnowledgeItemEntity entity = new KnowledgeItemEntity();
         entity.setKbId(kbId);
+        entity.setTeamId(resolveKbTeamId(kbId));
+        Long creatorId = resolveCurrentUserId();
+        entity.setCreatedBy(creatorId);
+        entity.setOwnerId(creatorId);
         entity.setTitle(name);
         entity.setKnowledgeType("folder");
         entity.setIngestMode("none");
@@ -2276,13 +2325,29 @@ public class KnowledgeItemDomainService {
         return resolveReviewStatus(kbId, ScanVerdict.CLEAN);
     }
 
+    /** 取知识库所属团队（冗余归属字段的唯一权威来源）。 */
+    private Long resolveKbTeamId(Long kbId) {
+        if (kbId == null) {
+            return null;
+        }
+        com.airag.infrastructure.entity.KnowledgeBaseEntity kb = knowledgeBaseRepository.findById(kbId);
+        return kb == null ? null : kb.getTeamId();
+    }
+
+    /** 取条目所属团队：优先条目自身冗余 team_id，缺失时回查知识库归属。 */
+    private Long resolveItemTeamId(KnowledgeItemEntity item) {
+        if (item == null) {
+            return null;
+        }
+        if (item.getTeamId() != null) {
+            return item.getTeamId();
+        }
+        return resolveKbTeamId(item.getKbId());
+    }
+
     /** 根据团队、上传者角色与预审扫描裁决，计算新条目的初始审批态（V2）。 */
     private String resolveReviewStatus(Long kbId, ScanVerdict verdict) {
-        Long teamId = null;
-        if (kbId != null) {
-            com.airag.infrastructure.entity.KnowledgeBaseEntity kb = knowledgeBaseRepository.findById(kbId);
-            teamId = kb == null ? null : kb.getTeamId();
-        }
+        Long teamId = resolveKbTeamId(kbId);
         TeamReviewPolicyService.InitialStatus initial = reviewPolicyService.resolveInitialStatus(teamId, verdict);
         LOGGER.info("【审批判态】新条目 | kbId={} | teamId={} | verdict={} | reviewStatus={} | bypassed={} | role={}",
                 kbId, teamId, verdict, initial.reviewStatus(), initial.bypassed(),
@@ -2295,11 +2360,7 @@ public class KnowledgeItemDomainService {
         if (itemId == null || !ReviewStatus.PUBLISHED.getCode().equals(reviewStatus)) {
             return;
         }
-        Long teamId = null;
-        if (kbId != null) {
-            com.airag.infrastructure.entity.KnowledgeBaseEntity kb = knowledgeBaseRepository.findById(kbId);
-            teamId = kb == null ? null : kb.getTeamId();
-        }
+        Long teamId = resolveKbTeamId(kbId);
         TeamReviewPolicyService.InitialStatus initial = reviewPolicyService.resolveInitialStatus(teamId);
         if (!initial.bypassed()) {
             return;

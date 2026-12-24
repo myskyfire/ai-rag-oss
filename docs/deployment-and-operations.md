@@ -62,7 +62,7 @@
 - Reranker 服务
 - LLM 服务（一期预留）
 - 飞书接口
-- Jira 接口
+- Confluence 接口
 
 ---
 
@@ -172,7 +172,7 @@
 - [ ] Embedding 服务可访问
 - [ ] Reranker 服务可访问
 - [ ] 飞书接口可访问
-- [ ] Jira 接口可访问
+- [ ] Confluence 接口可访问
 
 ---
 

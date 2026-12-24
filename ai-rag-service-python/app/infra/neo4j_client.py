@@ -1964,6 +1964,38 @@ class Neo4jClient:
         )
         return result
 
+    async def list_entity_names(
+        self, kb_id: str, *, keyword: str = "", limit: int = 50,
+    ) -> list[dict]:
+        """列出知识库中的实体名（自动抽取 + 声明式），供前端预设问法补全。"""
+        if not self._settings.enabled:
+            return []
+        term = (keyword or "").strip().lower()
+        statements = [
+            ("inferred", "MATCH (e:Entity {kb_id: $kb_id}) "
+                         "WHERE $term = '' OR toLower(coalesce(e.name, '')) CONTAINS $term "
+                         "RETURN DISTINCT e.name AS name, e.type AS type LIMIT $limit"),
+            ("declared", "MATCH (e:DeclaredEntity {kb_id: $kb_id}) "
+                         "WHERE $term = '' OR toLower(coalesce(e.name, '')) CONTAINS $term "
+                         "RETURN DISTINCT e.name AS name, e.external_type AS type LIMIT $limit"),
+        ]
+        merged: dict[str, dict] = {}
+        driver = await self._get_driver()
+        async with driver.session(database=self._settings.database) as session:
+            for source_kind, stmt in statements:
+                result = await session.run(stmt, kb_id=kb_id, term=term, limit=limit)
+                async for record in result:
+                    name = record.get("name")
+                    if not name:
+                        continue
+                    if name not in merged:
+                        merged[name] = {
+                            "name": name,
+                            "type": record.get("type") or "",
+                            "sourceKind": source_kind,
+                        }
+        return sorted(merged.values(), key=lambda item: item["name"])[:limit]
+
     async def full_graph(
         self,
         kb_id: str,

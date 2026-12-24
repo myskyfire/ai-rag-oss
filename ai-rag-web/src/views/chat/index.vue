@@ -35,6 +35,21 @@
           </div>
           <div class="message-content">
             <div class="message-text" v-html="renderMarkdown(msg.content)" />
+            <div v-if="msg.graphEvidence && msg.graphEvidence.relations && msg.graphEvidence.relations.length > 0" class="message-graph-evidence">
+              <div class="refs-title">关系依据 <span class="graph-evidence-hint">自动抽取图参考线索，可点回原文核对</span></div>
+              <div v-for="(rel, i) in msg.graphEvidence.relations.slice(0, 5)" :key="i" class="graph-evidence-rel">
+                <span class="graph-evidence-node">{{ rel.source }}</span>
+                <span class="graph-evidence-edge">—[{{ rel.relation || "关联" }}]→</span>
+                <span class="graph-evidence-node">{{ rel.target }}</span>
+              </div>
+              <div v-if="msg.graphEvidence.hits && msg.graphEvidence.hits.length > 0" class="graph-evidence-hits">
+                <span v-for="(hit, i) in msg.graphEvidence.hits.slice(0, 3)" :key="i">
+                  <a v-if="hit.sourceUrl" :href="hit.sourceUrl" target="_blank" rel="noopener">{{ hit.itemTitle || hit.title || "原文" }}</a>
+                  <span v-else>{{ hit.itemTitle || hit.title || "原文" }}</span>
+                  <span v-if="i < Math.min(msg.graphEvidence.hits.length, 3) - 1"> · </span>
+                </span>
+              </div>
+            </div>
             <div v-if="msg.references && msg.references.length > 0" class="message-refs">
               <div class="refs-title">来源文档</div>
               <div v-for="(ref, i) in msg.references" :key="i" class="ref-item">
@@ -313,6 +328,7 @@ const loadingSessions = ref(false);
 const loadingMessages = ref(false);
 const creatingSession = ref(false);
 const streamingRefs = ref([]);
+const streamingGraphEvidence = ref(null);
 const toolStatus = ref("");    // 当前工具调用状态文本
 
 // 模型选择
@@ -711,6 +727,7 @@ function sendImageQaMessage() {
   streamingText.value = "";
   thinking.value = true;
   streamingRefs.value = [];
+  streamingGraphEvidence.value = null;
   scrollToBottom();
 
   const baseUrl = window._env_ && window._env_.BASE_API ? window._env_.BASE_API : "";
@@ -922,6 +939,9 @@ function handleSseEvent(eventType, dataStr) {
       case "references":
         streamingRefs.value = data.hits || [];
         break;
+      case "graph_evidence":
+        streamingGraphEvidence.value = data;
+        break;
       case "title":
         applySessionTitle(data.title);
         break;
@@ -968,6 +988,7 @@ function finishStream() {
     role: "assistant",
     content: finalText,
     references: imageQaMode.value ? [] : (refs || []),
+    graphEvidence: imageQaMode.value ? null : streamingGraphEvidence.value,
     seq: messages.value.length + 1,
   };
   messages.value.push(assistantMsg);
@@ -992,6 +1013,7 @@ function stopStreaming() {
   thinkingText.value = "检索中…";
   toolStatus.value = "";
   streamingRefs.value = [];
+  streamingGraphEvidence.value = null;
 }
 
 // 会话标题由后端下发：首句占位（placeholder）-> LLM 改写（generated）
@@ -1340,6 +1362,48 @@ function parseReferences(refsJson) {
 
 .user .message-content :deep(code) {
   background: rgba(255, 255, 255, 0.2);
+}
+
+.message-graph-evidence {
+  margin-top: 10px;
+  padding: 8px 10px;
+  background: rgba(47, 107, 82, 0.06);
+  border-left: 3px solid var(--brand-primary, #2f6b52);
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.graph-evidence-hint {
+  margin-left: 8px;
+  font-weight: normal;
+  color: #888;
+}
+
+.graph-evidence-rel {
+  margin: 3px 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.graph-evidence-node {
+  font-weight: 600;
+  color: #333;
+}
+
+.graph-evidence-edge {
+  color: var(--brand-primary, #2f6b52);
+}
+
+.graph-evidence-hits {
+  margin-top: 6px;
+  color: #666;
+}
+
+.graph-evidence-hits a {
+  color: var(--brand-primary, #2f6b52);
+  text-decoration: none;
 }
 
 .message-refs {

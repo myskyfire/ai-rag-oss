@@ -1,11 +1,13 @@
 import { flushPromises, mount } from "@vue/test-utils";
+import { nextTick } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const graphQuery = vi.hoisted(() => vi.fn());
+const getGraphEntityNames = vi.hoisted(() => vi.fn());
 const push = vi.hoisted(() => vi.fn());
-const message = vi.hoisted(() => ({ warning: vi.fn(), error: vi.fn() }));
+const message = vi.hoisted(() => ({ warning: vi.fn(), info: vi.fn(), error: vi.fn() }));
 
-vi.mock("@/api", () => ({ graphQuery }));
+vi.mock("@/api", () => ({ graphQuery, getGraphEntityNames }));
 vi.mock("vue-router", () => ({
   useRoute: () => ({ params: { kbId: "101" } }),
   useRouter: () => ({ push }),
@@ -46,13 +48,28 @@ function mountPage() {
   return mount(GraphQuery, { global: { stubs } });
 }
 
-function fillRequiredDeclaredFields(wrapper) {
+function textInput(wrapper) {
+  return wrapper.findAll("input").find(input => !["checkbox", "number"].includes(input.attributes("type")));
+}
+
+function fillQuestion(wrapper, question = "订单查询改动影响什么") {
   const textarea = wrapper.find("textarea");
-  textarea.element.value = "订单查询改动影响什么";
+  textarea.element.value = question;
   textarea.trigger("input");
-  const sourceNamespace = wrapper.findAll("input").find(input => input.attributes("type") !== "checkbox");
-  sourceNamespace.element.value = "points-prd";
-  sourceNamespace.trigger("input");
+}
+
+async function selectSourceKind(wrapper, value) {
+  // select[0] 选实体，[1] 分析目标，[2] 查看角度，[3] 图谱来源，[4] 结果模式
+  await wrapper.findAll("select")[3].setValue(value);
+  await nextTick();
+}
+
+async function fillRequiredDeclaredFields(wrapper) {
+  fillQuestion(wrapper);
+  await selectSourceKind(wrapper, "declared");
+  const namespace = textInput(wrapper);
+  namespace.element.value = "points-prd";
+  namespace.trigger("input");
 }
 
 function declaredPartition() {
@@ -81,18 +98,42 @@ function declaredPartition() {
   };
 }
 
-describe("图谱分析工作台", () => {
+describe("知识图谱关系分析工作台", () => {
   beforeEach(() => {
     graphQuery.mockReset();
+    getGraphEntityNames.mockReset();
     push.mockReset();
     message.warning.mockReset();
     message.error.mockReset();
+    getGraphEntityNames.mockResolvedValue({ data: { data: { entities: [{ name: "订单服务", type: "Service", sourceKind: "declared" }] } } });
   });
 
-  it("在声明式模式发送所有受控字段和声明式筛选", async () => {
+  it("加载实体补全，并在缺省来源时交由服务端自动选源", async () => {
+    graphQuery.mockResolvedValue({ data: { data: { plan: { sourceKind: "inferred" } } } });
+    const wrapper = mountPage();
+    await flushPromises();
+    expect(getGraphEntityNames).toHaveBeenCalledWith("101", "");
+    expect(wrapper.findAll("select")[0].text()).toContain("订单服务");
+
+    fillQuestion(wrapper, "订单查询有什么关联");
+    await wrapper.findAll("button").find(button => button.text() === "开始分析").trigger("click");
+    await flushPromises();
+
+    expect(graphQuery.mock.calls[0][0]).not.toHaveProperty("sourceKind");
+    expect(graphQuery.mock.calls[0][0]).not.toHaveProperty("sourceNamespace");
+    expect(graphQuery.mock.calls[0][0]).toMatchObject({
+      query: "订单查询有什么关联",
+      kbId: "101",
+      analysisGoal: "related_history",
+      audienceRole: "general",
+      mode: "hybrid",
+    });
+  });
+
+  it("显式声明式模式发送所有受控字段和声明式筛选", async () => {
     graphQuery.mockResolvedValue({ data: { data: { plan: { sourceKind: "declared" } } } });
     const wrapper = mountPage();
-    fillRequiredDeclaredFields(wrapper);
+    await fillRequiredDeclaredFields(wrapper);
 
     await wrapper.findAll("button").find(button => button.text() === "开始分析").trigger("click");
     await flushPromises();
@@ -102,9 +143,9 @@ describe("图谱分析工作台", () => {
       kbId: "101",
       sourceKind: "declared",
       sourceNamespace: "points-prd",
-      analysisGoal: "impact_range",
+      analysisGoal: "related_history",
       audienceRole: "general",
-      mode: "graph_only",
+      mode: "hybrid",
       needAnswer: true,
       needEvidence: true,
       maxHops: 2,
@@ -119,10 +160,8 @@ describe("图谱分析工作台", () => {
   it("自动抽取图不要求或发送声明式命名空间和关系筛选", async () => {
     graphQuery.mockResolvedValue({ data: { data: { plan: { sourceKind: "inferred" } } } });
     const wrapper = mountPage();
-    const textarea = wrapper.find("textarea");
-    textarea.element.value = "订单查询有什么关联";
-    await textarea.trigger("input");
-    await wrapper.findAll("select")[2].setValue("inferred");
+    fillQuestion(wrapper, "订单查询有什么关联");
+    await selectSourceKind(wrapper, "inferred");
 
     await wrapper.findAll("button").find(button => button.text() === "开始分析").trigger("click");
     await flushPromises();
@@ -135,15 +174,14 @@ describe("图谱分析工作台", () => {
     expect(graphQuery.mock.calls[0][0]).not.toHaveProperty("allowedRelations");
   });
 
-  it("缺少必填问题或声明来源时阻止调用", async () => {
+  it("缺少必填问题或显式声明来源命名空间时阻止调用", async () => {
     const wrapper = mountPage();
     await wrapper.findAll("button").find(button => button.text() === "开始分析").trigger("click");
     expect(message.warning).toHaveBeenCalledWith("请输入图谱问题或待分析文本");
     expect(graphQuery).not.toHaveBeenCalled();
 
-    const textarea = wrapper.find("textarea");
-    textarea.element.value = "待分析问题";
-    await textarea.trigger("input");
+    fillQuestion(wrapper, "待分析问题");
+    await selectSourceKind(wrapper, "declared");
     await wrapper.findAll("button").find(button => button.text() === "开始分析").trigger("click");
     expect(message.warning).toHaveBeenCalledWith("声明式关系图必须填写来源命名空间");
     expect(graphQuery).not.toHaveBeenCalled();
@@ -173,14 +211,14 @@ describe("图谱分析工作台", () => {
       },
     });
     const wrapper = mountPage();
-    fillRequiredDeclaredFields(wrapper);
-    await wrapper.findAll("select")[2].setValue("all");
+    await fillRequiredDeclaredFields(wrapper);
+    await selectSourceKind(wrapper, "all");
     await wrapper.findAll("button").find(button => button.text() === "开始分析").trigger("click");
     await flushPromises();
 
     const text = wrapper.text();
-    expect(text).toContain("声明式确认与影响复核");
-    expect(text).toContain("自动抽取图参考线索");
+    expect(text).toContain("已核实关系");
+    expect(text).toContain("参考线索（自动抽取）");
     expect(text).toContain("不能视为声明式确认关系或确认影响");
     expect(text).toContain("未锚定的声明式记录仅用于来源追踪");
     expect(text).toContain("来源：declared");
@@ -188,7 +226,7 @@ describe("图谱分析工作台", () => {
     expect(text).toContain("来源引用：points-prd/story-1");
     expect(text).toContain("版本/状态：v1 / synced");
     expect(text).toContain("路径实体：story-1 → acceptance-1");
-    expect(text).toContain("两者没有被合并为同一张图或同一影响结论");
+    expect(text).toContain("来源由服务端根据知识库已有数据自动判断");
   });
 
   it("兼容旧的单来源顶层结果并按来源导航", async () => {
@@ -206,11 +244,11 @@ describe("图谱分析工作台", () => {
       },
     });
     const wrapper = mountPage();
-    fillRequiredDeclaredFields(wrapper);
+    await fillRequiredDeclaredFields(wrapper);
     await wrapper.findAll("button").find(button => button.text() === "开始分析").trigger("click");
     await flushPromises();
 
-    expect(wrapper.text()).toContain("声明式确认与影响复核");
+    expect(wrapper.text()).toContain("已核实关系");
     await wrapper.findAll("button").find(button => button.text() === "在图谱中查看").trigger("click");
     expect(push).toHaveBeenCalledWith({
       path: "/kb/101/graph",
@@ -243,14 +281,13 @@ describe("图谱分析工作台", () => {
       },
     });
     const wrapper = mountPage();
-    fillRequiredDeclaredFields(wrapper);
+    await fillRequiredDeclaredFields(wrapper);
 
     await wrapper.findAll("button").find(button => button.text() === "开始分析").trigger("click");
     await flushPromises();
     expect(wrapper.text()).toContain("已返回 1 个节点、1 条关系");
     expect(wrapper.text()).toContain("候选实体");
 
-    // 第二次分析：结果区块从 null → 数据 → null → 数据，覆盖此前 nextSibling 崩溃的卸载/重挂载路径
     graphQuery.mockResolvedValue({
       data: {
         data: {

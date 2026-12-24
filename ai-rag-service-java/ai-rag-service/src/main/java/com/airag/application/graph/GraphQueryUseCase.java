@@ -16,8 +16,10 @@ import com.airag.domain.search.vo.SearchHitVO;
 import com.airag.domain.search.vo.SearchResponse;
 import com.airag.framework.auth.service.PermissionHelper;
 import com.airag.infrastructure.entity.QueryLogEntity;
+import com.airag.infrastructure.entity.RelationshipSourceEntity;
 import com.airag.infrastructure.gateway.PythonServiceGateway;
 import com.airag.infrastructure.repository.QueryLogRepository;
+import com.airag.infrastructure.repository.RelationshipSourceRepository;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -29,6 +31,7 @@ import java.util.Map;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -59,6 +62,7 @@ public class GraphQueryUseCase {
     private final SearchUseCase searchUseCase;
     private final QueryLogRepository queryLogRepository;
     private final GraphImpactSummaryGenerator impactSummaryGenerator;
+    private final RelationshipSourceRepository relationshipSourceRepository;
 
     public GraphQueryUseCase(KnowledgeBaseQueryUseCase knowledgeBaseQueryUseCase,
                              PermissionCheckService permissionCheckService,
@@ -67,6 +71,19 @@ public class GraphQueryUseCase {
                              SearchUseCase searchUseCase,
                              QueryLogRepository queryLogRepository,
                              GraphImpactSummaryGenerator impactSummaryGenerator) {
+        this(knowledgeBaseQueryUseCase, permissionCheckService, permissionFilterService,
+                pythonServiceGateway, searchUseCase, queryLogRepository, impactSummaryGenerator, null);
+    }
+
+    @Autowired
+    public GraphQueryUseCase(KnowledgeBaseQueryUseCase knowledgeBaseQueryUseCase,
+                             PermissionCheckService permissionCheckService,
+                             SearchPermissionFilterService permissionFilterService,
+                             PythonServiceGateway pythonServiceGateway,
+                             SearchUseCase searchUseCase,
+                             QueryLogRepository queryLogRepository,
+                             GraphImpactSummaryGenerator impactSummaryGenerator,
+                             RelationshipSourceRepository relationshipSourceRepository) {
         this.knowledgeBaseQueryUseCase = knowledgeBaseQueryUseCase;
         this.permissionCheckService = permissionCheckService;
         this.permissionFilterService = permissionFilterService;
@@ -74,6 +91,7 @@ public class GraphQueryUseCase {
         this.searchUseCase = searchUseCase;
         this.queryLogRepository = queryLogRepository;
         this.impactSummaryGenerator = impactSummaryGenerator;
+        this.relationshipSourceRepository = relationshipSourceRepository;
     }
 
     public GraphQueryResponse query(GraphQueryCommand command) {
@@ -131,6 +149,19 @@ public class GraphQueryUseCase {
         } finally {
             saveAuditLog(request, response, startMs);
         }
+    }
+
+    /**
+     * 实体名补全：供前端图谱预设问法选择实体，复用图谱查询同一套授权与敏感库校验。
+     */
+    public List<Map<String, Object>> listEntityNames(Long kbId, String keyword) {
+        if (kbId == null) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, "kbId is required");
+        }
+        KnowledgeBaseDetailVO kb = knowledgeBaseQueryUseCase.get(kbId);
+        permissionCheckService.requireAccess("kb", kb.getId(), kb.getVisibilityScope(), kb.getTeamId(), kb.getOwnerId());
+        rejectSensitiveKnowledgeBase(kbId);
+        return pythonServiceGateway.graphEntityNames(String.valueOf(kbId), keyword);
     }
 
     private static String excerpt(String value) {
@@ -403,7 +434,19 @@ public class GraphQueryUseCase {
         if (command == null || command.getKbId() == null || !StringUtils.hasText(command.getQuery())) {
             throw new BizException(ErrorCodes.BAD_REQUEST, "query and kbId are required");
         }
-        String sourceKind = normalizeEnum(command.getSourceKind(), "declared", SOURCE_KINDS, "sourceKind");
+        String namespace = trimToNull(command.getSourceNamespace());
+        String sourceKind = normalizeEnum(command.getSourceKind(), null, SOURCE_KINDS, "sourceKind");
+        // 来源分级自动化：未显式指定 sourceKind 时，服务端自动优先已同步的声明式关系，
+        // 否则回退自动抽取图；显式传参的老调用方语义完全不变（对外契约只增不改）。
+        if (sourceKind == null) {
+            String declaredNamespace = resolveDeclaredNamespace(command.getKbId());
+            if (declaredNamespace != null) {
+                sourceKind = "declared";
+                namespace = declaredNamespace;
+            } else {
+                sourceKind = "inferred";
+            }
+        }
         String scope = normalizeEnum(command.getScope(), "knowledge_base", SCOPES, "scope");
         String analysisGoal = normalizeAnalysisGoal(command.getAnalysisGoal(), scope);
         if ("related_history".equals(scope) && !"related_history".equals(analysisGoal)) {
@@ -411,7 +454,6 @@ public class GraphQueryUseCase {
         }
         String mode = normalizeEnum(command.getMode(), "hybrid", MODES, "mode");
         String audienceRole = normalizeEnum(command.getAudienceRole(), "general", AUDIENCE_ROLES, "audienceRole");
-        String namespace = trimToNull(command.getSourceNamespace());
         if (("declared".equals(sourceKind) || "all".equals(sourceKind)) && namespace == null) {
             throw new BizException(ErrorCodes.BAD_REQUEST, "sourceNamespace is required for declared graph query");
         }
@@ -423,6 +465,26 @@ public class GraphQueryUseCase {
                 defaultValue(command.getMaxHops(), 2), defaultValue(command.getNodeLimit(), 100),
                 defaultValue(command.getEdgeLimit(), 200), defaultValue(command.getPathLimit(), 50),
                 defaultValue(command.getEvidenceLimit(), 20), normalizeRelations(command.getAllowedRelations()), policy);
+    }
+
+    /**
+     * 查找当前知识库最近一次同步成功的声明式关系来源命名空间；无则返回 null。
+     */
+    private String resolveDeclaredNamespace(Long kbId) {
+        if (relationshipSourceRepository == null || kbId == null) {
+            return null;
+        }
+        try {
+            for (RelationshipSourceEntity source : relationshipSourceRepository.findByKbId(kbId, null)) {
+                if ("success".equals(source.getStatus())
+                        && source.getSourceNamespace() != null && !source.getSourceNamespace().isBlank()) {
+                    return source.getSourceNamespace();
+                }
+            }
+        } catch (Exception e) {
+            LOGGER.warn("【图谱分析】自动解析声明式来源失败，回退自动抽取图 | kbId={}", kbId, e);
+        }
+        return null;
     }
 
     private static String normalizeAnalysisGoal(String value, String scope) {

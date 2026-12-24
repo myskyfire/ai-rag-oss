@@ -35,7 +35,7 @@
 平台还包含以下工程能力：
 
 - 个人空间私有；团队协作库按角色授权（拥有者 / 管理员 / 成员 / 只读），文档支持 ACL、密级与审批；多团队、多租户隔离。
-- 对外 HTTP API 与 MCP Server 供程序接入：覆盖检索、问答、知识库与文档管理、评测、事件回调；凭据用短效 Token 或范围受限的 API Key，调用身份由平台权威声明、权限按调用方收窄。Cursor、Claude Desktop 或自研 Agent 可直接接入；另支持 Webhook 与数据源连接器（飞书 / Confluence / Jira / URL 导入）。
+- 对外 HTTP API 与 MCP Server 供程序接入：覆盖检索、问答、知识库与文档管理、评测、事件回调；凭据用短效 Token 或范围受限的 API Key，调用身份由平台权威声明、权限按调用方收窄。Cursor、Claude Desktop 或自研 Agent 可直接接入；另支持 Webhook 与数据源连接器（飞书文档、Confluence 页面、网页 URL 导入，HTTP 推送型数据源）。
 - 数字员工可作为独立调用主体接入：支持委托与自主两种模式，身份由平台权威声明、调用方无法伪造，权限按委托人或显式配置的服务账号计算，不同数字员工之间会话与数据相互隔离，审计可追溯到具体执行主体。
 - 检索质量分析、评测数据集与门禁、任务失败重试与死信队列、操作审计、Langfuse 链路追踪。
 - 异步任务默认走数据库任务表，不依赖 MQ，轻量开箱；需要削峰、高吞吐或死信隔离时，一个开关即可切到 RabbitMQ，任务数据始终落库、切换不丢。Python 服务无状态，可多副本水平扩展。
@@ -145,7 +145,7 @@ cd ai-rag-web && npm ci && npm run build
 
 | 维度 | 实现 |
 |------|------|
-| 四层权限 | 团队角色 RBAC、文档级 ACL（allow / deny）、文档密级与用户可见等级、连接器源端 ACL 继承，逐层收窄。 |
+| 四层权限 | 团队角色 RBAC、文档级 ACL（allow / deny）、文档密级与用户可见等级、连接器源端 ACL 同步，逐层收窄。 |
 | 调用主体 | 区分自然人与应用 / Agent，区分"为谁服务"与"谁在执行"，身份由平台权威声明、调用方不可自报；数字员工支持委托与自主两种模式，按委托人或显式服务账号计算权限，不同数字员工之间会话与数据相互隔离，审计记录具体执行主体；应用侧 scopes 与用户权限取交集，空集直接拒绝。 |
 | 拒绝优先 | ACL 采用 deny 优先、管理员豁免；权限过滤得到空集时直接拒绝，避免退化成全库检索。 |
 | 授权治理 | 授权变更、文档入库、额度扩容走审批流；权限可视化、定期复核，组织用户同步并支持离职回收。 |
@@ -206,7 +206,7 @@ cd ai-rag-web && npm ci && npm run build
 | MCP / HTTP API / Webhook | 内置 | MCP、API Key | API | API、MCP、沙箱 | 双向 MCP、OpenAPI | MCP、Developer API | MCP + Slack / Discord bot + Chrome 扩展 |
 | 模型接入 | OpenAI 兼容注册，自带 Key | 31 家供应商 | 可配 LLM / Embedding / Reranker | 多模型供应商 | 模型调用 | 本地引擎 + 主流供应商 | 主流供应商 + 本地（Ollama / LiteLLM / vLLM） |
 | 模型主备 / 故障转移 | 内置，主模型失败自动切备用模型 | — | — | — | AI Proxy 多渠道负载均衡 + 故障转移（同模型） | — | — |
-| 数据源连接器 | 飞书 / Confluence / Jira / URL / HTTP | 飞书 / Confluence / GitLab / Notion 等 | 网站 / Sitemap / BigQuery 等 | 文件 / 网页 | URL / CSV / API 知识库 | 文档上传 | 50+ 应用 |
+| 数据源连接器 | 飞书 / Confluence / URL / HTTP 推送；连接器可扩展 | 飞书 / Confluence / GitLab / Notion 等 | 网站 / Sitemap / BigQuery 等 | 文件 / 网页 | URL / CSV / API 知识库 | 文档上传 | 50+ 应用 |
 | 评测 / 质量门禁 | 内置，基线对比 + 自动参数微调 | 端到端评测（召回 / BLEU / ROUGE） | 检索测试 | 日志标注、数据集评测 | 应用评测 | — | 官方 benchmark |
 | 可观测 | Langfuse + 检索分析 | Langfuse + 解析时间线 + 任务看板 | — | Opik / Langfuse / Phoenix | 全链路日志 | — | Analytics + Query History（企业版） |
 | 部署 | Docker Compose / 源码 | Docker / K8s / 自建 | Docker / 源码 | Docker Compose | Docker / Sealos | Docker / 多平台模板 | Docker / K8s / Helm / Terraform，可气隙 |
@@ -218,7 +218,7 @@ cd ai-rag-web && npm ci && npm run build
 | 个人空间 + 团队库 + 平台管理 | 内置 | 多工作区 RBAC | — | 工作区；SSO / RBAC 在商业版 | — | 多用户、自定义角色（Docker） | 工作区；SSO / SCIM / RBAC 在企业版 |
 | 文档级 ACL（allow / deny） | 内置（user / team 主体，deny 优先） | 资源级 ownership（RBAC 内） | 文件级启用/禁用控制 | 商业版 RBAC | — | 自定义角色（Docker） | 细粒度权限随连接器同步（企业版） |
 | 文档密级 + 用户可见等级 | 内置（默认关） | — | — | — | — | — | — |
-| 连接器同步带权限 | 部分；飞书 / Confluence / Jira 源端 ACL 继承，身份映射 + fail-closed，覆盖 4 类外部源 | — | — | — | — | — | 内置；50+ 应用同步元数据与权限，检索按用户可见范围过滤 |
+| 连接器同步带权限 | 部分；飞书 / Confluence 按源端权限（协作者 / 页面限制）生成文档 ACL，身份映射 + fail-closed | — | — | — | — | — | 内置；50+ 应用同步元数据与权限，检索按用户可见范围过滤 |
 | 权限过滤失败策略 | 空集直接拒绝，不退化全库检索 | — | — | — | — | — | — |
 | 人 / 应用 / Agent / 数字员工主体 | 内置；subject + actor 双主体，数字员工可作为独立调用主体（委托 / 自主模式），身份由平台权威声明 | MCP principal；无 subject / actor 分离 | — | API / Web App；无双主体 | — | MCP 继承调用者权限 | MCP 继承调用者权限 |
 | 应用侧 scopes 收窄 | 内置；用户权限 ∩ 应用范围，空集拒绝 | — | — | — | — | — | — |
@@ -245,7 +245,7 @@ cd ai-rag-web && npm ci && npm run build
 - 内核把证据可核验与失败可控做进主链路：引用到单元格、拒答、注入护栏、缓存边界、降级和质量门禁。
 - 检索做成可插拔的增强链路：查询分档、Agentic 多跳、专家模式证据追链、Graph RAG、新鲜度衰减和 Corrective RAG 都可单独开关，默认只走基线，增强失败回退到基线结果。
 
-相对薄弱的两块也在表里如实标出：连接器同步带权限我们已做源端 ACL 继承，但外部源只覆盖飞书、Confluence、Jira，远少于 Onyx 的 50+ 应用；文档上传走语义自动切分，没有 RAGFlow 那种可选的解析模板库。可视化 Flow、知识编译和通用 Agent 执行面同样不在当前重心。这些是产品定位的差异，不是完成度排序。
+相对薄弱的两块也在表里如实标出：连接器同步带权限我们已做源端 ACL 同步，但内置外部源只有飞书、Confluence 和 URL，远少于 Onyx 的 50+ 应用；文档上传走语义自动切分，没有 RAGFlow 那种可选的解析模板库。可视化 Flow、知识编译和通用 Agent 执行面同样不在当前重心。这些是产品定位的差异，不是完成度排序。
 
 ## 检索与问答实现
 
@@ -304,7 +304,7 @@ cd ai-rag-web && npm ci && npm run build
 | 关键词检索 | OpenSearch / Elasticsearch |
 | 知识图谱 | Neo4j（可选 profile） |
 | 对象存储 | MinIO / RustFS / SeaweedFS；团队级自带 S3 凭据 |
-| 文档来源 | 本地上传、飞书 / Confluence / Jira / URL 导入、HTTP API 推送 |
+| 文档来源 | 本地上传、飞书 / Confluence / URL 导入、HTTP API 推送 |
 | 文档解析引擎 | 内置解析器；可按文件类型挂外部 HTTP 引擎（MinerU / WeKnora 兼容服务 / 自建深度解析），失败自动回退内置 |
 | 联网搜索 | Bing / Google / DuckDuckGo / Tavily / 智谱 / SearXNG |
 | 可观测 | Langfuse（可选 profile） |

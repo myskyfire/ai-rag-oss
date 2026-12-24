@@ -7,7 +7,11 @@ import com.airag.controller.request.GraphQueryRequest;
 import com.airag.domain.graph.dto.GraphQueryCommand;
 import com.airag.domain.graph.vo.GraphQueryResponse;
 import jakarta.validation.Valid;
+import java.util.List;
+import java.util.Map;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -45,5 +49,12 @@ public class GraphQueryController {
         command.setEvidenceLimit(request.getEvidenceLimit());
         command.setAllowedRelations(request.getAllowedRelations());
         return ApiResponse.success(graphQueryUseCase.query(command), TraceIdHolder.getOrCreate());
+    }
+
+    /** 实体名补全：供前端图谱预设问法选择实体（只增不改契约）。 */
+    @GetMapping("/entities")
+    public ApiResponse<List<Map<String, Object>>> entities(@RequestParam Long kbId,
+                                                           @RequestParam(required = false) String keyword) {
+        return ApiResponse.success(graphQueryUseCase.listEntityNames(kbId, keyword), TraceIdHolder.getOrCreate());
     }
 }

@@ -56,6 +56,9 @@ class KnowledgeItemUploadIdempotencyTest {
 
     private static final byte[] CONTENT = "同一份文件内容".getBytes(java.nio.charset.StandardCharsets.UTF_8);
 
+    /** 测试知识库所属团队：上传条目落库应冗余该团队归属。 */
+    private static final Long kbTeamId = 77L;
+
     private CreateKnowledgeItemCommand command(Long kbId) {
         CreateKnowledgeItemCommand cmd = new CreateKnowledgeItemCommand();
         cmd.setKbId(kbId);
@@ -95,7 +98,7 @@ class KnowledgeItemUploadIdempotencyTest {
         assertEquals("up_legacy", result.getDocKey());
         assertEquals("v2", result.getResourceState().getLatestVersion());
         verify(objectStorage, never()).putObject(anyString(), any(byte[].class), anyString());
-        verify(taskRepository, never()).saveTask(anyString(), any(), any(), anyLong(), any(), any(), anyString());
+        verify(taskRepository, never()).saveTask(anyString(), any(), any(), anyLong(), any(), anyString(), anyString());
         verify(quotaService, never()).checkUpload(anyLong(), any(), anyLong());
     }
 
@@ -117,6 +120,8 @@ class KnowledgeItemUploadIdempotencyTest {
         verify(knowledgeItemRepository).save(recordCaptor.capture());
         assertEquals(result.getDocKey(), recordCaptor.getValue().get("sourceRef"));
         assertEquals(hash, recordCaptor.getValue().get("fileHash"));
+        // 归属字段：上传条目落库记录必须带知识库所属团队，供待审列表按团队命中
+        assertEquals(kbTeamId, recordCaptor.getValue().get("teamId"));
     }
 
     @Test
@@ -134,6 +139,11 @@ class KnowledgeItemUploadIdempotencyTest {
     private void stubSuccessfulUpload(Long kbId) {
         when(knowledgeBaseRepository.existsById(kbId)).thenReturn(true);
         when(knowledgeBaseRepository.getConfigSnapshot(kbId)).thenReturn("{}");
+        com.airag.infrastructure.entity.KnowledgeBaseEntity kb =
+                new com.airag.infrastructure.entity.KnowledgeBaseEntity();
+        kb.setId(kbId);
+        kb.setTeamId(kbTeamId);
+        when(knowledgeBaseRepository.findById(kbId)).thenReturn(kb);
         when(quotaService.checkUpload(anyLong(), any(), anyLong())).thenReturn(QuotaCheckResult.allow());
         doAnswer(invocation -> {
             @SuppressWarnings("unchecked")
@@ -143,7 +153,7 @@ class KnowledgeItemUploadIdempotencyTest {
             return null;
         }).when(knowledgeItemRepository).save(any());
         when(taskRepository.hasActiveTaskForItem(9100L)).thenReturn(false);
-        when(taskRepository.saveTask(anyString(), any(), any(), anyLong(), any(), any(), anyString()))
+        when(taskRepository.saveTask(anyString(), any(), any(), anyLong(), any(), anyString(), anyString()))
             .thenAnswer(invocation -> {
                 TaskEntity task = new TaskEntity();
                 task.setId(9300L);

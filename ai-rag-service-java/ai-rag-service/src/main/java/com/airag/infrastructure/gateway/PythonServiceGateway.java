@@ -57,6 +57,7 @@ public class PythonServiceGateway {
     private static final String RELATIONSHIP_SOURCE_SYNC_PATH = "/internal/relationship-sources/sync";
     private static final String RELATIONSHIP_SOURCE_REANCHOR_PATH = "/internal/relationship-sources/reanchor";
     private static final String GRAPH_STATS_PATH = "/internal/search/graph/stats";
+    private static final String GRAPH_ENTITY_NAMES_PATH = "/internal/search/graph/entity_names";
     private static final String GRAPH_IMPACT_ANALYSIS_PATH = "/internal/search/graph/impact_analysis";
     private static final String GRAPH_FULL_GRAPH_PATH = "/internal/search/graph/full_graph";
     private static final String DECLARED_GRAPH_QUERY_PATH = "/internal/search/graph/declared-query";
@@ -916,6 +917,32 @@ public class PythonServiceGateway {
             fallback.put("relation_type_count", 0);
             return fallback;
         }
+    }
+
+    /**
+     * 实体名补全：供前端图谱预设问法选择实体，失败降级为空列表。
+     */
+    public List<Map<String, Object>> graphEntityNames(String kbId, String keyword) {
+        Map<String, Object> request = buildBasePayload();
+        request.put("kb_id", kbId);
+        request.put("keyword", keyword == null ? "" : keyword);
+        request.put("limit", 50);
+        try {
+            Map<String, Object> response = post(GRAPH_ENTITY_NAMES_PATH, request);
+            Object entities = response.get("entities");
+            if (entities instanceof List<?> list) {
+                List<Map<String, Object>> result = new ArrayList<>();
+                for (Object item : list) {
+                    if (item instanceof Map<?, ?> map) {
+                        result.add(new LinkedHashMap<>((Map<String, Object>) map));
+                    }
+                }
+                return result;
+            }
+        } catch (RuntimeException e) {
+            LOGGER.warn("Python graph entity names call failed for kbId={}", kbId, e);
+        }
+        return Collections.emptyList();
     }
 
     /**

@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 # 动态字段白名单：写入时作为 entity 顶层字段（Milvus 会收进 $meta），检索时按原名取回。
 _PAYLOAD_KEYS = (
-    "chunk_id", "item_id", "kb_id", "title", "item_title", "chunk_text", "chunk_type",
+    "chunk_id", "item_id", "kb_id", "team_id", "title", "item_title", "chunk_text", "chunk_type",
     "chunk_no", "section_title", "knowledge_type", "version_no", "is_effective",
     "embedding_model", "embedding_version", "source_type", "source_ref", "source_url",
     "image_url", "image_object_key", "source_page", "ext_attrs",
@@ -382,6 +382,9 @@ def _translate_filter_clause(clause: dict) -> str | None:
     match = clause.get("match")
     if isinstance(match, dict) and "any" in match:
         vals = match["any"]
+        # 数值型动态字段（如 team_id）按数值字面量生成，避免数字/字符串类型不匹配
+        if vals and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in vals):
+            return f"{key} in [" + ",".join(str(v) for v in vals) + "]"
         return f'{key} in [' + ",".join(f'"{_esc(str(v))}"' for v in vals) + "]"
     if isinstance(match, dict) and "value" in match:
         v = match["value"]

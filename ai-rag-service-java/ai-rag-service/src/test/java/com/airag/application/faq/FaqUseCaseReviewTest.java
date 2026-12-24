@@ -67,7 +67,9 @@ class FaqUseCaseReviewTest {
 
         useCase.create(command());
 
-        verify(faqDomainService).create(argThat(c -> "in_review".equals(c.getReviewStatus())));
+        // 团队归属取自知识库，待审列表按 kb_faq.team_id 过滤才能命中
+        verify(faqDomainService).create(argThat(c -> "in_review".equals(c.getReviewStatus())
+                && Long.valueOf(10L).equals(c.getTeamId())));
         verify(auditRepository, never()).save(any());
     }
 
@@ -86,7 +88,9 @@ class FaqUseCaseReviewTest {
 
         useCase.create(command());
 
-        verify(faqDomainService).create(argThat(c -> "published".equals(c.getReviewStatus())));
+        verify(faqDomainService).create(argThat(c -> "published".equals(c.getReviewStatus())
+                && Long.valueOf(10L).equals(c.getTeamId())
+                && Long.valueOf(99L).equals(c.getCreatedBy())));
         verify(auditRepository).save(argThat(a ->
                 ReviewAuditEntity.RESOURCE_FAQ.equals(a.getResourceType())
                         && "admin_bypass".equals(a.getAction())

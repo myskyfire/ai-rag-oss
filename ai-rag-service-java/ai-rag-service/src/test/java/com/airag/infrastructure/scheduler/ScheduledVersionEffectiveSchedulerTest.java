@@ -1,5 +1,6 @@
 package com.airag.infrastructure.scheduler;
 
+import com.airag.domain.enums.SourceType;
 import com.airag.domain.enums.TaskStatus;
 import com.airag.domain.enums.TaskType;
 import com.airag.infrastructure.entity.ItemVersionEntity;
@@ -62,7 +63,7 @@ class ScheduledVersionEffectiveSchedulerTest {
         scheduler.fireDueVersions();
         verify(itemRepository, never()).findDueScheduledVersions(anyInt());
         verify(taskRepository, never()).saveTask(anyString(), any(TaskType.class), any(TaskStatus.class),
-                any(), any(), any(), anyString());
+                any(), any(), anyString(), anyString());
     }
 
     @Test
@@ -70,7 +71,7 @@ class ScheduledVersionEffectiveSchedulerTest {
         when(itemRepository.findDueScheduledVersions(anyInt())).thenReturn(List.of());
         scheduler.fireDueVersions();
         verify(taskRepository, never()).saveTask(anyString(), any(TaskType.class), any(TaskStatus.class),
-                any(), any(), any(), anyString());
+                any(), any(), anyString(), anyString());
     }
 
     @Test
@@ -84,7 +85,7 @@ class ScheduledVersionEffectiveSchedulerTest {
         ArgumentCaptor<String> payloadCap = ArgumentCaptor.forClass(String.class);
         verify(taskRepository, times(1)).saveTask(
                 anyString(), eq(TaskType.ROLLBACK), eq(TaskStatus.PENDING),
-                eq(100L), any(), any(), payloadCap.capture());
+                eq(100L), any(), eq(SourceType.UPLOAD), payloadCap.capture());
         String payload = payloadCap.getValue();
         assertTrue(payload.contains("\"contentVersion\":20"), payload);
         assertTrue(payload.contains("\"itemId\":100"), payload);
@@ -102,7 +103,7 @@ class ScheduledVersionEffectiveSchedulerTest {
         scheduler.fireDueVersions();
 
         verify(taskRepository, never()).saveTask(anyString(), any(TaskType.class), any(TaskStatus.class),
-                any(), any(), any(), anyString());
+                any(), any(), anyString(), anyString());
     }
 
     @Test
@@ -111,7 +112,7 @@ class ScheduledVersionEffectiveSchedulerTest {
                 .thenThrow(new RuntimeException("db down"));
         scheduler.fireDueVersions(); // 不抛异常
         verify(taskRepository, never()).saveTask(anyString(), any(TaskType.class), any(TaskStatus.class),
-                any(), any(), any(), anyString());
+                any(), any(), anyString(), anyString());
     }
 
     @Test
@@ -123,13 +124,13 @@ class ScheduledVersionEffectiveSchedulerTest {
         // 第一条投递抛异常
         org.mockito.Mockito.doThrow(new RuntimeException("insert fail")).when(taskRepository)
                 .saveTask(anyString(), any(TaskType.class), any(TaskStatus.class),
-                        eq(100L), any(), any(), anyString());
+                        eq(100L), any(), eq(SourceType.UPLOAD), anyString());
 
         scheduler.fireDueVersions();
 
         // 第二条仍被投递
         verify(taskRepository, times(1)).saveTask(anyString(), any(TaskType.class), any(TaskStatus.class),
-                eq(101L), any(), any(), anyString());
+                eq(101L), any(), eq(SourceType.UPLOAD), anyString());
         // 第一条抢占被回滚为 scheduled，下一轮可重试；第二条不回滚
         verify(itemRepository, times(1)).requeueFiredVersion(1L);
         verify(itemRepository, never()).requeueFiredVersion(2L);

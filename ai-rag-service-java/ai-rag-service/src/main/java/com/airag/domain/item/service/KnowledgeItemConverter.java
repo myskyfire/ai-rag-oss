@@ -33,7 +33,7 @@ public final class KnowledgeItemConverter {
         detail.setFileId(entity.getFileId());
         detail.setItemTitle(entity.getTitle());
         detail.setKnowledgeType(entity.getKnowledgeType());
-        detail.setSourceType(entity.getSourceType() != null ? entity.getSourceType().getCode() : null);
+        detail.setSourceType(entity.getSourceType());
         // 新数据读 ext_attrs.docKey；存量数据回落到 source_ref（历史 upload 为文件 hash）。
         String docKey = extractStringFromExtAttrs(entity.getExtAttrs(), "docKey");
         detail.setDocKey(docKey != null && !docKey.isBlank() ? docKey : entity.getSourceRef());

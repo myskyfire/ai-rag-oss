@@ -18,7 +18,8 @@ public class KnowledgeItemEntity {
     private String title;
     private String knowledgeType;
     private String ingestMode;
-    private SourceType sourceType;
+    /** 连接器类型 code（开放字符串，支持自定义扩展源，不再限定枚举）。 */
+    private String sourceType;
     /** 稳定文档身份 docKey；内容变化不应改变它。 */
     private String sourceRef;
     /** 内容指纹；与 docKey 分离，用于同库重复上传的防重。 */
@@ -92,8 +93,12 @@ public class KnowledgeItemEntity {
     public void setKnowledgeType(String knowledgeType) { this.knowledgeType = knowledgeType; }
     public String getIngestMode() { return ingestMode; }
     public void setIngestMode(String ingestMode) { this.ingestMode = ingestMode; }
-    public SourceType getSourceType() { return sourceType; }
-    public void setSourceType(SourceType sourceType) { this.sourceType = sourceType; }
+    public String getSourceType() { return sourceType; }
+    public void setSourceType(String sourceType) { this.sourceType = sourceType; }
+    /** 兼容旧调用：允许仍以枚举赋值。 */
+    public void setSourceType(SourceType sourceType) {
+        this.sourceType = sourceType == null ? null : sourceType.getCode();
+    }
     public String getSourceRef() { return sourceRef; }
     public void setSourceRef(String sourceRef) { this.sourceRef = sourceRef; }
     public String getContentHash() { return contentHash; }

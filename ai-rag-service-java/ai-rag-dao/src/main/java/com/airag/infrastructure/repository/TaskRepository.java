@@ -125,7 +125,8 @@ public class TaskRepository {
             wrapper.eq(TaskEntity::getTaskType, TaskType.fromCode(taskType));
         }
         if (sourceType != null && !sourceType.isEmpty()) {
-            wrapper.eq(TaskEntity::getSourceType, SourceType.fromCode(sourceType));
+            // 开放化：按字符串 code 过滤，兼容内置枚举与扩展连接器自定义类型
+            wrapper.eq(TaskEntity::getSourceType, sourceType);
         }
         if (createdAtStart != null && !createdAtStart.isEmpty()) {
             wrapper.ge(TaskEntity::getCreatedAt, LocalDateTime.parse(createdAtStart, DT_FMT));
@@ -173,6 +174,15 @@ public class TaskRepository {
      */
     public TaskEntity saveTask(String taskCode, TaskType taskType, TaskStatus taskStatus,
                                 Long itemId, Long fileId, SourceType sourceType, String payload) {
+        return saveTask(taskCode, taskType, taskStatus, itemId, fileId,
+            sourceType == null ? null : sourceType.getCode(), payload);
+    }
+
+    /**
+     * 保存任务（带 payload，开放字符串 sourceType）：扩展连接器自定义 type 走此重载。
+     */
+    public TaskEntity saveTask(String taskCode, TaskType taskType, TaskStatus taskStatus,
+                                Long itemId, Long fileId, String sourceType, String payload) {
         TaskEntity entity = new TaskEntity();
         entity.setTaskCode(taskCode);
         entity.setTaskType(taskType);
@@ -297,8 +307,9 @@ public class TaskRepository {
         payload.set("sourceType", dataSourceType);
         payload.set("dataSourceId", dataSourceId);
         payload.set("kbId", kbId);
+        // 开放化：同步任务按字符串 type 落库，不再要求 dataSourceType 属于内置枚举
         return saveTask(taskCode, TaskType.SYNC, TaskStatus.PENDING, dataSourceId, kbId,
-            SourceType.fromCode(dataSourceType), payload.toString());
+            dataSourceType, payload.toString());
     }
 
     /**

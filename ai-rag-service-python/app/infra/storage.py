@@ -620,6 +620,9 @@ class QdrantClient:
             # source_page 用于图片与正文按页关联、前端分页预览
             if chunk.get("source_page"):
                 payload["source_page"] = chunk["source_page"]
+            # 团队归属冗余：与 kb_item_chunk.team_id 一致，供 teamIds 过滤直接命中向量 payload
+            if chunk.get("team_id") is not None:
+                payload["team_id"] = chunk["team_id"]
             # P1: 扩展属性，来自 kb_item.ext_attrs 业务字段
             ext_attrs = chunk.get("ext_attrs")
             if ext_attrs and isinstance(ext_attrs, dict):
@@ -1158,6 +1161,8 @@ class OpenSearchClient:
             "source_type": {"type": "keyword"},
             "source_ref": {"type": "keyword"},
             "knowledge_type": {"type": "keyword"},
+            # 团队归属冗余：long 类型与 teamIds 过滤的数值匹配（与 kb_item_chunk.team_id 同源）
+            "team_id": {"type": "long"},
             "section_title": dict(ik_text),
             "item_title": dict(ik_text),
             "source_url": {"type": "keyword"},
@@ -1320,6 +1325,7 @@ class OpenSearchClient:
                     "source_url": chunk.get("source_url", ""),
                     "section_title": chunk.get("section_title", ""),
                     "knowledge_type": chunk.get("knowledge_type", ""),
+                    "team_id": chunk.get("team_id"),
                     "item_title": chunk.get("item_title", "") or chunk.get("title", ""),
                     "total_chunks_in_doc": chunk.get("total_chunks_in_doc", 0),
                     "version_no": chunk.get("version_no", 1),

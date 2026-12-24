@@ -11,8 +11,10 @@ import com.airag.domain.kb.vo.KnowledgeBaseDetailVO;
 import com.airag.domain.permission.service.PermissionCheckService;
 import com.airag.domain.permission.service.SearchPermissionFilterService;
 import com.airag.domain.permission.service.SearchPermissionFilterService.SearchPermissionFilter;
+import com.airag.infrastructure.entity.RelationshipSourceEntity;
 import com.airag.infrastructure.gateway.PythonServiceGateway;
 import com.airag.infrastructure.repository.QueryLogRepository;
+import com.airag.infrastructure.repository.RelationshipSourceRepository;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -47,6 +49,8 @@ class GraphQueryUseCaseTest {
     private QueryLogRepository queryLogRepository;
     @Mock
     private GraphImpactSummaryGenerator impactSummaryGenerator;
+    @Mock
+    private RelationshipSourceRepository relationshipSourceRepository;
 
     @Test
     void shouldAuthorizeAndForwardNormalizedDeclaredRequest() {
@@ -523,6 +527,58 @@ class GraphQueryUseCaseTest {
                                 "anchored", true, "representative_path", List.of("story-6", "acceptance-08"),
                                 "rationales", List.of())),
                         "indirect_review_items", List.of(), "context_items", List.of()));
+    }
+
+    @Test
+    void shouldAutoSelectInferredWhenNoDeclaredSourceSynced() {
+        when(knowledgeBaseQueryUseCase.get(101L)).thenReturn(knowledgeBase(101L));
+        when(permissionFilterService.buildSearchFilter()).thenReturn(adminFilter());
+        when(relationshipSourceRepository.findByKbId(101L, null)).thenReturn(List.of());
+        when(pythonServiceGateway.inferredGraphQuery(any())).thenReturn(emptyGraphPayload());
+
+        GraphQueryCommand cmd = command("订单服务");
+        cmd.setSourceKind(null);
+        cmd.setSourceNamespace(null);
+        cmd.setMode("graph_only");
+
+        GraphQueryResponse response = useCaseWithRepo().query(cmd);
+        assertEquals("inferred", response.getPlan().getSourceKind());
+        assertEquals(null, response.getPlan().getSourceNamespace());
+        verify(pythonServiceGateway).inferredGraphQuery(any());
+        verify(pythonServiceGateway, never()).declaredGraphQuery(any());
+    }
+
+    @Test
+    void shouldAutoSelectDeclaredNamespaceWhenSourceSynced() {
+        when(knowledgeBaseQueryUseCase.get(101L)).thenReturn(knowledgeBase(101L));
+        when(permissionFilterService.buildSearchFilter()).thenReturn(adminFilter());
+        RelationshipSourceEntity source = new RelationshipSourceEntity();
+        source.setStatus("success");
+        source.setSourceNamespace("cmdb-prod");
+        when(relationshipSourceRepository.findByKbId(101L, null)).thenReturn(List.of(source));
+        when(pythonServiceGateway.declaredGraphQuery(any())).thenReturn(emptyGraphPayload());
+
+        GraphQueryCommand cmd = command("订单服务");
+        cmd.setSourceKind(null);
+        cmd.setSourceNamespace(null);
+        cmd.setMode("graph_only");
+
+        GraphQueryResponse response = useCaseWithRepo().query(cmd);
+        assertEquals("declared", response.getPlan().getSourceKind());
+        assertEquals("cmdb-prod", response.getPlan().getSourceNamespace());
+        verify(pythonServiceGateway).declaredGraphQuery(any());
+        verify(pythonServiceGateway, never()).inferredGraphQuery(any());
+    }
+
+    private static Map<String, Object> emptyGraphPayload() {
+        return Map.of("nodes", List.of(), "edges", List.of(), "paths", List.of(),
+                "evidence", List.of(), "truncated", false);
+    }
+
+    private GraphQueryUseCase useCaseWithRepo() {
+        return new GraphQueryUseCase(knowledgeBaseQueryUseCase, permissionCheckService,
+                permissionFilterService, pythonServiceGateway, searchUseCase, queryLogRepository,
+                impactSummaryGenerator, relationshipSourceRepository);
     }
 
     private GraphQueryUseCase useCase() {

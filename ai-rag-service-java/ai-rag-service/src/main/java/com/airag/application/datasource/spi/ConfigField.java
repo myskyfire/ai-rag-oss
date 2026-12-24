@@ -39,4 +39,12 @@ public record ConfigField(
     public static ConfigField select(String key, String label, boolean required, List<String> options, String help) {
         return new ConfigField(key, label, "select", required, options == null ? List.of() : options, help);
     }
+
+    public static ConfigField bool(String key, String label, boolean required, String help) {
+        return new ConfigField(key, label, "boolean", required, List.of(), help);
+    }
+
+    public static ConfigField number(String key, String label, boolean required, String help) {
+        return new ConfigField(key, label, "number", required, List.of(), help);
+    }
 }

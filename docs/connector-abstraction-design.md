@@ -1,6 +1,7 @@
 # Connector 抽象层设计方案（多源接入底座）
 
 > 状态：P0/P1/P2/P3 已实施；P3 权限继承为本项目自研（WeKnora 无对应能力）。
+> 2026-12-23 增量：源端 ACL 真实拉取（飞书/Confluence 官方 API）+ 身份上报自动匹配 + SourceType 全链路开放化已落地。
 > 目标：把当前"每接一个源就改三处硬编码"的接入方式，改造成"实现接口 + 注册即可"的插件化接入，并守住权限继承底线。
 > 原则：复用项目已有的扩展体系（`docs/extension-guide.md` 的 L2 扩展点），不另起炉灶。
 > 本文所有"现状"结论均以源码为准，标注了文件路径。
@@ -142,9 +143,18 @@ class BaseConnector:
 
     async def fetch_acl(self, config: dict, source_ref: str) -> Acl:
         """capabilities 含 ACL 时实现；失败必须 fail-closed（拒绝访问），不得 fail-open"""
+
+    async def fetch_acl_or_config(self, source_ref: str) -> Acl:
+        """带开关的 ACL 拉取入口：aclPullEnabled=false 时显式返回 Acl(mode="inherit")，
+        默认走 fetch_acl()。拉取失败抛 ConnectorAclError，不允许静默降级为 inherit"""
+
+    async def collect_identities(self, source_refs: list[str] | None = None) -> list[SourceIdentity]:
+        """可选：上报拉取过程中见到的源端用户/组（identity_type + external_id + 可选的
+        display_name/email/mobile），编排器统一写入 external_identity_map。默认返回空列表，
+        未实现/失败均不影响文档同步（只影响能否自动匹配平台用户，未映射侧 fail-closed）"""
 ```
 
-`ConnectorRegistry`（`app/worker/sync/connector_registry.py`）：
+`ConnectorAclError` 与 `SourceIdentity` 同定义在 `base_connector.py`（扩展点契约的一部分，新源只依赖这一份文件）。`ConnectorRegistry`（`app/worker/sync/connector_registry.py`）：
 
 - 构造时先注册内置连接器，再扫描 `extensions/connectors/`（可用 `RAG_CONNECTOR_EXTENSIONS_DIR` 覆盖）；
 - 单个扩展文件异常隔离（记日志跳过），目录不存在静默跳过；
@@ -184,6 +194,12 @@ class SyncItem:
 - `DataSourceUseCase.create()` 改为 `String sourceType` 直接落库，通过 `ConnectorRegistry.get(type)` 校验存在性；
 - 枚举里加一个 `CUSTOM("custom", "外部扩展")` 作为 UI 兜底，下拉选项由 `GET /rag/datasources/connectors` 动态返回（类比 `WebSearchProviderRegistry` 的动态下拉）；
 - 已有枚举值继续工作，零迁移成本。
+
+**落地状态（2026-12-23）**：枚举仍保留为内置类型常量，但**已不再是落库/查询/任务的硬边界**——
+`DataSourceEntity` / `KnowledgeItemEntity` / `TaskEntity` 的 `sourceType` 已改为 `String`，
+`KnowledgeItemRepository` / `TaskRepository` 提供字符串主签名并保留 `SourceType` 重载委托（旧调用零改动）；
+`DataSourceUseCase.create()` 以 `ConnectorRegistry.contains(type)` 为主校验、仅未注册类型回退枚举校验，
+自定义 type（如 `demo_custom`）可直接建数据源并透传执行配置（单测 `CustomConnectorSourceTypeTest` 锁定）。
 
 ### 5.2 配置 Schema 驱动
 
@@ -266,8 +282,9 @@ ALTER TABLE kb_data_source ADD COLUMN sync_cursor JSON DEFAULT NULL COMMENT '增
 ALTER TABLE kb_item ADD COLUMN acl_json JSON DEFAULT NULL COMMENT '文档级ACL，inherit/public/restricted';
 
 -- 身份映射：用户级（主）与组级（补充）并存，个人级一步到位
+-- 注意：id 由应用侧 snowflake 生成（与全库统一），不是 AUTO_INCREMENT
 CREATE TABLE IF NOT EXISTS external_identity_map (
-  id BIGINT NOT NULL AUTO_INCREMENT,
+  id BIGINT NOT NULL,
   source_type VARCHAR(32) NOT NULL,
   identity_type VARCHAR(16) NOT NULL COMMENT 'user=用户级主映射 / group=组级补充映射',
   external_id VARCHAR(256) NOT NULL COMMENT '源系统用户或组的外部ID',
@@ -280,7 +297,12 @@ CREATE TABLE IF NOT EXISTS external_identity_map (
 ) COMMENT='源系统身份到平台身份映射（个人级精确映射为主）';
 ```
 
-> 个人级映射的落地配套：连接器 discover 时若拿到源端邮箱/手机号，可先按平台用户的邮箱/手机号做**自动匹配**（`auto_matched=1`）并标记待复核，管理端提供映射列表的核对/修正界面；自动匹配失败或复核未通过的记录保持 `platform_id=NULL`，检索时 fail-closed。
+> 个人级映射的落地配套（2026-12-23 已落地）：连接器拉取 ACL 时通过 `collect_identities()` 上报源端成员，
+> 编排器 `_fetch_via_registry` 统一调 `upsert_external_identities()` 落库：仅 `identity_type=user` 且平台
+> `sys_user.status='active'` 时按邮箱（小写比较）优先、手机号次之做**唯一命中**自动匹配（`auto_matched=1`），
+> 命中不唯一或未命中一律 `platform_id=NULL`（fail-closed）；组身份不自动匹配，留人工维护。
+> **不覆盖人工映射**：已存在记录（含管理员人工设置或待核对）只刷新 `display_name/updated_at`，仅当原
+> `platform_id IS NULL` 时才尝试回填。管理端核对界面沿用 `/rag/identity-mappings`。
 
 > 注意：dev 库历史未跑 Flyway（见此前缺列 500 的教训），本迁移上线时需同时提供幂等的手工 DDL 或先对齐 schema 基线。
 
@@ -289,10 +311,15 @@ CREATE TABLE IF NOT EXISTS external_identity_map (
 ## 8. 接入一个新源的步骤（以钉钉为例）
 
 1. Java：新增 `DingTalkDescriptor implements ConnectorDescriptor`，声明 type/configSchema/capabilities/加密与脱敏逻辑，`@Component` 或 SPI 注册。
-2. Python：新增 `app/worker/sync/dingtalk_connector.py`，继承 `BaseConnector` 实现 authenticate/discover/fetch/fetch_acl。
-3. 前端：无需改动——数据源类型下拉和表单由 `/rag/datasources/connectors` 的 schema 动态生成。
-4. 权限（前端零改之外仍需一步运维配置）：在 `external_identity_map` 建立钉钉用户→平台用户（`identity_type=user`，主映射）与钉钉部门→平台组（`identity_type=group`，补充）的映射；自动匹配后由管理员核对。
-5. 测试：跑连接器契约测试（见 §10），确认 discover/fetch/acl/删除对账四条通路。
+2. Python：新增 `app/worker/sync/dingtalk_connector.py`，继承 `BaseConnector` 实现 authenticate/discover/fetch/fetch_acl；
+   有真实源端权限的源同时实现 `collect_identities()` 上报协作者（`SourceIdentity`，带 email/mobile 可自动匹配）；
+   ACL 拉取失败抛 `ConnectorAclError`（不得静默返回 inherit），管理员可用配置 `aclPullEnabled=false` 显式回退。
+3. 适配器：在 `adapters.py` 注册一个 `BaseConnector` 子类，`fetch` 用 `fetch_acl_or_config()` 而非直接 `fetch_acl()`，
+   并在 `collect_identities` 中返回拉取时缓存的源端身份（既有 `FeishuConnectorAdapter`/`ConfluenceConnectorAdapter` 可照抄）。
+4. 前端：无需改动——数据源类型下拉和表单由 `/rag/datasources/connectors` 的 schema 动态生成。
+5. 权限：`external_identity_map` 的映射由同步自动上报 + 自动匹配落库（见 §7），管理员只需核对未命中/待复核项；
+   组映射（`identity_type=group`）仍需人工维护。
+6. 测试：跑连接器契约测试（见 §10），确认 discover/fetch/acl/身份上报/删除对账五条通路；ACL 拉取测试用 `httpx.MockTransport` 注入 mock HTTP（无需真实凭据）。
 
 **主线代码改动量：0。** 这就是抽象层要达成的效果。
 
@@ -377,6 +404,71 @@ CREATE TABLE IF NOT EXISTS external_identity_map (
 `DataSourceUseCaseTest`、`DataSourceControllerTest` 通过；Python 全量 **525 passed, 0 failed**；
 前端构建通过。
 
+### 2026-12-23 增量落地：真实源端 ACL 拉取 + 身份上报自动匹配 + SourceType 开放化
+
+**背景**：P3 落地时三个内置源的 `fetch_acl` 均为 `Acl(mode="inherit")` 占位，`Capability.ACL`
+声明与实现不符；本轮按飞书/Confluence 官方 API 补齐真实拉取（无法实测，以 mock HTTP 单测锁定契约），
+并同步把扩展点补齐，让后续新源只实现契约即可接入。
+
+**Python 连接器契约扩展（`base_connector.py`）**
+- `SourceIdentity`（`source_type/identity_type/external_id/display_name/email/mobile`，规范化 + `valid` + `to_record()`）；
+- `ConnectorAclError(source_type, source_ref, reason)`：ACL 拉取失败**必须抛出**，禁止静默降级为 inherit；
+- `BaseConnector.acl_pull_enabled`（配置 `aclPullEnabled`，兼容布尔/字符串 false）与
+  `fetch_acl_or_config()`（开关为假时显式返回 inherit）；
+- `BaseConnector.collect_identities(source_refs)` 默认返回 `[]`。
+
+**飞书真实 ACL（`feishu_connector.py`）**
+- HTTP 客户端由懒加载 aiohttp 改为项目已声明的 `httpx.AsyncClient`，构造器可注入 `httpx.MockTransport`；
+- `GET /drive/v1/permissions/{token}/members?type=&fields=name,type`（成员列表，兼容 `has_more/page_token`）
+  + `GET /drive/v1/permissions/{token}/public?type=`（链接分享设置）；
+- 映射：`anyone_readable/anyone_editable → public`；`tenant_*/partner_tenant_* → inherit`；
+  `closed`/缺失/未知 → `restricted` + allow 白名单（名单空也保持 restricted）；
+  成员类型 `user/chat/department/group/wiki_space_member` → user/group，类型缺失按 `member_type` 与 ID 前缀推断；
+- 应用无文档授权（403 `1063002` 等）明确失败不静默；`docType` 由配置传入（默认 `docx`）。
+
+**Confluence 真实限制（`confluence_connector.py`）**
+- 优先 `GET /rest/api/content/{id}/restriction/relevantViewRestrictions`（直接+继承视图限制，规避
+  Server/DC 子页继承父页限制时 byOperation 返回空的问题）；404/405 回落
+  `GET /rest/api/content/{id}/restriction/byOperation/read`；其余状态码原样失败；
+- 翻页按容器 `{start,limit,size}` 推进并做去重/防死循环；用户外部 ID 依次取 `accountId/userKey/username`，
+  组取 `name`；空结果 → `inherit`，非空 → `restricted` + allow 名单。
+
+**适配器与编排接线**
+- `FeishuConnectorAdapter` / `ConfluenceConnectorAdapter` 新增 `_IdentityCacheMixin` 缓存本次拉取见到的身份；
+  `fetch` 改调 `fetch_acl_or_config`；`collect_identities` 返回缓存；
+- `SyncOrchestrator._fetch_via_registry` 在拉取后统一调 `_report_identities()`：只认 `BaseConnector` 实例、
+  数据库未实现 `upsert_external_identities` 时静默跳过、**身份上报异常只记日志不阻断文档同步**。
+
+**身份映射自动匹配（`mysql_client.upsert_external_identities`）**
+- 内存模式与 DB 模式行为一致：`sys_user.status='active'` 且 `identity_type=user` 时按邮箱（小写）优先、
+  手机号次之做唯一命中匹配；group 不自动匹配；未命中/冲突写 `platform_id=NULL`；
+- **不覆盖人工映射**：已存在记录只刷新 `display_name/updated_at`，仅原 `platform_id IS NULL` 时尝试回填
+  （回归断言：人工映射 `platform_id=999,auto_matched=0` 在 DB 模式下 UPDATE 语句不含 `platform_id`）。
+
+**Java 控制面配置透传与 SourceType 开放化**
+- `ConfigField` 新增 `bool()`/`number()` 工厂；飞书 descriptor 新增 `docType`（select）与 `aclPullEnabled`（boolean）
+  schema、`normalizeConfig` 归一化字符串布尔、`toExecutionConfig` 白名单透传；Confluence 新增 `aclPullEnabled` 同样处理；
+- 三个实体（`DataSourceEntity/KnowledgeItemEntity/TaskEntity`）`sourceType` 改 `String` 并保留 `setSourceType(SourceType)`
+  重载；仓储新增 String 主签名 + `SourceType` 兼容重载；`DataSourceUseCase.create()` 以注册表校验为主；
+  `ApiPushUseCase`/`SourceAclFilter`/转换器/调度器等调用点同步去掉枚举假设；
+- 既有 Java 单测中绑定旧 `SourceType` 重载的 Mockito stub 已改为字符串匹配，`saveTask` 新增重载导致的
+  `any()` 二义性已用 `anyString()`/`eq(SourceType.UPLOAD)` 显式消歧。
+
+**验证**
+- Python 新增 `tests/test_connector_acl_pull.py`（17 例：飞书/Confluence mock HTTP、错误码必须抛错、开关回退、
+  适配器身份缓存）与 `tests/test_external_identity_upsert.py`（14 例：自动匹配/不覆盖人工/内存与 DB 双路径/编排器上报钩子）；
+  连接器相关回归 45 passed；全量 618 例中 617 passed，唯一失败为既有的
+  `test_task_state_machine.py::test_task_consumer_does_not_fail_on_immediate_post_claim_heartbeat_gap`
+  （任务耗时 98s 超过 Redis 锁 TTL 被误判丢所有权，与本轮改动无关，本地网络/耗时环境所致）。
+- Java：全模块 `mvn -o test-compile` 通过；相关 12 个测试类 85 例全绿；新增 `CustomConnectorSourceTypeTest` 5 例
+  （自定义 type 建数据源不落枚举、`aclPullEnabled/docType` 透传与规范化）。
+
+**当前边界（如实记录）**
+- 真实源端 ACL 拉取**未经真实飞书/Confluence 租户实测**，仅按官方 API 文档实现并以 mock HTTP 锁定；
+  真实接入时需核对：飞书应用需被添加为文档协作者（否则 403）、`docType` 与实际资源匹配、Confluence
+  token 是否有读取限制权限、`relevantViewRestrictions` 在目标版本是否可用（不可用自动回落 byOperation）。
+- 群组/部门身份不自动匹配平台用户，仍需管理员在 `/rag/identity-mappings` 维护。
+
 ---
 
 ## 12. 风险与权衡
@@ -397,12 +489,11 @@ CREATE TABLE IF NOT EXISTS external_identity_map (
 - `controller/ConnectorController.java`（动态类型与 schema 下拉）
 
 **新增（Python）**
-- `app/worker/sync/base_connector.py`
+- `app/worker/sync/base_connector.py`（SyncItem/Acl/SyncCursor/Discovery/SourceIdentity/ConnectorAclError 统一契约）
 - `app/worker/sync/connector_registry.py`
-- `app/worker/sync/normalized_item.py`（SyncItem 规范定义 + Acl）
 
 **改造**
-- `SourceType.java`（降级为常量 + CUSTOM 兜底）
+- `SourceType.java`（保留为内置类型常量；落库/查询改字符串，不再作为硬边界）
 - `DataSourceConfigCodec.java`（薄壳委托）
 - `DataSourceUseCase.java`（用 registry 校验与委托）
 - `sync_orchestrator.py`（用 registry 替代 if/else，传 cursor/ACL）
@@ -410,5 +501,6 @@ CREATE TABLE IF NOT EXISTS external_identity_map (
 - `SearchPermissionFilterService.java`（文档级 ACL 过滤）
 - `feishu_connector.py` / `confluence_connector.py` / `web_url_connector.py`（实现新接口）
 - 前端数据源管理页（动态 schema 表单）
+- 单测：`tests/test_connector_acl_pull.py`、`tests/test_external_identity_upsert.py`、`CustomConnectorSourceTypeTest.java`
 
 **迁移**：`V1.68.0__add_connector_acl_and_cursor.sql`（含手工幂等 DDL 兜底）

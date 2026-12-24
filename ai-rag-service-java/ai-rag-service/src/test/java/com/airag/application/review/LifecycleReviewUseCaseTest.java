@@ -218,4 +218,45 @@ class LifecycleReviewUseCaseTest {
 
         assertThrows(BizException.class, () -> useCase.listPending(null, 9L, null, 1, 20));
     }
+
+    @Test
+    @DisplayName("待审列表：团队管理员按团队查到本团队待审条目（归属字段已落库）")
+    void teamAdminListsPendingByTeamId() {
+        Page<KnowledgeItemEntity> page = new Page<>(1, 20);
+        page.setRecords(List.of(item()));
+        page.setTotal(1);
+        when(authorizationService.isPlatformAdmin()).thenReturn(false);
+        when(identityProvider.getCurrentUserId()).thenReturn(5L);
+        when(itemRepository.selectPendingReviewPage(eq(7L), isNull(), isNull(), eq(1), eq(20)))
+                .thenReturn(page);
+
+        PageVO<KnowledgeItemDetailVO> result = useCase.listPending(7L, null, null, 1, 20);
+
+        assertEquals(1, result.getTotal());
+        assertEquals(1, result.getList().size());
+        verify(authorizationService).requireAdminPlus(7L, 5L);
+        verify(itemRepository).selectPendingReviewPage(eq(7L), isNull(), isNull(), eq(1), eq(20));
+    }
+
+    @Test
+    @DisplayName("待审列表：团队管理员按 kb 归属团队查到待审条目")
+    void teamAdminListsPendingByKbId() {
+        KnowledgeBaseEntity kb = new KnowledgeBaseEntity();
+        kb.setId(9L);
+        kb.setTeamId(7L);
+        Page<KnowledgeItemEntity> page = new Page<>(1, 20);
+        page.setRecords(List.of(item()));
+        page.setTotal(1);
+        when(authorizationService.isPlatformAdmin()).thenReturn(false);
+        when(kbRepository.findById(9L)).thenReturn(kb);
+        when(identityProvider.getCurrentUserId()).thenReturn(5L);
+        when(itemRepository.selectPendingReviewPage(eq(7L), eq(9L), isNull(), eq(1), eq(20)))
+                .thenReturn(page);
+
+        PageVO<KnowledgeItemDetailVO> result = useCase.listPending(null, 9L, null, 1, 20);
+
+        assertEquals(1, result.getList().size());
+        assertEquals("in_review", result.getList().get(0).getReviewStatus());
+        verify(authorizationService).requireAdminPlus(7L, 5L);
+    }
 }

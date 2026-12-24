@@ -34,6 +34,7 @@ public class FaqEntity {
     private LocalDateTime effectiveFrom;
     private LocalDateTime effectiveTo;
     private Integer isDeleted;
+    private Long ownerId;
     private Long createdBy;
 
     public Long getId() { return id; }
@@ -78,6 +79,8 @@ public class FaqEntity {
     public void setEffectiveTo(LocalDateTime effectiveTo) { this.effectiveTo = effectiveTo; }
     public Integer getIsDeleted() { return isDeleted; }
     public void setIsDeleted(Integer isDeleted) { this.isDeleted = isDeleted; }
+    public Long getOwnerId() { return ownerId; }
+    public void setOwnerId(Long ownerId) { this.ownerId = ownerId; }
     public Long getCreatedBy() { return createdBy; }
     public void setCreatedBy(Long createdBy) { this.createdBy = createdBy; }
 }

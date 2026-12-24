@@ -74,13 +74,8 @@
             </div>
             <div class="quick-card" @click="goGraph">
               <div class="quick-icon quick-icon-purple"><share-alt-outlined /></div>
-              <div class="quick-label">图谱可视化</div>
-              <div class="quick-desc">查看实体关系</div>
-            </div>
-            <div class="quick-card" @click="goRelationshipSources">
-              <div class="quick-icon quick-icon-cyan"><deployment-unit-outlined /></div>
-              <div class="quick-label">关系来源</div>
-              <div class="quick-desc">追溯关系抽取</div>
+              <div class="quick-label">知识图谱</div>
+              <div class="quick-desc">关系分析与图谱视图</div>
             </div>
             <a-dropdown trigger="['click']">
               <div class="quick-card">
@@ -268,129 +263,131 @@
 
       <a-tab-pane key="graph" tab="知识图谱">
         <div class="tab-intro">
-          <h3>知识图谱</h3>
-          <p>配置实体、关系与影响分析规则，指导 LLM 从文档中提取并构建 Neo4j 图谱。</p>
+          <h3>关系增强</h3>
+          <p>打开一个开关即可：上传文档时自动抽取实体关系，聊天问答时自动补充「关系依据」，可点回原文。</p>
         </div>
 
         <a-card :bordered="false" class="section-card">
-          <template #title><span class="section-title"><share-alt-outlined /> 图谱配置（GraphRAG）</span></template>
+          <template #title><span class="section-title"><share-alt-outlined /> 关系增强</span></template>
 
           <div class="graph-toggle" :class="{ 'graph-toggle-on': graphEnabled }">
             <div class="graph-toggle-main">
               <div>
-                <div class="graph-toggle-title">启用知识图谱</div>
-                <div class="graph-toggle-desc">关闭后上传文档不抽取实体、查询不做图谱召回，且不产生 Neo4j 读写与图谱 LLM 开销；历史图谱数据会保留，重新开启即可恢复。</div>
+                <div class="graph-toggle-title">启用关系增强</div>
+                <div class="graph-toggle-desc">打开后自动抽取文档中的实体与关系，问答时补充关系依据并支持点回原文；关闭后不产生图谱读写与额外 LLM 开销，历史数据保留，重开即恢复。</div>
               </div>
               <a-switch v-model:checked="graphEnabled" @change="onGraphToggle" />
             </div>
             <div v-if="graphEnabled" class="graph-toggle-note">
-              <info-circle-outlined /> 图谱真正生效还需部署环境启用 Neo4j（NEO4J_ENABLED）并开启图谱抽取（ENABLE_GRAPH_RAG）。
+              <info-circle-outlined /> 默认使用「代码基础设施」抽取模版；需部署环境启用 Neo4j（NEO4J_ENABLED）与图谱抽取（ENABLE_GRAPH_RAG）。
             </div>
           </div>
 
-          <div class="graph-routes" style="margin: 16px 0; padding: 12px; border: 1px solid #f0f0f0; border-radius: 6px">
-            <div class="sub-section-title">图谱三路线（均默认关，按需开启）</div>
-            <div class="field-hint" style="margin-bottom: 10px">三条路线相互独立；自动抽取式图谱在大规模文档上噪声高，建议优先用声明式关系。路线开关写入 graphConfig，不影响历史图谱数据。</div>
-            <a-row :gutter="16">
-              <a-col :span="8">
-                <div style="display:flex; align-items:center; gap:8px">
-                  <a-switch v-model:checked="graphConfig.declaredGraphEnabled" size="small" />
-                  <span><b>声明式 / 半自动图谱</b></span>
-                </div>
-                <div class="field-hint">用 manifest 导入可信实体/关系（来源命名空间锚定），质量可控。对应「同步声明关系」与「声明式查询」。</div>
-              </a-col>
-              <a-col :span="8">
-                <div style="display:flex; align-items:center; gap:8px">
-                  <a-switch v-model:checked="graphConfig.queryMaterializationEnabled" size="small" />
-                  <span><b>查询具象化</b></span>
-                </div>
-                <div class="field-hint">用实体/邻居/子图/影响分析把自然语言问题落到具体图谱路径，提供固定问法模板。</div>
-              </a-col>
-              <a-col :span="8">
-                <div style="display:flex; align-items:center; gap:8px">
-                  <a-switch v-model:checked="graphConfig.reverseEnhancementEnabled" size="small" />
-                  <span><b>反向增强</b></span>
-                </div>
-                <div class="field-hint">把图谱命中的线索作为额外证据注入检索/问答；失败自动回退，不影响主链路。</div>
-              </a-col>
-            </a-row>
-          </div>
+          <a-collapse v-if="graphEnabled" v-model:activeKey="graphAdvancedKeys" :bordered="false" style="margin-top: 16px">
+            <a-collapse-panel key="advanced" header="高级配置（抽取模版与规则，可选）">
+              <div class="graph-routes" style="margin-bottom: 16px; padding: 12px; border: 1px solid #f0f0f0; border-radius: 6px">
+                <div class="sub-section-title">图谱路线</div>
+                <div class="field-hint" style="margin-bottom: 10px">默认开启反向增强（问答注入关系依据）；声明式关系用于集成侧导入权威事实，其余按需开启。</div>
+                <a-row :gutter="16">
+                  <a-col :span="8">
+                    <div style="display:flex; align-items:center; gap:8px">
+                      <a-switch v-model:checked="graphConfig.declaredGraphEnabled" size="small" />
+                      <span><b>声明式关系</b></span>
+                    </div>
+                    <div class="field-hint">通过 manifest 导入可信实体/关系（来源命名空间锚定）。</div>
+                  </a-col>
+                  <a-col :span="8">
+                    <div style="display:flex; align-items:center; gap:8px">
+                      <a-switch v-model:checked="graphConfig.queryMaterializationEnabled" size="small" />
+                      <span><b>查询具象化</b></span>
+                    </div>
+                    <div class="field-hint">把自然语言问题落到具体图谱路径，提供固定问法模板。</div>
+                  </a-col>
+                  <a-col :span="8">
+                    <div style="display:flex; align-items:center; gap:8px">
+                      <a-switch v-model:checked="graphConfig.reverseEnhancementEnabled" size="small" />
+                      <span><b>关系依据注入问答</b></span>
+                    </div>
+                    <div class="field-hint">把图谱命中的线索作为关系依据注入问答；失败自动回退。</div>
+                  </a-col>
+                </a-row>
+              </div>
 
-          <div v-if="graphEnabled">
-            <div class="sub-section-title">预设模版</div>
-            <div class="preset-grid" v-if="graphPresets.length > 0">
-              <div v-for="p in graphPresets" :key="p.key" class="preset-card"
-                :class="{ selected: selectedGraphPresetKey === p.key }" @click="selectGraphPreset(p)">
-                <div class="preset-card-header">
-                  <span class="preset-card-icon">{{ p.icon }}</span>
-                  <span class="preset-card-name">{{ p.name }}</span>
-                  <a-checkbox :checked="selectedGraphPresetKey === p.key" class="preset-card-check" @click.stop />
-                </div>
-                <div class="preset-card-body">
-                  <p class="preset-card-desc">{{ p.description }}</p>
-                  <div class="preset-card-tags" v-if="p.entityCount > 0">
-                    <a-tag color="blue" size="small">{{ p.entityCount }} 种实体</a-tag>
-                    <a-tag color="green" size="small">{{ p.relationCount }} 种关系</a-tag>
+              <div class="sub-section-title">预设模版</div>
+              <div class="preset-grid" v-if="graphPresets.length > 0">
+                <div v-for="p in graphPresets" :key="p.key" class="preset-card"
+                  :class="{ selected: selectedGraphPresetKey === p.key }" @click="selectGraphPreset(p)">
+                  <div class="preset-card-header">
+                    <span class="preset-card-icon">{{ p.icon }}</span>
+                    <span class="preset-card-name">{{ p.name }}</span>
+                    <a-checkbox :checked="selectedGraphPresetKey === p.key" class="preset-card-check" @click.stop />
+                  </div>
+                  <div class="preset-card-body">
+                    <p class="preset-card-desc">{{ p.description }}</p>
+                    <div class="preset-card-tags" v-if="p.entityCount > 0">
+                      <a-tag color="blue" size="small">{{ p.entityCount }} 种实体</a-tag>
+                      <a-tag color="green" size="small">{{ p.relationCount }} 种关系</a-tag>
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
 
-            <div class="sub-section-title">抽取规则</div>
-            <a-collapse v-model:activeKey="graphActiveKeys" :bordered="false" class="graph-collapse">
-              <a-collapse-panel key="entityTypes" header="实体类型（Entity Types）">
-                <template #extra><a-tag color="blue">{{ graphConfig.entityTypes.length }} 个</a-tag></template>
-                <div v-for="(et, idx) in graphConfig.entityTypes" :key="idx" style="margin-bottom: 8px; display: flex; gap: 8px; align-items: center">
-                  <a-input v-model:value="et.type" placeholder="类型标识（如 story）" style="width: 140px" size="small" />
-                  <a-input v-model:value="et.displayName" placeholder="显示名称（如 用户故事）" style="width: 140px" size="small" />
-                  <a-input v-model:value="et.description" placeholder="描述（LLM 提取依据）" style="flex: 1" size="small" />
-                  <a-button type="link" danger size="small" @click="graphConfig.entityTypes.splice(idx, 1)">删除</a-button>
-                </div>
-                <a-button type="dashed" size="small" @click="graphConfig.entityTypes.push({ type: '', displayName: '', description: '' })" style="margin-top: 4px">+ 添加实体类型</a-button>
-              </a-collapse-panel>
-
-              <a-collapse-panel key="relationTypes" header="关系类型（Relation Types）">
-                <template #extra><a-tag color="green">{{ graphConfig.relationTypes.length }} 个</a-tag></template>
-                <div v-for="(rt, idx) in graphConfig.relationTypes" :key="idx" style="margin-bottom: 12px; padding: 8px; background: #fafafa; border-radius: 4px">
-                  <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 6px">
-                    <a-input v-model:value="rt.relation" placeholder="关系名（如 dependsOn）" style="width: 160px" size="small" />
-                    <a-input v-model:value="rt.description" placeholder="关系描述（LLM 提取依据）" style="flex: 1" size="small" />
-                    <a-button type="link" danger size="small" @click="graphConfig.relationTypes.splice(idx, 1)">删除</a-button>
+              <div class="sub-section-title">抽取规则</div>
+              <a-collapse v-model:activeKey="graphActiveKeys" :bordered="false" class="graph-collapse">
+                <a-collapse-panel key="entityTypes" header="实体类型（Entity Types）">
+                  <template #extra><a-tag color="blue">{{ graphConfig.entityTypes.length }} 个</a-tag></template>
+                  <div v-for="(et, idx) in graphConfig.entityTypes" :key="idx" style="margin-bottom: 8px; display: flex; gap: 8px; align-items: center">
+                    <a-input v-model:value="et.type" placeholder="类型标识（如 story）" style="width: 140px" size="small" />
+                    <a-input v-model:value="et.displayName" placeholder="显示名称（如 用户故事）" style="width: 140px" size="small" />
+                    <a-input v-model:value="et.description" placeholder="描述（LLM 提取依据）" style="flex: 1" size="small" />
+                    <a-button type="link" danger size="small" @click="graphConfig.entityTypes.splice(idx, 1)">删除</a-button>
                   </div>
-                  <div style="display: flex; gap: 8px; align-items: center">
-                    <span style="font-size: 12px; color: #999; white-space: nowrap">源类型:</span>
-                    <a-select v-model:value="rt.sourceTypes" mode="tags" placeholder="可选实体类型" style="flex: 1" size="small" :options="entityTypeOptions" />
-                    <span style="font-size: 12px; color: #999; white-space: nowrap">目标类型:</span>
-                    <a-select v-model:value="rt.targetTypes" mode="tags" placeholder="可选实体类型" style="flex: 1" size="small" :options="entityTypeOptions" />
+                  <a-button type="dashed" size="small" @click="graphConfig.entityTypes.push({ type: '', displayName: '', description: '' })" style="margin-top: 4px">+ 添加实体类型</a-button>
+                </a-collapse-panel>
+
+                <a-collapse-panel key="relationTypes" header="关系类型（Relation Types）">
+                  <template #extra><a-tag color="green">{{ graphConfig.relationTypes.length }} 个</a-tag></template>
+                  <div v-for="(rt, idx) in graphConfig.relationTypes" :key="idx" style="margin-bottom: 12px; padding: 8px; background: #fafafa; border-radius: 4px">
+                    <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 6px">
+                      <a-input v-model:value="rt.relation" placeholder="关系名（如 dependsOn）" style="width: 160px" size="small" />
+                      <a-input v-model:value="rt.description" placeholder="关系描述（LLM 提取依据）" style="flex: 1" size="small" />
+                      <a-button type="link" danger size="small" @click="graphConfig.relationTypes.splice(idx, 1)">删除</a-button>
+                    </div>
+                    <div style="display: flex; gap: 8px; align-items: center">
+                      <span style="font-size: 12px; color: #999; white-space: nowrap">源类型:</span>
+                      <a-select v-model:value="rt.sourceTypes" mode="tags" placeholder="可选实体类型" style="flex: 1" size="small" :options="entityTypeOptions" />
+                      <span style="font-size: 12px; color: #999; white-space: nowrap">目标类型:</span>
+                      <a-select v-model:value="rt.targetTypes" mode="tags" placeholder="可选实体类型" style="flex: 1" size="small" :options="entityTypeOptions" />
+                    </div>
                   </div>
-                </div>
-                <a-button type="dashed" size="small" @click="graphConfig.relationTypes.push({ relation: '', description: '', sourceTypes: [], targetTypes: [] })" style="margin-top: 4px">+ 添加关系类型</a-button>
-              </a-collapse-panel>
+                  <a-button type="dashed" size="small" @click="graphConfig.relationTypes.push({ relation: '', description: '', sourceTypes: [], targetTypes: [] })" style="margin-top: 4px">+ 添加关系类型</a-button>
+                </a-collapse-panel>
 
-              <a-collapse-panel key="impactRules" header="影响分析规则（Impact Rules）">
-                <template #extra><a-tag color="orange">{{ graphConfig.impactRules.length }} 条</a-tag></template>
-                <a-alert type="info" show-icon style="margin-bottom: 8px" message="定义关系 → 影响等级的映射。未匹配的关系默认：一阶 MEDIUM / 二阶 LOW。* 表示匹配任意类型。" />
-                <div v-for="(rule, idx) in graphConfig.impactRules" :key="idx" style="margin-bottom: 6px; display: flex; gap: 8px; align-items: center">
-                  <a-input v-model:value="rule.relation" placeholder="关系名" style="width: 140px" size="small" />
-                  <a-input v-model:value="rule.sourceType" placeholder="源类型" style="width: 120px" size="small" />
-                  <a-input v-model:value="rule.targetType" placeholder="目标类型" style="width: 120px" size="small" />
-                  <a-select v-model:value="rule.impactLevel" placeholder="影响等级" style="width: 110px" size="small">
-                    <a-select-option value="DIRECT">DIRECT</a-select-option>
-                    <a-select-option value="HIGH">HIGH</a-select-option>
-                    <a-select-option value="MEDIUM">MEDIUM</a-select-option>
-                    <a-select-option value="LOW">LOW</a-select-option>
-                  </a-select>
-                  <a-button type="link" danger size="small" @click="graphConfig.impactRules.splice(idx, 1)">删除</a-button>
-                </div>
-                <a-button type="dashed" size="small" @click="graphConfig.impactRules.push({ relation: '', sourceType: '*', targetType: '*', impactLevel: 'MEDIUM' })" style="margin-top: 4px">+ 添加规则</a-button>
-              </a-collapse-panel>
-            </a-collapse>
+                <a-collapse-panel key="impactRules" header="影响分析规则（Impact Rules）">
+                  <template #extra><a-tag color="orange">{{ graphConfig.impactRules.length }} 条</a-tag></template>
+                  <a-alert type="info" show-icon style="margin-bottom: 8px" message="定义关系 → 影响等级的映射。未匹配的关系默认：一阶 MEDIUM / 二阶 LOW。* 表示匹配任意类型。" />
+                  <div v-for="(rule, idx) in graphConfig.impactRules" :key="idx" style="margin-bottom: 6px; display: flex; gap: 8px; align-items: center">
+                    <a-input v-model:value="rule.relation" placeholder="关系名" style="width: 140px" size="small" />
+                    <a-input v-model:value="rule.sourceType" placeholder="源类型" style="width: 120px" size="small" />
+                    <a-input v-model:value="rule.targetType" placeholder="目标类型" style="width: 120px" size="small" />
+                    <a-select v-model:value="rule.impactLevel" placeholder="影响等级" style="width: 110px" size="small">
+                      <a-select-option value="DIRECT">DIRECT</a-select-option>
+                      <a-select-option value="HIGH">HIGH</a-select-option>
+                      <a-select-option value="MEDIUM">MEDIUM</a-select-option>
+                      <a-select-option value="LOW">LOW</a-select-option>
+                    </a-select>
+                    <a-button type="link" danger size="small" @click="graphConfig.impactRules.splice(idx, 1)">删除</a-button>
+                  </div>
+                  <a-button type="dashed" size="small" @click="graphConfig.impactRules.push({ relation: '', sourceType: '*', targetType: '*', impactLevel: 'MEDIUM' })" style="margin-top: 4px">+ 添加规则</a-button>
+                </a-collapse-panel>
+              </a-collapse>
 
-            <div class="sub-section-title">额外提取提示</div>
-            <a-textarea v-model:value="graphConfig.extractionPromptExtra"
-              placeholder="可选的额外提示词，附加到 LLM 实体提取的 System Prompt 中（如：所有实体均来自产品需求文档 PRD，请识别需求中的业务概念而非技术概念）"
-              :rows="3" :maxlength="2000" show-count />
-          </div>
+              <div class="sub-section-title" style="margin-top: 12px">额外提取提示</div>
+              <a-textarea v-model:value="graphConfig.extractionPromptExtra"
+                placeholder="可选的额外提示词，附加到 LLM 实体提取的 System Prompt 中"
+                :rows="3" :maxlength="2000" show-count />
+            </a-collapse-panel>
+          </a-collapse>
         </a-card>
       </a-tab-pane>
 
@@ -716,7 +713,7 @@ function goSearch() {
 }
 
 function goGraph() {
-  router.push(`/kb/${kbId}/graph`);
+  router.push(`/kb/${kbId}/graph-query`);
 }
 
 function goRelationshipSources() {
@@ -827,6 +824,7 @@ function setEnumOptions(field, text) {
 }
 
 const graphActiveKeys = ref([]);
+const graphAdvancedKeys = ref([]);
 const graphPresets = ref([]);
 const selectedGraphPresetKey = ref("");
 const showGraphPresetModal = ref(false);
@@ -849,8 +847,30 @@ const tagColumns = [
   { title: "文档数", dataIndex: "docCount", key: "docCount", width: 100 },
   { title: "操作", key: "action", width: 80 },
 ];
+// 打开关系增强时固化默认预设（代码基础设施），无需用户手填实体/关系规则
+function applyDefaultGraphPreset() {
+  if (!graphEnabled.value || selectedGraphPresetKey.value || !graphPresets.value.length) return;
+  const preset = graphPresets.value.find(p => p.key === "code_infra") || graphPresets.value.find(p => p.key !== "custom");
+  if (!preset?.graphConfig) return;
+  const gc = preset.graphConfig;
+  isApplyingPreset.value = true;
+  try {
+    graphConfig.entityTypes = (gc.entityTypes || []).map(et => ({ ...et }));
+    graphConfig.relationTypes = (gc.relationTypes || []).map(rt => ({
+      ...rt, sourceTypes: [...(rt.sourceTypes || [])], targetTypes: [...(rt.targetTypes || [])],
+    }));
+    graphConfig.impactRules = (gc.impactRules || []).map(r => ({ ...r }));
+    graphConfig.extractionPromptExtra = gc.extractionPromptExtra || "";
+    graphConfig.reverseEnhancementEnabled = true;
+    selectedGraphPresetKey.value = preset.key;
+  } finally {
+    setTimeout(() => { isApplyingPreset.value = false; }, 0);
+  }
+}
+
 function onGraphToggle() {
   // 开关切换仅标记变更，实际持久化在保存配置时一起提交
+  if (graphEnabled.value) applyDefaultGraphPreset();
 }
 
 // 图谱配置（与 ext_attrs.graphConfig 双向同步）
@@ -1160,6 +1180,7 @@ async function loadGraphPresets() {
     const res = await getGraphConfigPresets();
     if (res.data.code === "200" && res.data.data) {
       graphPresets.value = res.data.data;
+      applyDefaultGraphPreset();
     }
   } catch { /* 降级，无预设不影响使用 */ }
 }

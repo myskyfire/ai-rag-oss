@@ -51,6 +51,8 @@ class FaqDomainServiceTest {
         assertEquals("active", saved.getStatus());
         assertEquals(0, saved.getIsDeleted());
         assertEquals(1001L, saved.getCreatedBy());
+        assertEquals(7L, saved.getTeamId());
+        assertEquals(1001L, saved.getOwnerId());
         assertEquals(81L, result.getId());
         assertEquals("积分规则如何计算？", result.getQuestion());
         assertEquals("active", result.getStatus());
@@ -129,6 +131,7 @@ class FaqDomainServiceTest {
         command.setSourceUrl("https://example.invalid/points");
         command.setVisibilityScope("team");
         command.setCreatedBy(1001L);
+        command.setTeamId(7L);
         return command;
     }
 

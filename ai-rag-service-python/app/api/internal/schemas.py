@@ -296,6 +296,17 @@ class GraphStatsResponse(BaseModel):
     relation_type_count: int = Field(default=0)
 
 
+class GraphEntityNamesRequest(InternalBaseRequest):
+    """图谱实体补全请求：供前端预设问法选择实体，不暴露 Cypher。"""
+    kb_id: str = Field(..., description="知识库 ID")
+    keyword: str = Field(default="", max_length=100, description="实体名关键字")
+    limit: int = Field(default=50, ge=1, le=200, description="最多返回实体数")
+
+
+class GraphEntityNamesResponse(BaseModel):
+    entities: list[dict] = Field(default_factory=list)
+
+
 class ImpactRule(BaseModel):
     """影响分析规则：关系 → 影响等级映射。"""
     relation: str = Field(..., description="关系类型（如 dependsOn、implements）")

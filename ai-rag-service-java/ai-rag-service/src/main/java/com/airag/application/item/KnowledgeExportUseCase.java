@@ -92,7 +92,7 @@ public class KnowledgeExportUseCase {
             row.put("kbId", item.getKbId());
             row.put("title", item.getTitle());
             row.put("knowledgeType", item.getKnowledgeType());
-            row.put("sourceType", item.getSourceType() == null ? null : item.getSourceType().name());
+            row.put("sourceType", item.getSourceType());
             row.put("sourceRef", item.getSourceRef());
             row.put("visibilityScope", item.getVisibilityScope());
             row.put("status", item.getStatus());

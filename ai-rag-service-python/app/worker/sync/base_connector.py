@@ -19,6 +19,72 @@ DELETE_RECONCILE = "delete_reconcile"
 WEBHOOK = "webhook"
 SYNCABLE = "syncable"
 
+# 源端身份类别（与 external_identity_map.identity_type 取值对齐）
+IDENTITY_USER = "user"
+IDENTITY_GROUP = "group"
+
+
+class ConnectorAclError(RuntimeError):
+    """源端 ACL 拉取失败。
+
+    为什么单独定义异常而不是返回默认 Acl：受限文档一旦被当成 inherit 入库，
+    就会对知识库范围内的所有用户可见（越权）。因此拉取失败必须让本次同步明确失败，
+    由调用方决定重试或通过配置（aclPullEnabled=false）显式回退到继承知识库范围——
+    不允许静默降级。
+    """
+
+    def __init__(self, source_type: str, source_ref: str, reason: str) -> None:
+        self.source_type = source_type
+        self.source_ref = source_ref
+        self.reason = reason
+        super().__init__(f"[{source_type}] ACL 拉取失败 | source_ref={source_ref} | {reason}")
+
+
+@dataclass
+class SourceIdentity:
+    """源端身份（用户/组）上报契约。
+
+    连接器在拉取文档 ACL 时顺带产出协作者/授权成员身份，由编排器统一写入
+    external_identity_map，供平台管理员核对或按 email/mobile 自动匹配平台用户。
+    外部 ID 未映射时检索侧 fail-closed（不匹配），所以上报缺失只会导致"看不到"，
+    不会导致越权。
+
+    - identity_type: user | group
+    - external_id:   源端稳定标识（飞书 openid/chat_id/department_id，Confluence accountId/组名）
+    - display_name:  展示名，便于管理员在映射页面核对
+    - email/mobile:  仅 user 有值，供自动匹配平台 sys_user（可选）
+    """
+
+    source_type: str = ""
+    identity_type: str = IDENTITY_USER
+    external_id: str = ""
+    display_name: str = ""
+    email: str = ""
+    mobile: str = ""
+
+    def __post_init__(self) -> None:
+        self.source_type = (self.source_type or "").strip().lower()
+        self.identity_type = (self.identity_type or IDENTITY_USER).strip().lower()
+        self.external_id = (self.external_id or "").strip()
+        self.display_name = (self.display_name or "").strip()
+        self.email = (self.email or "").strip().lower()
+        self.mobile = (self.mobile or "").strip()
+
+    @property
+    def valid(self) -> bool:
+        return bool(self.external_id) and self.identity_type in {IDENTITY_USER, IDENTITY_GROUP}
+
+    def to_record(self) -> dict[str, Any]:
+        """产出写库记录（键名对齐 external_identity_map 列与 MySQLClient 入参）。"""
+        return {
+            "source_type": self.source_type,
+            "identity_type": self.identity_type,
+            "external_id": self.external_id,
+            "display_name": self.display_name,
+            "email": self.email if self.identity_type == IDENTITY_USER else "",
+            "mobile": self.mobile if self.identity_type == IDENTITY_USER else "",
+        }
+
 
 @dataclass
 class Acl:
@@ -230,3 +296,33 @@ class BaseConnector:
     async def fetch_acl(self, source_ref: str) -> Acl:
         """拉取文档 ACL。声明 ACL 能力的源应覆盖；默认继承知识库可见范围。"""
         return Acl()
+
+    async def fetch_acl_or_config(self, source_ref: str) -> Acl:
+        """带开关的 ACL 拉取入口：aclPullEnabled=false 时显式回退为继承知识库范围。
+
+        默认开启：连接器声明了 ACL 能力，就应默认按源端真实权限入库，
+        而不是让管理员以为"配了权限"实际却是公开。真实源端缺少权限时，
+        fetch_acl 抛 ConnectorAclError 让本次同步失败并把原因写进日志，
+        由管理员决定补权限或显式关闭开关。
+        """
+        if not self.acl_pull_enabled:
+            return Acl(mode="inherit")
+        return await self.fetch_acl(source_ref)
+
+    @property
+    def acl_pull_enabled(self) -> bool:
+        value = self.config.get("aclPullEnabled", True)
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            return value.strip().lower() not in {"false", "0", "no", "off", ""}
+        return bool(value)
+
+    async def collect_identities(self, source_refs: list[str] | None = None) -> list[SourceIdentity]:
+        """上报源端身份（用户/组）供 external_identity_map 核对与自动匹配。
+
+        可选扩展点：支持 ACL 的源在拉取权限名单时顺带产出 SourceIdentity，
+        编排器统一调本方法并写入映射表，接入新源无需改编排器。
+        默认无身份上报；编排器已捕获异常，失败只降级为无新身份。
+        """
+        return []

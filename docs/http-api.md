@@ -5,8 +5,8 @@
 | 项目 | 内容 |
 |---|---|
 | 文档名称 | RAG平台 HTTP 接口文档（对外） |
-| 版本 | V1.10 |
-| 日期 | 2026-12-18 |
+| 版本 | V1.11 |
+| 日期 | 2026-12-24 |
 | 适用范围 | 第三方系统通过 HTTP REST 接口调用 RAG 平台（检索、问答、知识库/知识对象管理、结构化推送、定时生效、评测、Webhook 等） |
 | 总览 | [对外 API 总览](external-api.md)（接入方唯一入口，能力全景与鉴权说明） |
 | 配套文档 | [MCP API 参考](mcp-api.md)、[MCP 客户端接入指南](mcp-client-guide.md)、[PRD 接入说明](prd-source-http.md)、[FAQ API](faq-api.md) |
@@ -27,6 +27,7 @@
 | `/ai-rag-service-java/rag/ask` | POST | 知识问答 |
 | `/ai-rag-service-java/rag/ask/stream` | POST | SSE 流式问答（支持图文多图 / OCR；v1.10） |
 | `/ai-rag-service-java/rag/graph-query` | POST | 通用图谱分析（只读；确认关系、参考线索与正文补充分区返回） |
+| `/ai-rag-service-java/rag/graph-query/entities` | GET | 图谱实体名补全（只读；供预设问法选择实体，V1.11） |
 | `/ai-rag-service-java/rag/kbs` | GET | 知识库列表（支持 parentId / kbCode 筛选） |
 | `/ai-rag-service-java/rag/kbs` | POST | 创建知识库 |
 | `/ai-rag-service-java/rag/kbs/{kbId}` | GET | 知识库详情（按 ID） |
@@ -495,7 +496,7 @@ POST /ai-rag-service-java/rag/search
 | `hits[].rerankScore` | Double | ReRank 重排序得分（`needRerank=true` 时返回） |
 | `hits[].chunkType` | String | 分块类型：`text` / `table` / `code` / `faq` / `image` |
 | `hits[].sectionTitle` | String | 所属章节标题（有章节结构的文档） |
-| `hits[].sourceType` | String | 来源：`upload` / `manual_input` / `feishu` / `jira` / `api_push` |
+| `hits[].sourceType` | String | 来源：`upload` / `manual_input` / `feishu` / `confluence` / `url_import` / `api_push` 及扩展连接器类型 |
 | `hits[].sourceUrl` | String | 原始文件 URL（如有） |
 | `hits[].sourceRef` | String | 来源引用标识 |
 | `hits[].sourcePage` | Integer | 源文件页码（PDF/Word） |
@@ -1786,8 +1787,8 @@ Content-Type: application/json
 |---|---|---:|---|---|
 | `query` | string | 是 | 1–500 | 自然语言问题、稳定实体标识、实体名称或本次只读分析文本。|
 | `kbId` | string | 是 | 单一已授权 KB | 不支持跨 KB。|
-| `sourceKind` | string | 否 | `declared`；`declared` / `inferred` / `all` | 来源选择；`all` 分别返回两个来源分区，并非混合图。|
-| `sourceNamespace` | string | 条件必填 | 1–64 | `declared`、`all` 时必填，只限制 declared 分区；inferred-only 不传。|
+| `sourceKind` | string | 否 | 缺省自动选源；`declared` / `inferred` / `all` | V1.11 起缺省时服务端自动优先已同步成功的声明式关系（并自动取命名空间），否则回退自动抽取图；显式传参保持原语义。`all` 分别返回两个来源分区，并非混合图。|
+| `sourceNamespace` | string | 条件必填 | 1–64 | 自动选源时由服务端填充；显式 `declared`、`all` 时必填，只限制 declared 分区；inferred-only 不传。|
 | `scope` | string | 否 | `knowledge_base`；`knowledge_base` / `related_history` | 兼容别名。`related_history` 等价于未显式 goal 时的同名目标；与 `analysisGoal` 冲突时返回 400。|
 | `analysisGoal` | string | 否 | `general_qa`；`related_history` / `impact_range` / `general_qa` | 兼容 `impact`、`general`。服务端据此选择受控排序、输出和正文补充范围；不扩大权限或图查询能力。|
 | `audienceRole` | string | 否 | `general`；`product` / `developer` / `tester` / `operations` / `general` | 调整已返回 declared 复核项的服务端排序/呈现；不会改变权限、事实、证据或遍历范围。|
@@ -1825,6 +1826,21 @@ Content-Type: application/json
 
 声明式关系、自动抽取参考线索和正文检索补充不能相互升级或混用：可追溯关系事实只可来自 declared；仅 `analysisGoal=impact_range` 的 `impactSummary` 是待复核影响范围，不能视作确认影响；inferred 永远是 `referenceOnly`；`ragSupplement` 不构成图谱关系或图谱证据。功能关闭、空路径与处理失败是不同状态；处理面故障不得被伪装为无路径。
 
+## 2.1.4 图谱实体名补全（V1.11）
+
+```http
+GET /ai-rag-service-java/rag/graph-query/entities?kbId=2131759330750529537&keyword=订单
+```
+
+只读端点，供前端预设问法做实体补全。复用 `graph-query` 同一套单 KB 授权与敏感范围校验，不暴露 Cypher 或图库内部标识。
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---:|---|
+| `kbId` | Long | 是 | 单一已授权知识库 ID |
+| `keyword` | string | 否 | 实体名关键字，空时返回前 50 个实体 |
+
+返回 `data.entities[]`，每项含 `name`、`type`、`sourceKind`（`inferred` / `declared`）；图服务关闭或失败时降级为空数组，不阻断调用。声明式关系导入流程见[声明式关系导入指南](relationship-source-import-guide.md)。
+
 ## 附录 B：枚举值速查
 
 ### B.1 检索模式
@@ -1851,9 +1867,10 @@ Content-Type: application/json
 | `upload` | 页面/API 上传文件 |
 | `manual_input` | 手动输入文本 |
 | `api_push` | 第三方系统 API 推送 |
-| `feishu` | 飞书文档（P2） |
-| `jira` | Jira Issue/Wiki（P2） |
+| `feishu` | 飞书文档 |
+| `confluence` | Confluence 页面 |
 | `url_import` | 单个公开 HTTP/HTTPS URL 导入（仅文本/HTML；服务端受控抓取） |
+| 其他 | 通过连接器扩展点接入的自定义类型（由 `GET /rag/data-sources/connectors` 返回） |
 
 ### B.4 分块类型 `chunkType`
 

@@ -641,7 +641,7 @@ public class TaskCompensationScheduler {
             if (ds.getSourceType() == null) {
                 continue;
             }
-            String code = ds.getSourceType().getCode();
+            String code = ds.getSourceType();
             if ("upload".equals(code) || "manual_input".equals(code)) {
                 continue;
             }
@@ -662,7 +662,7 @@ public class TaskCompensationScheduler {
                 compensateOneDataSource(ds);
             } catch (Exception e) {
                 LOGGER.warn("External deletion compensation failed for dataSourceId={}, sourceType={}",
-                    ds.getId(), ds.getSourceType() != null ? ds.getSourceType().getCode() : "null", e);
+                    ds.getId(), ds.getSourceType() != null ? ds.getSourceType() : "null", e);
             }
         }
     }
@@ -688,7 +688,7 @@ public class TaskCompensationScheduler {
         }
 
         LOGGER.warn("External deletion compensation: dataSourceId={} is {}/{}, cleaned up {} orphan items",
-            ds.getId(), ds.getStatus(), ds.getSourceType() != null ? ds.getSourceType().getCode() : "null",
+            ds.getId(), ds.getStatus(), ds.getSourceType() != null ? ds.getSourceType() : "null",
             deletedCount);
     }
 

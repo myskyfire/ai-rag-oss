@@ -14,6 +14,13 @@ public class NotificationEntity {
     public static final String TYPE_REVIEW_APPROVED = "review_approved";
     public static final String TYPE_REVIEW_REJECTED = "review_rejected";
     public static final String TYPE_REVIEW_DELETE_REQUESTED = "review_delete_requested";
+    /** 知识维护工单（查询懒触发）：新鲜度到期/临近到期/内容冲突，通知文档负责人。 */
+    public static final String TYPE_KNOWLEDGE_STALE = "knowledge_stale";
+    public static final String TYPE_KNOWLEDGE_AGING = "knowledge_aging";
+    public static final String TYPE_KNOWLEDGE_CONFLICT = "knowledge_conflict";
+    public static final String TYPE_KNOWLEDGE_INCORRECT = "knowledge_incorrect";
+    public static final String TYPE_KNOWLEDGE_UNSAFE = "knowledge_unsafe";
+
     /** 团队存储额度扩容申请：提交通知平台管理员 / 结果通知申请人。 */
     public static final String TYPE_QUOTA_REQUEST_SUBMITTED = "quota_request_submitted";
     public static final String TYPE_QUOTA_REQUEST_APPROVED = "quota_request_approved";

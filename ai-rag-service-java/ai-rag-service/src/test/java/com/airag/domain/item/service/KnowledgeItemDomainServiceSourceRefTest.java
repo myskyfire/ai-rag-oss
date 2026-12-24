@@ -80,7 +80,7 @@ class KnowledgeItemDomainServiceSourceRefTest {
                 () -> service().createTextItem(command));
 
         verify(knowledgeItemRepository, never()).createTextItem(any());
-        verify(taskRepository, never()).saveTask(anyString(), any(), any(), anyLong(), any(), any(), anyString());
+        verify(taskRepository, never()).saveTask(anyString(), any(), any(), anyLong(), any(), anyString(), anyString());
         verify(outboxEventRepository, never()).insertEvent(anyString(), anyLong(), anyString(), anyString());
         verify(pythonServiceGateway, never()).notifyTask(anyString());
     }
@@ -105,7 +105,7 @@ class KnowledgeItemDomainServiceSourceRefTest {
         existing.setExtAttrs("{\"contentHash\":\"" + cn.hutool.crypto.digest.DigestUtil.md5Hex(command.getContent()) + "\"}");
         when(knowledgeBaseRepository.existsById(101L)).thenReturn(true);
         when(knowledgeItemRepository.findByKbIdSourceTypeAndSourceRef(
-                101L, com.airag.domain.enums.SourceType.API_PUSH, command.getSourceRef())).thenReturn(existing);
+                101L, "api_push", command.getSourceRef())).thenReturn(existing);
 
         com.airag.domain.item.vo.AsyncOperationResultVO result = service().createTextItem(command);
 
@@ -116,7 +116,7 @@ class KnowledgeItemDomainServiceSourceRefTest {
         assertEquals("v1", result.getResourceState().getEffectiveVersion());
         verify(objectStorage, never()).putObject(anyString(), any(), anyString());
         verify(knowledgeItemRepository, never()).createTextItem(any());
-        verify(taskRepository, never()).saveTask(anyString(), any(), any(), anyLong(), any(), any(), anyString());
+        verify(taskRepository, never()).saveTask(anyString(), any(), any(), anyLong(), any(), anyString(), anyString());
         verify(outboxEventRepository, never()).insertEvent(anyString(), anyLong(), anyString(), anyString());
         verify(pythonServiceGateway, never()).notifyTask(anyString());
     }
@@ -133,6 +133,8 @@ class KnowledgeItemDomainServiceSourceRefTest {
 
         when(knowledgeBaseRepository.existsById(101L)).thenReturn(true);
         when(knowledgeBaseRepository.getConfigSnapshot(101L)).thenReturn("{}");
+        // 归属权威：知识库所属团队随任务 payload 下发，Python 入库据此写 chunk.team_id 与索引 payload
+        when(knowledgeBaseRepository.findById(101L)).thenReturn(kbWithTeam(101L, 42L));
         doAnswer(invocation -> {
             Map<String, Object> record = invocation.getArgument(0);
             record.put("itemId", 9001L);
@@ -140,14 +142,15 @@ class KnowledgeItemDomainServiceSourceRefTest {
         }).when(knowledgeItemRepository).createTextItem(any());
         TaskEntity task = new TaskEntity();
         task.setTaskCode("TASK_ITEM_9001_TEST");
-        when(taskRepository.saveTask(anyString(), any(), any(), anyLong(), any(), any(), anyString()))
+        when(taskRepository.saveTask(anyString(), any(), any(), anyLong(), any(), anyString(), anyString()))
                 .thenReturn(task);
 
         service().createTextItem(command);
 
         ArgumentCaptor<String> payloadCaptor = ArgumentCaptor.forClass(String.class);
-        verify(taskRepository).saveTask(anyString(), any(), any(), anyLong(), any(), any(), payloadCaptor.capture());
+        verify(taskRepository).saveTask(anyString(), any(), any(), anyLong(), any(), anyString(), payloadCaptor.capture());
         assertEquals("points-prd:test_neo:story-3", JSONUtil.parseObj(payloadCaptor.getValue()).getStr("sourceRef"));
+        assertEquals(42L, JSONUtil.parseObj(payloadCaptor.getValue()).getLong("teamId"));
     }
 
     @Test
@@ -170,7 +173,7 @@ class KnowledgeItemDomainServiceSourceRefTest {
         }).when(knowledgeItemRepository).createTextItem(any());
         TaskEntity task = new TaskEntity();
         task.setTaskCode("TASK_ITEM_9002_TEST");
-        when(taskRepository.saveTask(anyString(), any(), any(), anyLong(), any(), any(), anyString()))
+        when(taskRepository.saveTask(anyString(), any(), any(), anyLong(), any(), anyString(), anyString()))
                 .thenReturn(task);
 
         service().createTextItem(command);
@@ -247,7 +250,7 @@ class KnowledgeItemDomainServiceSourceRefTest {
         when(knowledgeBaseRepository.getConfigSnapshot(101L)).thenReturn("{}");
         TaskEntity task = new TaskEntity();
         task.setTaskCode("TASK_ITEM_9001_TEST");
-        when(taskRepository.saveTask(anyString(), any(), any(), anyLong(), any(), any(), anyString()))
+        when(taskRepository.saveTask(anyString(), any(), any(), anyLong(), any(), anyString(), anyString()))
                 .thenReturn(task);
 
         service().updateItem(9001L, fileReplacement("first.md", "first content"));
@@ -327,6 +330,14 @@ class KnowledgeItemDomainServiceSourceRefTest {
         return task;
     }
 
+    private com.airag.infrastructure.entity.KnowledgeBaseEntity kbWithTeam(Long kbId, Long teamId) {
+        com.airag.infrastructure.entity.KnowledgeBaseEntity kb =
+                new com.airag.infrastructure.entity.KnowledgeBaseEntity();
+        kb.setId(kbId);
+        kb.setTeamId(teamId);
+        return kb;
+    }
+
     private KnowledgeItemEntity item(Long itemId, Long kbId, Integer currentVersion) {
         KnowledgeItemEntity item = new KnowledgeItemEntity();
         item.setId(itemId);
@@ -342,6 +353,76 @@ class KnowledgeItemDomainServiceSourceRefTest {
         command.setFileBytes(content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         command.setContentType("text/markdown");
         return command;
+    }
+
+    @Test
+    void shouldPersistCreatorFromSaTokenStringLoginIdWhenCreatingTextItem() {
+        CreateKnowledgeItemCommand command = new CreateKnowledgeItemCommand();
+        command.setKbId(101L);
+        command.setItemTitle("归属回归-字符串登录ID");
+        command.setContent("正文");
+        command.setKnowledgeType("document");
+        command.setSourceType("api_push");
+        command.setSourceRef("e2e:string-login-id");
+
+        when(knowledgeBaseRepository.existsById(101L)).thenReturn(true);
+        when(knowledgeBaseRepository.getConfigSnapshot(101L)).thenReturn("{}");
+        when(knowledgeBaseRepository.findById(101L)).thenReturn(kbWithTeam(101L, 42L));
+        doAnswer(invocation -> {
+            Map<String, Object> record = invocation.getArgument(0);
+            record.put("itemId", 9002L);
+            return null;
+        }).when(knowledgeItemRepository).createTextItem(any());
+        when(taskRepository.saveTask(anyString(), any(), any(), anyLong(), any(), anyString(), anyString()))
+                .thenReturn(new TaskEntity());
+
+        // Sa-Token 登录 ID 经 Redis 反序列化后为字符串；修复前 resolveCurrentUserId 仅接受 Number，会漏写 createdBy
+        try (org.mockito.MockedStatic<cn.dev33.satoken.stp.StpUtil> stp =
+                     org.mockito.Mockito.mockStatic(cn.dev33.satoken.stp.StpUtil.class)) {
+            stp.when(cn.dev33.satoken.stp.StpUtil::checkLogin).thenAnswer(i -> null);
+            stp.when(cn.dev33.satoken.stp.StpUtil::getLoginId).thenReturn("2133764264681406465");
+
+            service().createTextItem(command);
+        }
+
+        ArgumentCaptor<Map<String, Object>> recordCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(knowledgeItemRepository).createTextItem(recordCaptor.capture());
+        assertEquals(2133764264681406465L, recordCaptor.getValue().get("createdBy"));
+        assertEquals(42L, recordCaptor.getValue().get("teamId"));
+    }
+
+    @Test
+    void shouldPreferCurrentIdentityProviderOverSaTokenWhenResolvingCreator() {
+        CreateKnowledgeItemCommand command = new CreateKnowledgeItemCommand();
+        command.setKbId(101L);
+        command.setItemTitle("归属回归-身份提供器优先");
+        command.setContent("正文");
+        command.setKnowledgeType("document");
+        command.setSourceType("api_push");
+        command.setSourceRef("e2e:identity-first");
+
+        when(knowledgeBaseRepository.existsById(101L)).thenReturn(true);
+        when(knowledgeBaseRepository.getConfigSnapshot(101L)).thenReturn("{}");
+        when(knowledgeBaseRepository.findById(101L)).thenReturn(kbWithTeam(101L, 42L));
+        doAnswer(invocation -> {
+            Map<String, Object> record = invocation.getArgument(0);
+            record.put("itemId", 9003L);
+            return null;
+        }).when(knowledgeItemRepository).createTextItem(any());
+        when(taskRepository.saveTask(anyString(), any(), any(), anyLong(), any(), anyString(), anyString()))
+                .thenReturn(new TaskEntity());
+
+        KnowledgeItemDomainService svc = service();
+        com.airag.common.auth.CurrentIdentityProvider provider =
+                org.mockito.Mockito.mock(com.airag.common.auth.CurrentIdentityProvider.class);
+        when(provider.getCurrentUserId()).thenReturn(777L);
+        svc.setCurrentIdentityProvider(provider);
+
+        svc.createTextItem(command);
+
+        ArgumentCaptor<Map<String, Object>> recordCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(knowledgeItemRepository).createTextItem(recordCaptor.capture());
+        assertEquals(777L, recordCaptor.getValue().get("createdBy"));
     }
 
     private KnowledgeItemDomainService service() {

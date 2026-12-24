@@ -97,25 +97,32 @@ class SyncOrchestrator:
             # 派生目标版本号；Java 在所有跟进任务成功后切换路由
             target_version = payload.get("targetVersion") or stored_item.get("effective_version", "")
             for followup_type in raw_item.get("followupTaskTypes", ["parse", "chunk", "embed", "index"]):
+                followup_payload = {
+                    "kbId": stored_item["kb_id"],
+                    "itemId": stored_item["id"],
+                    "sourceType": stored_item["source_type"],
+                    "sourceRef": stored_item["source_ref"],
+                    "sourceUrl": stored_item["source_url"],
+                    "rawText": stored_item["content_text"],
+                    "parseMode": stored_item["parse_mode"],
+                    "effectiveConfigVersion": payload.get("effectiveConfigVersion", "draft"),
+                    "configSnapshot": payload.get("configSnapshot", {}),
+                    "targetVersion": str(target_version),
+                    "deleteOldReplicaAfterSwitch": payload.get("deleteOldReplicaAfterSwitch", False),
+                }
+                # 团队归属随任务下发：优先落库后的 team_id，缺失时由入库链路按 kbId 回查
+                stored_team_id = stored_item.get("team_id")
+                if stored_team_id is None:
+                    stored_team_id = raw_item.get("teamId")
+                if stored_team_id is not None:
+                    followup_payload["teamId"] = stored_team_id
                 followup_task = {
                     "task_code": f"{task.get('task_code')}-{stored_item['id']}-{followup_type}",
                     "task_type": followup_type,
                     "task_status": "pending",
                     "item_id": stored_item["id"],
                     "source_type": stored_item["source_type"],
-                    "payload": {
-                        "kbId": stored_item["kb_id"],
-                        "itemId": stored_item["id"],
-                        "sourceType": stored_item["source_type"],
-                        "sourceRef": stored_item["source_ref"],
-                        "sourceUrl": stored_item["source_url"],
-                        "rawText": stored_item["content_text"],
-                        "parseMode": stored_item["parse_mode"],
-                        "effectiveConfigVersion": payload.get("effectiveConfigVersion", "draft"),
-                        "configSnapshot": payload.get("configSnapshot", {}),
-                        "targetVersion": str(target_version),
-                        "deleteOldReplicaAfterSwitch": payload.get("deleteOldReplicaAfterSwitch", False),
-                    },
+                    "payload": followup_payload,
                 }
                 await self._mysql_client.push_pending_task(followup_task)
                 followup_tasks.append(followup_task)
@@ -222,7 +229,39 @@ class SyncOrchestrator:
             "【同步协调】连接器拉取完成 | task_code=%s | source_type=%s | items=%d | capabilities=%s",
             payload.get("taskCode", "-"), source_type, len(sync_items), sorted(connector.CAPABILITIES),
         )
+        # 通用身份上报扩展点：任何实现了 BaseConnector.collect_identities 的源
+        # （内置或 extensions/connectors 扩展）都在此统一写 external_identity_map，
+        # 编排器不感知具体源类型。身份上报失败不得阻断文档同步。
+        await self._report_identities(connector, [item.source_ref for item in sync_items])
         return [self._sync_item_to_payload(item) for item in sync_items]
+
+    async def _report_identities(self, connector, source_refs: list[str]) -> None:
+        from app.worker.sync.base_connector import BaseConnector
+
+        if not isinstance(connector, BaseConnector):
+            return
+        upsert = getattr(self._mysql_client, "upsert_external_identities", None)
+        if not callable(upsert):
+            return
+        try:
+            identities = await connector.collect_identities(source_refs)
+            records = [
+                identity.to_record()
+                for identity in (identities or [])
+                if getattr(identity, "valid", False)
+            ]
+            if not records:
+                return
+            stored = await upsert(records)
+            logger.info(
+                "【同步协调】身份映射上报完成 | source_type=%s | reported=%d | stored=%s",
+                connector.SOURCE_TYPE, len(records),
+                len(stored) if isinstance(stored, list) else stored,
+            )
+        except Exception:  # noqa: BLE001 - 辅助链路降级不影响文档同步
+            logger.exception(
+                "【同步协调】身份映射上报失败，已跳过 | source_type=%s", connector.SOURCE_TYPE
+            )
 
     @staticmethod
     def _sync_item_to_payload(item) -> dict:
@@ -269,32 +308,39 @@ class SyncOrchestrator:
         )
         config_snapshot = payload.get("newConfigSnapshot") or payload.get("configSnapshot") or {}
         for followup_type in followup_task_types:
+            reindex_payload = {
+                "kbId": item["kb_id"],
+                "itemId": item["id"],
+                "sourceType": item["source_type"],
+                "sourceRef": reindex_source_ref,
+                "sourceUrl": item["source_url"],
+                "rawText": raw_text,
+                "objectKey": object_key,
+                "parseMode": item_metadata.get("parse_mode", item["parse_mode"]) if item_metadata else item["parse_mode"],
+                "effectiveConfigVersion": payload.get("effectiveVersion", item["effective_version"]),
+                "configSnapshot": config_snapshot,
+                "oldConfigSnapshot": payload.get("oldConfigSnapshot"),
+                "newConfigSnapshot": payload.get("newConfigSnapshot"),
+                "targetVersion": str(target_version),
+                "deleteOldReplicaAfterSwitch": payload.get("deleteOldReplicaAfterSwitch", False),
+                "triggerReason": payload.get("triggerReason", "manual_reindex"),
+                # 就地重建：先按 item 删除在线集合旧副本，再写回在线集合，
+                # 不写入版本后缀集合、不依赖 alias 切换。
+                "inPlaceReindex": True,
+            }
+            # 团队归属随任务下发：item 落库记录（或条目元数据）里的 team_id，缺失时由入库链路回查
+            reindex_team_id = item.get("team_id")
+            if reindex_team_id is None and item_metadata:
+                reindex_team_id = item_metadata.get("team_id")
+            if reindex_team_id is not None:
+                reindex_payload["teamId"] = reindex_team_id
             followup_task = {
                 "task_code": f"{task.get('task_code')}-{item['id']}-{followup_type}",
                 "task_type": followup_type,
                 "task_status": "pending",
                 "item_id": item["id"],
                 "source_type": item["source_type"],
-                "payload": {
-                    "kbId": item["kb_id"],
-                    "itemId": item["id"],
-                    "sourceType": item["source_type"],
-                    "sourceRef": reindex_source_ref,
-                    "sourceUrl": item["source_url"],
-                    "rawText": raw_text,
-                    "objectKey": object_key,
-                    "parseMode": item_metadata.get("parse_mode", item["parse_mode"]) if item_metadata else item["parse_mode"],
-                    "effectiveConfigVersion": payload.get("effectiveVersion", item["effective_version"]),
-                    "configSnapshot": config_snapshot,
-                    "oldConfigSnapshot": payload.get("oldConfigSnapshot"),
-                    "newConfigSnapshot": payload.get("newConfigSnapshot"),
-                    "targetVersion": str(target_version),
-                    "deleteOldReplicaAfterSwitch": payload.get("deleteOldReplicaAfterSwitch", False),
-                    "triggerReason": payload.get("triggerReason", "manual_reindex"),
-                    # 就地重建：先按 item 删除在线集合旧副本，再写回在线集合，
-                    # 不写入版本后缀集合、不依赖 alias 切换。
-                    "inPlaceReindex": True,
-                },
+                "payload": reindex_payload,
             }
             await self._mysql_client.push_pending_task(followup_task)
             followup_tasks.append(followup_task)

@@ -131,6 +131,38 @@ public class SearchDomainService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AuthorityWeighting authorityWeighting = new AuthorityWeighting();
 
+    // ---- 权威源分层裁决（默认关闭，保持既有检索行为不变）----
+    /** 权威源裁决总开关：同源副本去重 + 近分权威破局 + 每源配额。 */
+    @Value("${rag.search.authority-arbitration.enabled:false}")
+    private boolean authorityArbitrationEnabled;
+    /** 语义分差不超过该值时才允许权威度破局。 */
+    @Value("${rag.search.authority-arbitration.tie-delta:0.05}")
+    private double authorityTieDelta;
+    /** 权威度差达到该门槛才触发上浮。 */
+    @Value("${rag.search.authority-arbitration.min-gap:0.20}")
+    private double authorityMinGap;
+    /** 单一来源在结果中的最大条数（0=不限）。 */
+    @Value("${rag.search.authority-arbitration.max-per-source:0}")
+    private int authorityMaxPerSource;
+
+    // ---- 查询懒触发知识维护工单（默认关闭，纯旁路 fail-soft）----
+    /** 工单总开关：命中新鲜度到期或冲突线索时按需开单，不做定时全量扫描。 */
+    @Value("${rag.governance.ticket.enabled:false}")
+    private boolean maintenanceTicketEnabled;
+    /** 是否对 AGING（临近到期）也开单；false 时只对 STALE 开单。 */
+    @Value("${rag.governance.ticket.on-aging:true}")
+    private boolean maintenanceTicketOnAging;
+    /** 冲突断言判定允许的最大权威度差（同级权威才判冲突）。 */
+    @Value("${rag.governance.ticket.conflict-authority-gap:0.15}")
+    private double maintenanceConflictAuthorityGap;
+    /** 单轮检索最多产生的维护信号条数。 */
+    @Value("${rag.governance.ticket.max-signals:10}")
+    private int maintenanceMaxSignals;
+
+    /** 知识维护信号出口（扩展点）：未注册实现时信号被忽略，检索行为不变。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.airag.domain.search.port.KnowledgeMaintenanceSink knowledgeMaintenanceSink;
+
     /** G3 检索诊断节点：默认关闭，开启后把各阶段只读统计写到 rag.retrieval span。 */
     @org.springframework.beans.factory.annotation.Value("${rag.observability.diagnostics-enabled:false}")
     private boolean diagnosticsEnabled;
@@ -404,6 +436,14 @@ public class SearchDomainService {
         hits = applyFreshnessDecay(hits, request.getFreshnessPreset(), request.getMinFreshness());
         tFresh = System.currentTimeMillis() - f0;
 
+        // 权威源分层裁决（默认关闭；显式 sortBy 时尊重调用方排序，不干预）
+        if (authorityArbitrationEnabled
+                && (request.getSortBy() == null || request.getSortBy().isEmpty())) {
+            long a0 = System.currentTimeMillis();
+            hits = applyAuthorityArbitration(hits);
+            LOGGER.debug("【权威裁决】耗时={}ms | hits={}", System.currentTimeMillis() - a0, hits.size());
+        }
+
         // v1.7 新增：分块上下文窗口扩展
         long c0 = System.currentTimeMillis();
         hits = applyContextWindow(hits, request.getContextWindow());
@@ -428,6 +468,11 @@ public class SearchDomainService {
         backfillItemTitles(hits);
         // Level 0 元数据前缀：复用既有标题路径/文件名/页码，不产生 LLM 调用
         applyContextLabels(hits);
+
+        // 查询懒触发知识维护工单（默认关闭，纯旁路；异常降级不影响检索结果）
+        if (maintenanceTicketEnabled) {
+            reportMaintenanceSignals(hits);
+        }
 
         LOGGER.info("【检索耗时】traceId={} route={}ms rewrite={}ms hyde={}ms recall={}ms rerank={}ms fresh={}ms ctx={}ms sort={}ms total={}ms hits={}",
                 com.airag.common.trace.TraceIdHolder.getOrCreate(),
@@ -1096,35 +1141,106 @@ public class SearchDomainService {
     }
 
     /**
+     * 图谱上下文结果：Graph-to-Text 正文 + 可回链原文的关系依据。
+     *
+     * <p>供问答层一次取全，避免为展示「关系依据」重复请求 Python/Neo4j。</p>
+     */
+    public record GraphContext(String text,
+                               List<Map<String, Object>> relations,
+                               List<SearchHitVO> chunks) {
+        public static GraphContext empty() {
+            return new GraphContext("", List.of(), List.of());
+        }
+    }
+
+    /**
      * Graph-to-Text：提取 query 实体后取局部子图，返回序列化后的自然语言描述。
      *
      * <p>供问答层（AskUseCase）在启用图上下文时注入 LLM prompt。无实体或空图返回空串。</p>
      */
     public String buildGraphContextText(String query, List<Long> kbIds) {
+        return buildGraphContext(query, kbIds).text();
+    }
+
+    /**
+     * 构建图谱上下文（关系依据）：向量先行命中实体后，取 1~2 跳局部子图，
+     * 同时产出 Graph-to-Text 正文、关系三元组与可回链原文的关联分块。
+     *
+     * <p>任一步失败均降级为空上下文，不阻断主问答链路；图谱关闭时不发起 Neo4j 请求。</p>
+     */
+    public GraphContext buildGraphContext(String query, List<Long> kbIds) {
         if (query == null || query.isBlank() || kbIds == null || kbIds.isEmpty()) {
-            return "";
+            return GraphContext.empty();
         }
         // 图谱关闭时直接返回空上下文，不请求 Python/Neo4j。
         if (!isGraphEnabledForKbs(kbIds)) {
-            return "";
+            return GraphContext.empty();
         }
         List<String> entityNames = extractEntityNames(query);
         if (entityNames.isEmpty()) {
-            return "";
+            return GraphContext.empty();
         }
-        StringBuilder sb = new StringBuilder();
+        StringBuilder text = new StringBuilder();
+        List<Map<String, Object>> relations = new ArrayList<>();
+        List<SearchHitVO> chunks = new ArrayList<>();
         for (Long kbId : kbIds) {
-            Map<String, Object> subgraph = pythonServiceGateway.graphSubgraph(
-                    String.valueOf(kbId), entityNames, 2, 50);
-            Object text = subgraph.get("graph_text");
-            if (text != null && !String.valueOf(text).isBlank()) {
-                sb.append(String.valueOf(text)).append(' ');
+            try {
+                Map<String, Object> subgraph = pythonServiceGateway.graphSubgraph(
+                        String.valueOf(kbId), entityNames, 2, 50);
+                Object graphText = subgraph.get("graph_text");
+                if (graphText != null && !String.valueOf(graphText).isBlank()) {
+                    text.append(String.valueOf(graphText)).append(' ');
+                }
+                Object rawEdges = subgraph.get("edges");
+                if (rawEdges instanceof List<?> edges) {
+                    for (Object edge : edges) {
+                        if (!(edge instanceof Map<?, ?> e)) {
+                            continue;
+                        }
+                        Map<String, Object> relation = new LinkedHashMap<>();
+                        relation.put("source", e.get("from_name"));
+                        relation.put("sourceType", e.get("from_type"));
+                        relation.put("relation", e.get("relation"));
+                        relation.put("target", e.get("to_name"));
+                        relation.put("targetType", e.get("to_type"));
+                        if (relation.get("source") != null && relation.get("target") != null) {
+                            relations.add(relation);
+                        }
+                    }
+                }
+                Object rawChunks = subgraph.get("chunks");
+                if (rawChunks instanceof List<?> list) {
+                    for (Object c : list) {
+                        if (!(c instanceof Map<?, ?> item)) {
+                            continue;
+                        }
+                        SearchHitVO hit = new SearchHitVO();
+                        hit.setKbId(String.valueOf(kbId));
+                        hit.setItemId(item.get("item_id") == null ? null : String.valueOf(item.get("item_id")));
+                        hit.setChunkId(item.get("chunk_id") == null ? null : String.valueOf(item.get("chunk_id")));
+                        String snippet = item.get("chunk_text") == null ? null : String.valueOf(item.get("chunk_text"));
+                        hit.setSnippet(snippet);
+                        hit.setSnippetLength(snippet == null ? 0 : snippet.length());
+                        try {
+                            Object score = item.get("match_score");
+                            if (score instanceof Number n) {
+                                hit.setScore(n.doubleValue());
+                            }
+                        } catch (Exception ignored) {
+                            // 忽略异常分值，保留默认 0
+                        }
+                        chunks.add(hit);
+                    }
+                }
+            } catch (Exception e) {
+                LOGGER.warn("【Graph-to-Text】子图上下文获取降级 | kbId={}", kbId, e);
             }
         }
-        String result = sb.toString().trim();
-        LOGGER.info("【Graph-to-Text】图上下文生成 | query={} | entities={} | len={}",
-                query, entityNames, result.length());
-        return result;
+        backfillItemTitles(chunks);
+        String result = text.toString().trim();
+        LOGGER.info("【Graph-to-Text】图上下文生成 | query={} | entities={} | len={} | relations={} | chunks={}",
+                query, entityNames, result.length(), relations.size(), chunks.size());
+        return new GraphContext(result, relations, chunks);
     }
 
     // ---- query rewrite ----
@@ -2220,6 +2336,63 @@ public class SearchDomainService {
 
         LOGGER.info("【新鲜度衰减】完成 | 输入={} | 输出={} | 过滤={}", hits.size(), result.size(), hits.size() - result.size());
         return result;
+    }
+
+    /** 权威源分层裁决：同源副本去重 + 近分权威破局 + 每源配额。 */
+    private List<SearchHitVO> applyAuthorityArbitration(List<SearchHitVO> hits) {
+        if (hits == null || hits.isEmpty()) {
+            return hits;
+        }
+        Map<Long, KnowledgeItemEntity> entityMap = loadHitEntities(hits);
+        SourceAuthorityArbiter.Options opts = new SourceAuthorityArbiter.Options(
+                authorityTieDelta, authorityMinGap, authorityMaxPerSource, 3);
+        return new SourceAuthorityArbiter().arbitrate(hits, entityMap, opts);
+    }
+
+    /** 查询懒触发维护信号采集与上报：只投递低敏信号，开单/通知由应用层异步执行。 */
+    private void reportMaintenanceSignals(List<SearchHitVO> hits) {
+        if (knowledgeMaintenanceSink == null || hits == null || hits.isEmpty()) {
+            return;
+        }
+        try {
+            Map<Long, KnowledgeItemEntity> entityMap = loadHitEntities(hits);
+            MaintenanceSignalCollector.Options opts = new MaintenanceSignalCollector.Options(
+                    maintenanceTicketOnAging, maintenanceConflictAuthorityGap, maintenanceMaxSignals);
+            List<KnowledgeMaintenanceSignal> signals =
+                    new MaintenanceSignalCollector().collect(hits, entityMap, opts);
+            if (!signals.isEmpty()) {
+                knowledgeMaintenanceSink.accept(signals);
+            }
+        } catch (Exception e) {
+            LOGGER.warn("【知识维护工单】信号采集失败（已降级）| msg={}", e.getMessage());
+        }
+    }
+
+    /** 批量加载本轮命中对应的知识对象（一次 IN 查询，失败降级为空表）。 */
+    private Map<Long, KnowledgeItemEntity> loadHitEntities(List<SearchHitVO> hits) {
+        List<Long> itemIds = hits.stream()
+                .map(h -> {
+                    try { return Long.valueOf(h.getItemId()); }
+                    catch (NumberFormatException | NullPointerException e) { return null; }
+                })
+                .filter(Objects::nonNull)
+                .distinct()
+                .collect(Collectors.toList());
+        if (itemIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        try {
+            List<KnowledgeItemEntity> entities = knowledgeItemRepository.selectBatchIds(itemIds);
+            if (entities == null) {
+                return Collections.emptyMap();
+            }
+            return entities.stream()
+                    .filter(e -> e != null && e.getId() != null)
+                    .collect(Collectors.toMap(KnowledgeItemEntity::getId, e -> e, (a, b) -> a));
+        } catch (Exception e) {
+            LOGGER.warn("【知识治理】批量查询知识对象失败，已降级 | error={}", e.getMessage());
+            return Collections.emptyMap();
+        }
     }
 
     // ---- GraphRAG 实体名提取 ----

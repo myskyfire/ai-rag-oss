@@ -54,7 +54,8 @@ public class DataSourceController {
         this(dataSourceUseCase, sourceSyncPreviewUseCase, new ConnectorRegistry(java.util.List.of(
             new com.airag.application.datasource.builtin.FeishuConnectorDescriptor(),
             new com.airag.application.datasource.builtin.ConfluenceConnectorDescriptor(),
-            new com.airag.application.datasource.builtin.UrlImportConnectorDescriptor())));
+            new com.airag.application.datasource.builtin.UrlImportConnectorDescriptor(),
+            new com.airag.application.datasource.builtin.ApiPushConnectorDescriptor())));
     }
 
     @org.springframework.beans.factory.annotation.Autowired

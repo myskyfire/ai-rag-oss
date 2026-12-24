@@ -58,7 +58,8 @@ public class DataSourceUseCase {
         return new ConnectorRegistry(java.util.List.of(
             new com.airag.application.datasource.builtin.FeishuConnectorDescriptor(),
             new com.airag.application.datasource.builtin.ConfluenceConnectorDescriptor(),
-            new com.airag.application.datasource.builtin.UrlImportConnectorDescriptor()));
+            new com.airag.application.datasource.builtin.UrlImportConnectorDescriptor(),
+            new com.airag.application.datasource.builtin.ApiPushConnectorDescriptor()));
     }
 
     private static DataSourceConfigCodec builtinCodec() {
@@ -108,7 +109,7 @@ public class DataSourceUseCase {
         DataSourceEntity entity = new DataSourceEntity();
         entity.setKbId(command.getKbId());
         try {
-            entity.setSourceType(com.airag.domain.enums.SourceType.fromCode(sourceType));
+            entity.setSourceType(sourceType);
         } catch (IllegalArgumentException ex) {
             throw new BizException(ErrorCodes.UNPROCESSABLE, "Unsupported data source type: " + sourceType);
         }
@@ -130,7 +131,7 @@ public class DataSourceUseCase {
             existing.setSourceName(command.getSourceName());
         }
         existing.setConfigJson(configCodec.updateConfig(
-            existing.getSourceType() != null ? existing.getSourceType().getCode() : "",
+            existing.getSourceType() != null ? existing.getSourceType() : "",
             existing.getConfigJson(), command.getConfigJson(), command.getDocId(), command.getDocUrl(),
             command.getAppId(), command.getAppSecret()));
         if (command.getSyncMode() != null) {
@@ -164,7 +165,7 @@ public class DataSourceUseCase {
         if (!"full".equals(scope) && !"incremental".equals(scope)) {
             throw new BizException(ErrorCodes.BAD_REQUEST, "Unsupported sync scope");
         }
-        String sourceType = source.getSourceType() != null ? source.getSourceType().getCode() : "manual";
+        String sourceType = source.getSourceType() != null ? source.getSourceType() : "manual";
         configCodec.validateSyncable(sourceType, source.getConfigJson());
         String traceId = TraceIdHolder.getOrCreate();
         LocalDateTime now = LocalDateTime.now();
@@ -273,7 +274,7 @@ public class DataSourceUseCase {
         if (source == null) {
             throw new BizException(ErrorCodes.RESOURCE_NOT_FOUND, "DataSource not found");
         }
-        SourceType sourceType = source.getSourceType();
+        String sourceType = source.getSourceType();
         if (sourceType == null) {
             LOGGER.warn("DataSource sourceId={} has null sourceType, skip reconcile", sourceId);
             return new ArrayList<>();
@@ -315,10 +316,10 @@ public class DataSourceUseCase {
         DataSourceVO vo = new DataSourceVO();
         vo.setId(entity.getId());
         vo.setKbId(entity.getKbId());
-        vo.setSourceType(entity.getSourceType() != null ? entity.getSourceType().getCode() : null);
+        vo.setSourceType(entity.getSourceType());
         vo.setSourceName(entity.getSourceName());
         vo.setConfigJson(configCodec.toPublicConfig(
-            entity.getSourceType() != null ? entity.getSourceType().getCode() : null,
+            entity.getSourceType(),
             entity.getConfigJson()));
         vo.setSyncMode(entity.getSyncMode());
         vo.setStatus(entity.getStatus());

@@ -55,6 +55,7 @@ INSERT INTO kb_item_chunk (
     %s, %s, %s
 )
 ON DUPLICATE KEY UPDATE
+    team_id = COALESCE(VALUES(team_id), team_id),
     chunk_type = VALUES(chunk_type),
     section_title = VALUES(section_title),
     chunk_text = VALUES(chunk_text),
@@ -72,6 +73,12 @@ class MySQLClient:
     _shared_processing_tasks: dict[str, dict[str, Any]] = {}
     _shared_item_records: dict[str, dict[str, Any]] = {}
     _shared_faq_records: dict[str, dict[str, Any]] = {}
+    # 外部身份映射（external_identity_map）内存态，键为 (source_type, identity_type, external_id)
+    _shared_identity_records: dict[tuple[str, str, str], dict[str, Any]] = {}
+    # 仅内存模式（enabled=False）自动匹配使用：模拟平台 sys_user 列表，便于本地联调与单测
+    _shared_sys_users: list[dict[str, Any]] = []
+    # 内存模式模拟 kb_knowledge_base 的团队归属：{kb_id: team_id}，供单测注入
+    _shared_kb_team_records: dict[int, int] = {}
 
     @classmethod
     def reset_memory_state(cls) -> None:
@@ -79,6 +86,14 @@ class MySQLClient:
         cls._shared_processing_tasks.clear()
         cls._shared_item_records.clear()
         cls._shared_faq_records.clear()
+        cls._shared_identity_records.clear()
+        cls._shared_sys_users.clear()
+        cls._shared_kb_team_records.clear()
+
+    @classmethod
+    def register_memory_kb_team(cls, kb_id: int, team_id: int) -> None:
+        """内存模式登记知识库归属团队，模拟 kb_knowledge_base.team_id。"""
+        cls._shared_kb_team_records[int(kb_id)] = int(team_id)
 
     def __init__(
         self,
@@ -103,6 +118,8 @@ class MySQLClient:
         self._processing_tasks = self._shared_processing_tasks if self._memory_mode else {}
         self._item_records = self._shared_item_records if self._memory_mode else {}
         self._faq_records = self._shared_faq_records if self._memory_mode else {}
+        self._identity_records = self._shared_identity_records if self._memory_mode else {}
+        self._kb_team_records = self._shared_kb_team_records if self._memory_mode else {}
 
     def _cache_pending_task(self, task: dict[str, Any]) -> None:
         task_code = task["task_code"]
@@ -149,6 +166,23 @@ class MySQLClient:
             return None
         parsed = value if isinstance(value, datetime) else datetime.fromisoformat(value)
         return parsed.replace(tzinfo=None) if parsed.tzinfo is not None else parsed
+
+    @staticmethod
+    def _parse_int(value: Any) -> int | None:
+        """把可选的整型归属字段安全转为 int；空值/非法值返回 None，不猜测默认团队。"""
+        if value is None or isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return None
+            try:
+                return int(text)
+            except ValueError:
+                return None
+        return None
 
     def _format_datetime(self, value: datetime | None) -> str | None:
         """统一为 naive 本地时间 ISO 字符串。"""
@@ -659,7 +693,7 @@ class MySQLClient:
         async with self._pool.acquire() as conn:
             async with conn.cursor(aiomysql.DictCursor) as cur:
                 await cur.execute(
-                    "SELECT ki.id, ki.kb_id, ki.file_id, ki.parse_mode, ki.knowledge_type, "
+                    "SELECT ki.id, ki.kb_id, ki.team_id, ki.file_id, ki.parse_mode, ki.knowledge_type, "
                     "ki.source_type, ki.source_ref, ki.source_url, ki.title, ki.ext_attrs, "
                     "kf.object_key, kf.file_name "
                     "FROM kb_item ki "
@@ -707,7 +741,7 @@ class MySQLClient:
                             snowflake_next_id(),
                             str(chunk.get("item_id", "")),
                             int(chunk.get("kb_id", 0)) if chunk.get("kb_id") else None,
-                            None,  # team_id
+                            self._parse_int(chunk.get("team_id")),
                             int(chunk.get("chunk_no", 0)),
                             chunk.get("chunk_type", "text"),
                             (chunk.get("title") or "")[:500],
@@ -782,7 +816,7 @@ class MySQLClient:
         assert self._pool is not None
         if version_no is None:
             sql = """
-            SELECT id, item_id, kb_id, chunk_no, chunk_type, section_title,
+            SELECT id, item_id, kb_id, team_id, chunk_no, chunk_type, section_title,
                    source_page, image_object_key, token_count, char_count, chunk_text, chunk_summary, chunk_id, vector_id,
                    version_no, is_effective
             FROM kb_item_chunk
@@ -793,7 +827,7 @@ class MySQLClient:
             params: tuple = (item_id,)
         else:
             sql = """
-            SELECT id, item_id, kb_id, chunk_no, chunk_type, section_title,
+            SELECT id, item_id, kb_id, team_id, chunk_no, chunk_type, section_title,
                    source_page, image_object_key, token_count, char_count, chunk_text, chunk_summary, chunk_id, vector_id,
                    version_no, is_effective
             FROM kb_item_chunk
@@ -829,9 +863,38 @@ class MySQLClient:
                 )
                 return int(cur.rowcount)
 
+    async def get_kb_team_id(self, kb_id: Any) -> int | None:
+        """按知识库 ID 取所属团队（kb_knowledge_base.team_id），作为条目/分片团队归属的权威来源。"""
+        kb_id_int = self._parse_int(kb_id)
+        if kb_id_int is None:
+            return None
+        await self.initialize()
+        if self._memory_mode:
+            return self._kb_team_records.get(kb_id_int)
+        assert self._pool is not None
+        async with self._pool.acquire() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "SELECT team_id FROM kb_knowledge_base WHERE id = %s LIMIT 1",
+                    (kb_id_int,),
+                )
+                row = await cur.fetchone()
+        if not row:
+            return None
+        return self._parse_int(row[0])
+
+    async def _resolve_team_id(self, record: dict[str, Any], kb_id: Any) -> int | None:
+        """解析同步记录的团队归属：优先入参 teamId，缺失时回查知识库归属；不猜测默认团队。"""
+        explicit = self._parse_int(record.get("teamId"))
+        if explicit is not None:
+            return explicit
+        return await self.get_kb_team_id(kb_id)
+
     async def upsert_sync_item(self, record: dict[str, Any]) -> dict[str, Any]:
         await self.initialize()
         normalized = self._normalize_sync_item(record)
+        if normalized.get("team_id") is None:
+            normalized["team_id"] = await self._resolve_team_id(record, normalized["kb_id"])
         source_key = self._build_source_key(normalized["source_type"], normalized["source_ref"])
         if self._memory_mode:
             existing = self._item_records.get(source_key)
@@ -845,7 +908,7 @@ class MySQLClient:
 
         assert self._pool is not None
         lookup_sql = """
-        SELECT id, title, source_url, content_hash, version_no, summary, content_text, parse_mode,
+        SELECT id, team_id, title, source_url, content_hash, version_no, summary, content_text, parse_mode,
                parse_status, vector_status, index_status, current_version, effective_version, acl_json
         FROM kb_item
         WHERE kb_id = %s AND source_type = %s AND source_ref = %s AND is_deleted = 0
@@ -864,7 +927,8 @@ class MySQLClient:
         """
         update_sql = """
         UPDATE kb_item
-        SET title = %s,
+        SET team_id = %s,
+            title = %s,
             source_url = %s,
             content_hash = %s,
             version_no = %s,
@@ -897,7 +961,7 @@ class MySQLClient:
                         "effective_version": max(effective_version, normalized["effective_version"]),
                     }
                     comparable_fields = (
-                        "title", "source_url", "content_hash", "version_no", "summary", "content_text",
+                        "team_id", "title", "source_url", "content_hash", "version_no", "summary", "content_text",
                         "parse_mode", "parse_status", "vector_status", "index_status",
                         "current_version", "effective_version",
                     )
@@ -908,6 +972,7 @@ class MySQLClient:
                         await cursor.execute(
                             update_sql,
                             (
+                                candidate["team_id"],
                                 candidate["title"],
                                 candidate["source_url"],
                                 candidate["content_hash"],
@@ -961,6 +1026,8 @@ class MySQLClient:
     async def upsert_sync_faq(self, record: dict[str, Any]) -> dict[str, Any]:
         await self.initialize()
         normalized = self._normalize_sync_faq(record)
+        if normalized.get("team_id") is None:
+            normalized["team_id"] = await self._resolve_team_id(record, normalized["kb_id"])
         source_key = self._build_source_key(normalized["source_type"], normalized["source_ref"])
         if self._memory_mode:
             existing = self._faq_records.get(source_key)
@@ -1055,6 +1122,200 @@ class MySQLClient:
     async def list_sync_items(self) -> list[dict[str, Any]]:
         return [dict(item) for item in self._item_records.values()]
 
+    # ── 外部身份映射（external_identity_map） ─────────────────────────
+
+    async def upsert_external_identities(self, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """把源端身份（用户/组）写入 external_identity_map 并尝试自动匹配平台用户。
+
+        入参每条记录键：source_type / identity_type(user|group) / external_id /
+        display_name / email / mobile（均为可选，除前三项）。
+
+        语义（与 Java 管理端 ExternalIdentityMapUseCase 保持一致）：
+        - 唯一键 (source_type, identity_type, external_id) 幂等 upsert，id 用雪花算法生成；
+        - 自动匹配仅针对 user，且只在 platform_id 仍为 NULL 时尝试：
+          email 唯一命中 active 平台用户 → platform_id=user.id, auto_matched=1；
+          email 未命中/冲突时，mobile 唯一命中才匹配；
+          未命中或冲突 → platform_id 保持 NULL, auto_matched=0（fail-closed，等人工核对）；
+          group 不自动匹配（platform_id 留 NULL）；
+        - 管理员已设置 platform_id 的人工映射，以及 auto_matched=0 的待核对记录，不被覆写；
+          后续同步只刷新 display_name/updated_at。
+        """
+        if not records:
+            return []
+        normalized: list[dict[str, Any]] = []
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            source_type = str(record.get("source_type") or "").strip().lower()
+            identity_type = str(record.get("identity_type") or "user").strip().lower()
+            external_id = str(record.get("external_id") or "").strip()
+            if not source_type or identity_type not in {"user", "group"} or not external_id:
+                continue
+            normalized.append({
+                "source_type": source_type,
+                "identity_type": identity_type,
+                "external_id": external_id,
+                "display_name": (str(record.get("display_name") or "").strip() or None),
+                "email": (str(record.get("email") or "").strip().lower() or None),
+                "mobile": (str(record.get("mobile") or "").strip() or None),
+            })
+        if not normalized:
+            return []
+
+        await self.initialize()
+        results: list[dict[str, Any]] = []
+        if self._memory_mode:
+            for record in normalized:
+                results.append(self._upsert_identity_memory(record))
+            return results
+
+        assert self._pool is not None
+        async with self._pool.acquire() as connection:
+            async with connection.cursor(aiomysql.DictCursor) as cursor:
+                for record in normalized:
+                    results.append(await self._upsert_identity_db(cursor, record))
+        return results
+
+    def _upsert_identity_memory(self, record: dict[str, Any]) -> dict[str, Any]:
+        key = (record["source_type"], record["identity_type"], record["external_id"])
+        existing = self._identity_records.get(key)
+        now = datetime.now().isoformat(timespec="seconds")
+        if existing is not None:
+            # 已存在：已有 platform_id 的人工/自动映射一律不动，仅刷新展示名/时间；
+            # 仍为 NULL 的（未匹配待人工核对）再次尝试自动匹配并回填。
+            existing["display_name"] = record["display_name"] or existing.get("display_name")
+            existing["updated_at"] = now
+            if existing.get("platform_id") is None:
+                platform_id, auto_matched = self._auto_match_memory(record)
+                if platform_id is not None:
+                    existing["platform_id"] = platform_id
+                    existing["auto_matched"] = auto_matched
+            self._identity_records[key] = existing
+            return dict(existing)
+        platform_id, auto_matched = self._auto_match_memory(record)
+        stored = {
+            "id": str(snowflake_next_id()),
+            "source_type": record["source_type"],
+            "identity_type": record["identity_type"],
+            "external_id": record["external_id"],
+            "platform_id": platform_id,
+            "display_name": record["display_name"],
+            "auto_matched": auto_matched,
+            "created_at": now,
+            "updated_at": now,
+        }
+        self._identity_records[key] = stored
+        return dict(stored)
+
+    async def _upsert_identity_db(self, cursor: Any, record: dict[str, Any]) -> dict[str, Any]:
+        lookup_sql = """
+        SELECT id, source_type, identity_type, external_id, platform_id, display_name, auto_matched
+        FROM external_identity_map
+        WHERE source_type = %s AND identity_type = %s AND external_id = %s
+        LIMIT 1
+        """
+        await cursor.execute(
+            lookup_sql,
+            (record["source_type"], record["identity_type"], record["external_id"]),
+        )
+        existing = await cursor.fetchone()
+        if existing is not None:
+            # 已存在：人工 platform_id / auto_matched 不动，仅刷新展示名与时间；
+            # platform_id 仍为 NULL 的再次尝试自动匹配，命中才回填。
+            display_name = record["display_name"] or existing.get("display_name")
+            if existing.get("platform_id") is None:
+                platform_id, auto_matched = await self._auto_match_db(cursor, record)
+                if platform_id is not None:
+                    await cursor.execute(
+                        "UPDATE external_identity_map SET platform_id = %s, auto_matched = %s, "
+                        "display_name = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
+                        (platform_id, 1 if auto_matched else 0, display_name, existing["id"]),
+                    )
+                    existing["platform_id"] = platform_id
+                    existing["auto_matched"] = auto_matched
+                    existing["display_name"] = display_name
+                    return existing
+            await cursor.execute(
+                "UPDATE external_identity_map SET display_name = %s, updated_at = CURRENT_TIMESTAMP "
+                "WHERE id = %s",
+                (display_name, existing["id"]),
+            )
+            existing["display_name"] = display_name
+            return existing
+
+        platform_id, auto_matched = await self._auto_match_db(cursor, record)
+        identity_id = snowflake_next_id()
+        insert_sql = """
+        INSERT INTO external_identity_map (
+            id, source_type, identity_type, external_id, platform_id, display_name,
+            auto_matched, created_at, updated_at
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        """
+        await cursor.execute(
+            insert_sql,
+            (
+                identity_id,
+                record["source_type"],
+                record["identity_type"],
+                record["external_id"],
+                platform_id,
+                record["display_name"],
+                1 if auto_matched else 0,
+            ),
+        )
+        return {
+            "id": str(identity_id),
+            "source_type": record["source_type"],
+            "identity_type": record["identity_type"],
+            "external_id": record["external_id"],
+            "platform_id": platform_id,
+            "display_name": record["display_name"],
+            "auto_matched": auto_matched,
+        }
+
+    def _auto_match_memory(self, record: dict[str, Any]) -> tuple[int | None, bool]:
+        if record["identity_type"] != "user":
+            return None, False
+        users = [
+            user for user in self._shared_sys_users
+            if str(user.get("status") or "").strip().lower() == "active"
+        ]
+        email = record.get("email")
+        if email:
+            matches = [u for u in users if str(u.get("email") or "").strip().lower() == email]
+            if len(matches) == 1:
+                return int(matches[0]["id"]), True
+        mobile = record.get("mobile")
+        if mobile:
+            matches = [u for u in users if str(u.get("mobile") or "").strip() == mobile]
+            if len(matches) == 1:
+                return int(matches[0]["id"]), True
+        return None, False
+
+    async def _auto_match_db(self, cursor: Any, record: dict[str, Any]) -> tuple[int | None, bool]:
+        """按 email 优先、mobile 其次，唯一命中 active 平台用户才自动匹配。"""
+        if record["identity_type"] != "user":
+            return None, False
+        email = record.get("email")
+        if email:
+            await cursor.execute(
+                "SELECT id FROM sys_user WHERE status = 'active' AND LOWER(email) = %s LIMIT 2",
+                (email,),
+            )
+            rows = await cursor.fetchall()
+            if len(rows) == 1:
+                return int(rows[0]["id"]), True
+        mobile = record.get("mobile")
+        if mobile:
+            await cursor.execute(
+                "SELECT id FROM sys_user WHERE status = 'active' AND mobile = %s LIMIT 2",
+                (mobile,),
+            )
+            rows = await cursor.fetchall()
+            if len(rows) == 1:
+                return int(rows[0]["id"]), True
+        return None, False
+
     async def list_sync_faqs(self) -> list[dict[str, Any]]:
         return [dict(item) for item in self._faq_records.values()]
 
@@ -1108,7 +1369,8 @@ class MySQLClient:
     def _normalize_sync_item(self, record: dict[str, Any]) -> dict[str, Any]:
         return {
             "kb_id": int(record.get("kbId", 1)),
-            "team_id": int(record.get("teamId", 1)),
+            # 团队归属：入参 teamId 缺失时留 None，由 _resolve_team_id 按 kbId 回查知识库归属（绝不默认猜 1）
+            "team_id": self._parse_int(record.get("teamId")),
             "title": record.get("title") or record.get("fileName") or record.get("sourceRef") or "Imported Item",
             "knowledge_type": record.get("knowledgeType", "document"),
             "ingest_mode": record.get("ingestMode", "sync"),
@@ -1179,7 +1441,8 @@ class MySQLClient:
         return {
             "kb_id": int(record.get("kbId", 1)),
             "item_id": record.get("itemId"),
-            "team_id": int(record.get("teamId", 1)),
+            # 团队归属：入参 teamId 缺失时留 None，由 _resolve_team_id 按 kbId 回查知识库归属
+            "team_id": self._parse_int(record.get("teamId")),
             "question": record.get("question") or record.get("title") or "Untitled FAQ",
             "answer": record.get("answer") or record.get("contentText") or record.get("rawText") or "",
             "source_type": record.get("sourceType", "manual"),

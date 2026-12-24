@@ -3,68 +3,70 @@
     <PageBackButton fallback="/kb/list" />
     <a-breadcrumb style="margin-bottom: 16px">
       <a-breadcrumb-item><router-link to="/kb/list">知识库管理</router-link></a-breadcrumb-item>
-      <a-breadcrumb-item>图谱分析</a-breadcrumb-item>
+      <a-breadcrumb-item>知识图谱</a-breadcrumb-item>
     </a-breadcrumb>
 
-    <a-card title="图谱分析" :bordered="false" style="margin-bottom: 16px">
+    <a-card title="关系分析" :bordered="false" style="margin-bottom: 16px">
       <a-alert type="info" show-icon style="margin-bottom: 16px"
-        message="声明式关系、自动抽取参考线索和正文检索补充始终分区展示。分析结果仅用于复核，不代表自动变更、已排期或必然受影响。" />
-      <a-form layout="vertical">
-        <a-form-item label="图谱问题或待分析文本" required>
-          <a-textarea v-model:value="form.query" :maxlength="500" :rows="4" show-count
-            placeholder="例如：如果“查看兑换订单并跟踪订单进度”改了，会影响哪些故事？" />
-          <div class="query-templates" style="margin-top:8px">
-            <span class="option-hint" style="margin-right:8px">固定问法模板：</span>
-            <a-button v-for="tpl in queryTemplates" :key="tpl.label" size="small" style="margin-right:6px; margin-bottom:6px"
-              @click="applyQueryTemplate(tpl)">{{ tpl.label }}</a-button>
-          </div>
-        </a-form-item>
-        <a-row :gutter="16">
-          <a-col :xs="24" :md="8">
-            <a-form-item label="分析目标">
-              <a-select v-model:value="form.analysisGoal" :options="analysisGoalOptions" />
-              <small class="option-hint">关联历史只使用声明式图路径已锚定的正文，不回退到全库相似检索。</small>
+        message="选一个实体，点预设问法即可分析。系统自动优先使用已核实的声明关系，没有时回退自动抽取线索；结果仅用于复核，不代表自动变更。" />
+      <div class="quick-analysis">
+        <div class="quick-field">
+          <div class="quick-label">选择实体</div>
+          <a-select v-model:value="selectedEntity" show-search :filter-option="false" allow-clear
+            :options="entityOptions" :loading="entityLoading" placeholder="输入实体名搜索"
+            style="width: 100%" @search="loadEntities" />
+        </div>
+        <div class="quick-actions">
+          <a-button v-for="q in presetQuestions" :key="q.label" type="primary" ghost
+            :disabled="!selectedEntity" :loading="loading" @click="applyPreset(q)">{{ q.label }}</a-button>
+        </div>
+      </div>
+      <a-collapse v-model:activeKey="advancedOpen" :bordered="false" style="margin-top: 12px">
+        <a-collapse-panel key="advanced" header="高级设置（自定义问法与参数）">
+          <a-form layout="vertical">
+            <a-form-item label="图谱问题或待分析文本">
+              <a-textarea v-model:value="form.query" :maxlength="500" :rows="3" show-count
+                placeholder="例如：「订单服务」的上游依赖和下游调用分别是哪些？" />
             </a-form-item>
-          </a-col>
-          <a-col :xs="24" :md="8">
-            <a-form-item label="查看角度">
-              <a-select v-model:value="form.audienceRole" :options="audienceRoleOptions" />
-              <small class="option-hint">只调整服务端返回的复核优先级，不改变权限或图事实。</small>
-            </a-form-item>
-          </a-col>
-          <a-col :xs="24" :md="8">
-            <a-form-item label="图谱来源">
-              <a-select v-model:value="form.sourceKind" :options="sourceKindOptions" />
-              <small class="option-hint">两种来源同时选择时分别返回，绝不合并为一张事实图。</small>
-            </a-form-item>
-          </a-col>
-        </a-row>
-        <a-row :gutter="16">
-          <a-col :xs="24" :md="12">
-            <a-form-item label="结果模式">
-              <a-select v-model:value="form.mode" :options="modeOptions" />
-              <small class="option-hint">图文补充仅检索当前已授权知识库，不构成图谱证据。</small>
-            </a-form-item>
-          </a-col>
-          <a-col :xs="24" :md="12">
-            <a-form-item label="输出内容">
-              <a-space>
-                <a-checkbox v-model:checked="form.needEvidence">正文证据 / 参考材料</a-checkbox>
-                <a-checkbox v-model:checked="form.needAnswer">AI 摘要</a-checkbox>
-              </a-space>
-            </a-form-item>
-          </a-col>
-        </a-row>
-        <a-row v-if="needsDeclaredNamespace" :gutter="16">
-          <a-col :xs="24" :md="12">
-            <a-form-item label="声明关系来源命名空间" required>
-              <a-input v-model:value="form.sourceNamespace" :maxlength="64" placeholder="例如 points-prd" />
-              <small class="option-hint">仅限制声明式分区；自动抽取图固定限制在当前知识库内。</small>
-            </a-form-item>
-          </a-col>
-        </a-row>
-        <a-collapse v-model:activeKey="advancedOpen">
-          <a-collapse-panel key="limits" header="高级限制与关系筛选">
+            <a-row :gutter="16">
+              <a-col :xs="24" :md="8">
+                <a-form-item label="分析目标">
+                  <a-select v-model:value="form.analysisGoal" :options="analysisGoalOptions" />
+                </a-form-item>
+              </a-col>
+              <a-col :xs="24" :md="8">
+                <a-form-item label="查看角度">
+                  <a-select v-model:value="form.audienceRole" :options="audienceRoleOptions" />
+                </a-form-item>
+              </a-col>
+              <a-col :xs="24" :md="8">
+                <a-form-item label="图谱来源（默认自动）">
+                  <a-select v-model:value="form.sourceKind" :options="sourceKindOptions" allow-clear placeholder="自动选择" />
+                </a-form-item>
+              </a-col>
+            </a-row>
+            <a-row :gutter="16">
+              <a-col :xs="24" :md="12">
+                <a-form-item label="结果模式">
+                  <a-select v-model:value="form.mode" :options="modeOptions" />
+                </a-form-item>
+              </a-col>
+              <a-col :xs="24" :md="12">
+                <a-form-item label="输出内容">
+                  <a-space>
+                    <a-checkbox v-model:checked="form.needEvidence">正文证据 / 参考材料</a-checkbox>
+                    <a-checkbox v-model:checked="form.needAnswer">AI 摘要</a-checkbox>
+                  </a-space>
+                </a-form-item>
+              </a-col>
+            </a-row>
+            <a-row v-if="needsDeclaredNamespace" :gutter="16">
+              <a-col :xs="24" :md="12">
+                <a-form-item label="声明关系来源命名空间" required>
+                  <a-input v-model:value="form.sourceNamespace" :maxlength="64" placeholder="例如 cmdb-prod" />
+                </a-form-item>
+              </a-col>
+            </a-row>
             <a-row :gutter="16">
               <a-col :xs="12" :md="4"><a-form-item label="最大跳数"><a-input-number v-model:value="form.maxHops" :min="1" :max="3" style="width: 100%" /></a-form-item></a-col>
               <a-col :xs="12" :md="5"><a-form-item label="节点上限"><a-input-number v-model:value="form.nodeLimit" :min="1" :max="200" style="width: 100%" /></a-form-item></a-col>
@@ -73,34 +75,28 @@
               <a-col :xs="12" :md="5"><a-form-item label="证据上限"><a-input-number v-model:value="form.evidenceLimit" :min="1" :max="50" style="width: 100%" /></a-form-item></a-col>
             </a-row>
             <a-form-item v-if="needsDeclaredNamespace" label="声明式关系白名单（逗号分隔，可选）">
-              <a-input v-model:value="allowedRelationsText" placeholder="例如 dependsOn, uses, calls；仅收紧声明式服务端允许的关系范围" />
+              <a-input v-model:value="allowedRelationsText" placeholder="例如 dependsOn, uses, calls" />
             </a-form-item>
-          </a-collapse-panel>
-        </a-collapse>
-        <div class="submit-row">
-          <a-button @click="resetForm">重置</a-button>
-          <a-button type="primary" :loading="loading" @click="submitQuery">开始分析</a-button>
-        </div>
-      </a-form>
+            <div class="submit-row">
+              <a-button @click="resetForm">重置</a-button>
+              <a-button type="primary" :loading="loading" @click="submitQuery">开始分析</a-button>
+            </div>
+          </a-form>
+        </a-collapse-panel>
+      </a-collapse>
     </a-card>
 
     <template v-if="response">
-      <a-card title="分析计划" :bordered="false" style="margin-bottom: 16px">
-        <a-descriptions :column="3" size="small" bordered>
-          <a-descriptions-item label="分析目标">{{ analysisGoalLabel(response.plan?.analysisGoal || form.analysisGoal) }}</a-descriptions-item>
-          <a-descriptions-item label="查看角度">{{ audienceRoleLabel(response.plan?.audienceRole || form.audienceRole) }}</a-descriptions-item>
-          <a-descriptions-item label="结果模式">{{ modeLabel(response.plan?.mode || form.mode) }}</a-descriptions-item>
-          <a-descriptions-item label="图谱来源">{{ sourceKindLabel(response.plan?.sourceKind || form.sourceKind) }}</a-descriptions-item>
-          <a-descriptions-item label="服务端策略">{{ response.plan?.policy || '-' }}</a-descriptions-item>
-          <a-descriptions-item label="声明来源命名空间">{{ response.plan?.sourceNamespace || '-' }}</a-descriptions-item>
-        </a-descriptions>
-        <a-alert v-if="response.plan?.sourceKind === 'all'" type="info" show-icon style="margin-top: 12px"
-          message="声明式确认/复核结果与自动抽取参考线索分别呈现；两者没有被合并为同一张图或同一影响结论。" />
-      </a-card>
+      <div class="result-trust-bar">
+        <a-tag :color="response.plan?.sourceKind === 'declared' || response.plan?.sourceKind === 'all' ? 'green' : 'blue'">
+          {{ response.plan?.sourceKind === 'declared' || response.plan?.sourceKind === 'all' ? '已核实关系' : '参考线索' }}
+        </a-tag>
+        <span class="option-hint">来源由服务端根据知识库已有数据自动判断；已核实关系可追溯来源锚点，参考线索请结合原文复核。</span>
+      </div>
 
-      <source-result-card v-if="declaredResult" source-title="声明式确认与影响复核" source-color="green"
+      <source-result-card v-if="declaredResult" source-title="已核实关系" source-color="green"
         :partition="declaredResult" :need-evidence="form.needEvidence" :allow-impact="true" @open-graph="openInGraph('declared', declaredResult)" />
-      <source-result-card v-if="inferredResult" source-title="自动抽取图参考线索" source-color="blue"
+      <source-result-card v-if="inferredResult" source-title="参考线索（自动抽取）" source-color="blue"
         :partition="inferredResult" :need-evidence="form.needEvidence" :allow-impact="false" @open-graph="openInGraph('inferred', inferredResult)" />
 
       <a-card title="正文检索补充" :bordered="false" style="margin-bottom: 16px">
@@ -120,10 +116,10 @@
 </template>
 
 <script setup>
-import { computed, defineComponent, h, reactive, ref, resolveComponent } from "vue";
+import { computed, defineComponent, h, onMounted, reactive, ref, resolveComponent } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { message } from "ant-design-vue";
-import { graphQuery } from "@/api";
+import { getGraphEntityNames, graphQuery } from "@/api";
 import PageBackButton from "@/components/PageBackButton.vue";
 
 const route = useRoute();
@@ -134,23 +130,47 @@ const response = ref(null);
 const advancedOpen = ref([]);
 const allowedRelationsText = ref("");
 const form = reactive(defaultForm());
+const selectedEntity = ref(undefined);
+const entityOptions = ref([]);
+const entityLoading = ref(false);
 
 const analysisGoalOptions = [
   { value: "related_history", label: "关联历史内容" },
   { value: "impact_range", label: "影响范围分析" },
   { value: "general_qa", label: "通用图谱问答" },
 ];
-// 固定问法模板：把"要学的功能"变成"点一下就能问"，对应图谱三条产品化路线
-const queryTemplates = [
-  { label: "查上下游依赖", query: "「{{实体名}}」的上游依赖和下游调用分别是哪些？", goal: "related_history", source: "declared" },
-  { label: "依赖链追踪", query: "从「{{实体名}}」出发，沿依赖关系追踪 2-3 跳，列出完整依赖链。", goal: "related_history", source: "declared" },
-  { label: "影响范围分析", query: "如果「{{实体名}}」发生变更，会影响哪些关联对象？请按直接/间接分级列出。", goal: "impact_range", source: "declared" },
+// 三个预设问法：选实体 + 点一下即出结果，无需填写任何技术参数
+const presetQuestions = [
+  { label: "查上下游依赖", query: entity => `「${entity}」的上游依赖和下游调用分别是哪些？`, goal: "related_history" },
+  { label: "影响范围", query: entity => `如果「${entity}」发生变更，会影响哪些关联对象？请按直接/间接分级列出。`, goal: "impact_range" },
+  { label: "关联文档", query: entity => `哪些文档和章节提到了「${entity}」？`, goal: "general_qa" },
 ];
-function applyQueryTemplate(tpl) {
-  form.query = tpl.query;
-  form.analysisGoal = tpl.goal;
-  form.sourceKind = tpl.source;
-  message.info("已填入问法模板，请把「{{实体名}}」替换为实际对象后提交");
+async function loadEntities(keyword = "") {
+  if (!kbId) return;
+  entityLoading.value = true;
+  try {
+    const res = await getGraphEntityNames(kbId, keyword);
+    const body = res.data || {};
+    const list = body.code !== undefined && body.code !== "200" ? [] : (body.data?.entities || body.entities || []);
+    entityOptions.value = list.map(item => ({
+      value: typeof item === "string" ? item : item.name,
+      label: typeof item === "string" ? item : (item.name + (item.type ? ` (${item.type})` : "")),
+    }));
+  } catch {
+    entityOptions.value = [];
+  } finally {
+    entityLoading.value = false;
+  }
+}
+onMounted(() => loadEntities(""));
+function applyPreset(q) {
+  if (!selectedEntity.value) {
+    message.warning("请先选择实体");
+    return;
+  }
+  form.query = q.query(selectedEntity.value);
+  form.analysisGoal = q.goal;
+  submitQuery();
 }
 
 const audienceRoleOptions = [
@@ -158,8 +178,8 @@ const audienceRoleOptions = [
   { value: "tester", label: "测试" }, { value: "operations", label: "运维" }, { value: "general", label: "通用" },
 ];
 const sourceKindOptions = [
-  { value: "declared", label: "声明式关系（确认依据）" },
-  { value: "inferred", label: "自动抽取图（参考线索）" },
+  { value: "declared", label: "已核实关系（声明式）" },
+  { value: "inferred", label: "参考线索（自动抽取）" },
   { value: "all", label: "分别查看两种来源" },
 ];
 const modeOptions = [
@@ -167,8 +187,8 @@ const modeOptions = [
 ];
 
 function defaultForm() {
-  return { query: "", sourceKind: "declared", sourceNamespace: "", analysisGoal: "impact_range", audienceRole: "general",
-    mode: "graph_only", needAnswer: true, needEvidence: true, maxHops: 2, nodeLimit: 100, edgeLimit: 200, pathLimit: 50, evidenceLimit: 20 };
+  return { query: "", sourceKind: null, sourceNamespace: "", analysisGoal: "related_history", audienceRole: "general",
+    mode: "hybrid", needAnswer: true, needEvidence: true, maxHops: 2, nodeLimit: 100, edgeLimit: 200, pathLimit: 50, evidenceLimit: 20 };
 }
 
 const needsDeclaredNamespace = computed(() => form.sourceKind === "declared" || form.sourceKind === "all");
@@ -296,9 +316,11 @@ const SourceResultCard = defineComponent({
 
 function parseAllowedRelations() { return [...new Set(allowedRelationsText.value.split(",").map(value => value.trim()).filter(Boolean))]; }
 function toPayload() {
-  const payload = { query: form.query.trim(), kbId, sourceKind: form.sourceKind, analysisGoal: form.analysisGoal, audienceRole: form.audienceRole,
+  const payload = { query: form.query.trim(), kbId, analysisGoal: form.analysisGoal, audienceRole: form.audienceRole,
     mode: form.mode, needAnswer: form.needAnswer, needEvidence: form.needEvidence, maxHops: form.maxHops, nodeLimit: form.nodeLimit,
     edgeLimit: form.edgeLimit, pathLimit: form.pathLimit, evidenceLimit: form.evidenceLimit };
+  // 默认不传 sourceKind / sourceNamespace，由服务端自动判断来源；仅高级设置显式指定时下发
+  if (form.sourceKind) payload.sourceKind = form.sourceKind;
   if (needsDeclaredNamespace.value) { payload.sourceNamespace = form.sourceNamespace.trim(); payload.allowedRelations = parseAllowedRelations(); }
   return payload;
 }
@@ -330,12 +352,18 @@ function openInGraph(sourceKind, partition) {
 }
 function analysisGoalLabel(value) { return ({ related_history: "关联历史内容", impact_range: "影响范围分析", general_qa: "通用图谱问答" })[value] || value; }
 function audienceRoleLabel(value) { return ({ product: "产品", developer: "研发", tester: "测试", operations: "运维", general: "通用" })[value] || value; }
-function sourceKindLabel(value) { return ({ declared: "声明式关系", inferred: "自动抽取图参考线索", all: "分别查看两种来源" })[value] || value; }
+function sourceKindLabel(value) { return ({ declared: "已核实关系", inferred: "参考线索", all: "已核实关系 + 参考线索" })[value] || value; }
 function modeLabel(value) { return value === "hybrid" ? "图谱 + 正文检索补充" : "仅图谱"; }
 </script>
 
 <style scoped>
 .graph-query-page { padding: 16px; }
+.quick-analysis { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-end; }
+.quick-field { flex: 1 1 320px; }
+.quick-label { font-weight: 600; margin-bottom: 6px; }
+.quick-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-bottom: 2px; }
+.result-trust-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; }
+.result-trust-bar .option-hint { margin-top: 0; }
 .submit-row { display: flex; justify-content: center; gap: 12px; margin-top: 20px; }
 .plan-section, .graph-summary, .source-evidence, .source-answer, .source-warnings { margin-top: 12px; }
 .graph-summary, .impact-group small, .provenance { color: #666; }

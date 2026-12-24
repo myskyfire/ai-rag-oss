@@ -1,0 +1,54 @@
+{
+  "sourceNamespace": "cmdb-prod",
+  "sourceRef": "cmdb-service-topology-2026-12",
+  "version": "1.0.0",
+  "entities": [
+    {
+      "externalId": "svc-order-api",
+      "externalType": "Service",
+      "name": "订单服务",
+      "status": "active",
+      "version": "2.3.0",
+      "sourceRef": "cmdb://services/svc-order-api",
+      "contentHash": "a1b2c3d4e5f6"
+    },
+    {
+      "externalId": "svc-payment-api",
+      "externalType": "Service",
+      "name": "支付服务",
+      "status": "active",
+      "version": "1.8.2",
+      "sourceRef": "cmdb://services/svc-payment-api",
+      "contentHash": "f6e5d4c3b2a1"
+    },
+    {
+      "externalId": "db-order",
+      "externalType": "Database",
+      "name": "订单库",
+      "status": "active",
+      "version": "MySQL 8.0",
+      "sourceRef": "cmdb://databases/db-order",
+      "contentHash": "0a1b2c3d4e5f"
+    }
+  ],
+  "relations": [
+    {
+      "fromExternalId": "svc-order-api",
+      "toExternalId": "svc-payment-api",
+      "relation": "CALLS",
+      "impactDirection": "both",
+      "sourceRef": "cmdb://edges/svc-order-api->svc-payment-api",
+      "evidenceRef": "APM 调用链采样 2026-12-20",
+      "version": "1.0.0"
+    },
+    {
+      "fromExternalId": "svc-order-api",
+      "toExternalId": "db-order",
+      "relation": "DEPENDS_ON",
+      "impactDirection": "both",
+      "sourceRef": "cmdb://edges/svc-order-api->db-order",
+      "evidenceRef": "CMDB 服务依赖登记",
+      "version": "1.0.0"
+    }
+  ]
+}

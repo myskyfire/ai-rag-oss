@@ -66,6 +66,12 @@ public class FaqUseCase {
         Long teamId = resolveTeamId(command.getKbId());
         TeamReviewPolicyService.InitialStatus initial = reviewPolicyService.resolveInitialStatus(teamId);
         command.setReviewStatus(initial.reviewStatus());
+        // 归属：团队 ID 取自知识库（权威来源）、创建人取登录身份，均落 kb_faq.team_id/created_by
+        command.setTeamId(teamId);
+        Long currentUserId = identityProvider.getCurrentUserId();
+        if (currentUserId != null) {
+            command.setCreatedBy(currentUserId);
+        }
         LOGGER.info("【FAQ审批判态】teamId={} | reviewStatus={} | bypassed={}",
                 teamId, initial.reviewStatus(), initial.bypassed());
         FaqDetailVO created = faqDomainService.create(command);

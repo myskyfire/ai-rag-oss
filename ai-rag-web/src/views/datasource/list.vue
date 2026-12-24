@@ -8,7 +8,7 @@
     </a-breadcrumb>
 
     <a-alert
-      message="支持同步：URL 网页、Confluence 页面。凭据仅加密保存，编辑时不回显密钥。"
+      message="支持同步拉取：飞书文档、Confluence 页面、URL 网页；API 推送为外部系统主动写入入口。凭据仅加密保存，编辑时不回显密钥。"
       type="info"
       show-icon
       closable
@@ -252,9 +252,9 @@
         </template>
 
         <a-alert
-          v-if="sourceTypeMeta[form.sourceType]?.syncable === false"
-          message="该类型连接器暂不可创建同步。"
-          type="warning"
+          v-if="nonSyncNotice"
+          :message="nonSyncNotice"
+          type="info"
           show-icon
           style="margin-top: 8px"
         />
@@ -318,20 +318,29 @@ const sourceTypeMeta = computed(() => {
   return meta;
 });
 
-// 仅暴露声明显式同步能力的类型；后端未返回时回退到内置三种。
+// 已注册连接器均可创建（是否可同步拉取由 syncable 区分：如 api_push 是推送型入口，无拉取能力）；
+// 后端未返回时回退到内置三种。
 const sourceTypeOptions = computed(() => {
   if (!connectors.value.length) {
     return ["feishu", "url_import", "confluence"].map((value) => ({
       value, ...FALLBACK_META[value],
     }));
   }
-  return connectors.value
-    .filter((c) => (c.capabilities || []).includes("syncable"))
-    .map((c, idx) => ({
-      value: c.type, label: c.label,
-      color: TYPE_COLORS[idx % TYPE_COLORS.length],
-      syncable: true, capabilities: c.capabilities || [],
-    }));
+  return connectors.value.map((c, idx) => ({
+    value: c.type, label: c.label,
+    color: TYPE_COLORS[idx % TYPE_COLORS.length],
+    syncable: (c.capabilities || []).includes("syncable"),
+    capabilities: c.capabilities || [],
+  }));
+});
+
+// 非同步型连接器的提示文案：推送型源可创建但不主动拉取，其它未知类型仍按不可创建处理。
+const nonSyncNotice = computed(() => {
+  const meta = sourceTypeMeta.value[form.sourceType];
+  if (!meta || meta.syncable !== false) return "";
+  return form.sourceType === "api_push"
+    ? "推送型数据源：创建后由外部系统通过 API 推送写入，平台不主动拉取。"
+    : "该类型连接器暂不支持同步拉取。";
 });
 
 // 非内置且已在注册表声明的类型 → 走动态 Schema 表单
@@ -569,7 +578,11 @@ async function handleSubmit() {
     message.warning("请填写知识库和数据源名称");
     return;
   }
-  if (sourceTypeMeta.value[form.sourceType]?.syncable === false) {
+  // 可创建判定：已注册连接器（含推送型 api_push）或内置三种；历史类型（upload/manual_input 等）不在其中。
+  const knownTypes = connectors.value.length
+    ? new Set(connectors.value.map((c) => c.type))
+    : new Set(BUILTIN_TYPES);
+  if (!knownTypes.has(form.sourceType) && !BUILTIN_TYPES.includes(form.sourceType)) {
     message.warning("该类型连接器暂不可创建");
     return;
   }

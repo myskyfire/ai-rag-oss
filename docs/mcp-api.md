@@ -710,7 +710,7 @@ Mcp-Session-Id: <sessionId>
 | `hits[].rerankScore` | Double | ReRank 重排序得分（`needRerank=true` 时返回） |
 | `hits[].chunkType` | String | 分块类型：`text` / `table` / `code` / `faq` / `image` |
 | `hits[].sectionTitle` | String | 所属章节标题 |
-| `hits[].sourceType` | String | 来源：`upload` / `manual_input` / `feishu` / `jira` / `api_push` |
+| `hits[].sourceType` | String | 来源：`upload` / `manual_input` / `feishu` / `confluence` / `url_import` / `api_push` 及扩展连接器类型 |
 | `hits[].sourceUrl` | String | 原始文件 URL（如有） |
 | `hits[].sourceRef` | String | 来源引用标识 |
 | `hits[].sourcePage` | Integer | 源文件页码（PDF/Word） |
@@ -1908,8 +1908,10 @@ print(result["result"]["content"][0]["text"])
 | `upload` | 本地上传 | 通过前端页面上传文件 |
 | `manual_input` | 人工录入 | 前端手动输入文本/问答对 |
 | `feishu` | 飞书 | 飞书文档同步 |
-| `jira` | Jira | Jira 需求/缺陷同步 |
+| `confluence` | Confluence | Confluence 页面同步 |
+| `url_import` | URL 导入 | 单个公开网页受控抓取 |
 | `api_push` | API 推送 | 第三方系统通过 API 推送 |
+| 其他 | 扩展连接器 | 由连接器扩展点接入的自定义类型 |
 
 ### A.2 分块类型（chunkType）
 

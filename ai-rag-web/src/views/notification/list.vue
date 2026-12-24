@@ -62,6 +62,11 @@ const TYPE_LABELS = {
   review_approved: "审批通过",
   review_rejected: "审批驳回",
   review_delete_requested: "删除待审",
+  knowledge_stale: "知识已过期",
+  knowledge_aging: "知识待更新",
+  knowledge_conflict: "内容冲突待核对",
+  knowledge_incorrect: "知识错误待核对",
+  knowledge_unsafe: "不安全内容待处理",
 };
 
 function typeLabel(type) {

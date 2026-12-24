@@ -11,9 +11,11 @@ import com.airag.domain.datasource.vo.SourceSyncRunVO;
 import com.airag.domain.enums.SourceType;
 import com.airag.domain.task.service.TaskConverter;
 import com.airag.infrastructure.entity.DataSourceEntity;
+import com.airag.infrastructure.entity.KnowledgeBaseEntity;
 import com.airag.infrastructure.entity.SourceSyncRunEntity;
 import com.airag.infrastructure.entity.TaskEntity;
 import com.airag.infrastructure.repository.DataSourceRepository;
+import com.airag.infrastructure.repository.KnowledgeBaseRepository;
 import com.airag.infrastructure.repository.SourceSyncRunRepository;
 import com.airag.infrastructure.repository.SourceSyncSeqRepository;
 import com.airag.infrastructure.repository.TaskRepository;
@@ -68,14 +70,17 @@ public class ApiPushUseCase {
     private final TaskRepository taskRepository;
     private final SourceSyncRunRepository sourceSyncRunRepository;
     private final SourceSyncSeqRepository sourceSyncSeqRepository;
+    private final KnowledgeBaseRepository knowledgeBaseRepository;
 
     public ApiPushUseCase(DataSourceRepository dataSourceRepository, TaskRepository taskRepository,
                          SourceSyncRunRepository sourceSyncRunRepository,
-                         SourceSyncSeqRepository sourceSyncSeqRepository) {
+                         SourceSyncSeqRepository sourceSyncSeqRepository,
+                         KnowledgeBaseRepository knowledgeBaseRepository) {
         this.dataSourceRepository = dataSourceRepository;
         this.taskRepository = taskRepository;
         this.sourceSyncRunRepository = sourceSyncRunRepository;
         this.sourceSyncSeqRepository = sourceSyncSeqRepository;
+        this.knowledgeBaseRepository = knowledgeBaseRepository;
     }
 
     /**
@@ -94,7 +99,7 @@ public class ApiPushUseCase {
         if (!"active".equals(source.getStatus())) {
             throw new BizException(ErrorCodes.UNPROCESSABLE, "DataSource is disabled");
         }
-        if (source.getSourceType() != SourceType.API_PUSH) {
+        if (!"api_push".equals(source.getSourceType())) {
             throw new BizException(ErrorCodes.UNPROCESSABLE,
                 "Only api_push data sources accept pushed items");
         }
@@ -111,8 +116,10 @@ public class ApiPushUseCase {
         }
 
         List<ApiPushItemResultVO> itemReferences = new ArrayList<>(command.getItems().size());
+        // 归属权威来源：条目所属团队取自目标知识库，推送入参 teamId 仅用于一致性校验
+        Long kbTeamId = resolveKbTeamId(source.getKbId());
         List<Map<String, Object>> normalizedItems =
-            normalizeAndValidate(source, command.getItems(), itemReferences);
+            normalizeAndValidate(source, kbTeamId, command.getItems(), itemReferences);
 
         String traceId = TraceIdHolder.getOrCreate();
         LocalDateTime now = LocalDateTime.now();
@@ -153,12 +160,17 @@ public class ApiPushUseCase {
     /**
      * 按通用推送协议逐条白名单校验，并映射为 Python 同步链路的 item 格式。
      */
-    private List<Map<String, Object>> normalizeAndValidate(DataSourceEntity source,
+    private List<Map<String, Object>> normalizeAndValidate(DataSourceEntity source, Long kbTeamId,
                                                             List<ApiPushItemCommand> items,
                                                             List<ApiPushItemResultVO> itemReferences) {
         Set<String> seenRefs = new HashSet<>();
         List<Map<String, Object>> normalized = new ArrayList<>(items.size());
         for (ApiPushItemCommand item : items) {
+            // 团队归属以目标知识库为准：若推送方显式传了 teamId 则必须与知识库一致，避免写入错误归属
+            if (item.getTeamId() != null && kbTeamId != null && !kbTeamId.equals(item.getTeamId())) {
+                throw new BizException(ErrorCodes.BAD_REQUEST,
+                    "teamId " + item.getTeamId() + " does not match knowledge base team " + kbTeamId);
+            }
             // 身份优先级：业务自带 sourceRef / docKey > 服务端代生成 docKey。
             // 两者都传且不一致时直接拒绝，避免业务方两套 ID 指向不同文档。
             String suppliedRef = DocumentKeys.normalize(item.getSourceRef());
@@ -223,8 +235,8 @@ public class ApiPushUseCase {
 
             Map<String, Object> record = new LinkedHashMap<>();
             record.put("kbId", source.getKbId());
-            if (item.getTeamId() != null) {
-                record.put("teamId", item.getTeamId());
+            if (kbTeamId != null) {
+                record.put("teamId", kbTeamId);
             }
             // 兼容 _normalize_sync_item（title）与 run_sync 输出（itemTitle）两种读取路径
             record.put("title", nz(item.getTitle()));
@@ -250,6 +262,15 @@ public class ApiPushUseCase {
             normalized.add(record);
         }
         return normalized;
+    }
+
+    /** 取目标知识库所属团队（条目团队归属的权威来源）。 */
+    private Long resolveKbTeamId(Long kbId) {
+        if (kbId == null) {
+            return null;
+        }
+        KnowledgeBaseEntity kb = knowledgeBaseRepository.findById(kbId);
+        return kb == null ? null : kb.getTeamId();
     }
 
     /** extAttrs 白名单清洗：键数量/长度/值类型与长度约束，杜绝任意结构注入。 */

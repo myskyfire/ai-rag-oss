@@ -109,6 +109,16 @@ const routes = [
     }],
   },
   {
+    path: "/platform/maintenance-tickets",
+    component: AppLayout,
+    children: [{
+      path: "",
+      name: "maintenanceTickets",
+      meta: { title: "知识维护工单" },
+      component: () => import("@/views/platform/maintenance-tickets.vue"),
+    }],
+  },
+  {
     path: "/profile",
     component: AppLayout,
     children: [{
@@ -189,19 +199,19 @@ const routes = [
       {
         path: "graph",
         name: "kbGraph",
-        meta: { title: "图谱可视化" },
+        meta: { title: "图谱视图", hidden: true },
         component: () => import("@/views/kb/graph.vue"),
       },
       {
         path: "graph-query",
         name: "kbGraphQuery",
-        meta: { title: "图谱分析" },
+        meta: { title: "知识图谱" },
         component: () => import("@/views/kb/graph-query.vue"),
       },
       {
         path: "relationship-sources",
         name: "relationshipSources",
-        meta: { title: "关系来源" },
+        meta: { title: "声明关系来源", hidden: true },
         component: () => import("@/views/kb/relationship-sources.vue"),
       },
     ],

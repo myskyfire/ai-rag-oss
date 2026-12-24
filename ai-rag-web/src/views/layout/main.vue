@@ -93,6 +93,10 @@
           <message-outlined />
           <span>反馈运营</span>
         </a-menu-item>
+        <a-menu-item key="/platform/maintenance-tickets" v-if="isAdmin">
+          <file-protect-outlined />
+          <span>知识维护工单</span>
+        </a-menu-item>
         <a-sub-menu key="/eval" v-if="isAdmin">
           <template #icon><line-chart-outlined /></template>
           <template #title>评测体系</template>
@@ -247,6 +251,8 @@ watch(
       selectedKeys.value = ["/admin/searchstats"];
     } else if (path.startsWith("/admin/feedback")) {
       selectedKeys.value = ["/admin/feedback"];
+    } else if (path.startsWith("/platform/maintenance-tickets")) {
+      selectedKeys.value = ["/platform/maintenance-tickets"];
     } else if (path.startsWith("/admin/websearch")) {
       selectedKeys.value = ["/admin/websearch"];
     } else if (path.startsWith("/admin")) {

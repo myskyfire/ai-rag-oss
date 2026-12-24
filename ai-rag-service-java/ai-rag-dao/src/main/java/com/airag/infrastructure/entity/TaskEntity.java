@@ -17,7 +17,8 @@ public class TaskEntity {
     private TaskType taskType;
     private Long itemId;
     private Long fileId;
-    private SourceType sourceType;
+    /** 连接器类型 code（开放字符串，支持自定义扩展源，不再限定枚举）。 */
+    private String sourceType;
     private String triggerType;
     private TaskStatus taskStatus;
     private Integer retryCount;
@@ -44,8 +45,12 @@ public class TaskEntity {
     public void setItemId(Long itemId) { this.itemId = itemId; }
     public Long getFileId() { return fileId; }
     public void setFileId(Long fileId) { this.fileId = fileId; }
-    public SourceType getSourceType() { return sourceType; }
-    public void setSourceType(SourceType sourceType) { this.sourceType = sourceType; }
+    public String getSourceType() { return sourceType; }
+    public void setSourceType(String sourceType) { this.sourceType = sourceType; }
+    /** 兼容旧调用：允许仍以枚举赋值。 */
+    public void setSourceType(SourceType sourceType) {
+        this.sourceType = sourceType == null ? null : sourceType.getCode();
+    }
     public String getTriggerType() { return triggerType; }
     public void setTriggerType(String triggerType) { this.triggerType = triggerType; }
     public TaskStatus getTaskStatus() { return taskStatus; }

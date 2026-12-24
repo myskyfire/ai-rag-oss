@@ -39,7 +39,7 @@ public final class TaskConverter {
         detail.setTaskStatus(entity.getTaskStatus() != null ? entity.getTaskStatus().getCode() : null);
         detail.setItemId(entity.getItemId());
         detail.setFileId(entity.getFileId());
-        detail.setSourceType(entity.getSourceType() != null ? entity.getSourceType().getCode() : null);
+        detail.setSourceType(entity.getSourceType());
         detail.setErrorCode(entity.getErrorCode());
         detail.setErrorMessage(cleanErrorMessage(entity.getErrorMessage()));
         detail.setRetryCount(entity.getRetryCount());

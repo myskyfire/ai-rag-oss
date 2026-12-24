@@ -6,8 +6,10 @@ import com.airag.domain.datasource.dto.ApiPushCommand;
 import com.airag.domain.datasource.dto.ApiPushItemCommand;
 import com.airag.domain.enums.SourceType;
 import com.airag.infrastructure.entity.DataSourceEntity;
+import com.airag.infrastructure.entity.KnowledgeBaseEntity;
 import com.airag.infrastructure.entity.TaskEntity;
 import com.airag.infrastructure.repository.DataSourceRepository;
+import com.airag.infrastructure.repository.KnowledgeBaseRepository;
 import com.airag.infrastructure.repository.SourceSyncRunRepository;
 import com.airag.infrastructure.repository.SourceSyncSeqRepository;
 import com.airag.infrastructure.repository.TaskRepository;
@@ -44,10 +46,19 @@ class ApiPushUseCaseTest {
     private SourceSyncRunRepository sourceSyncRunRepository;
     @Mock
     private SourceSyncSeqRepository sourceSyncSeqRepository;
+    @Mock
+    private KnowledgeBaseRepository knowledgeBaseRepository;
 
     private ApiPushUseCase service() {
         return new ApiPushUseCase(dataSourceRepository, taskRepository, sourceSyncRunRepository,
-                sourceSyncSeqRepository);
+                sourceSyncSeqRepository, knowledgeBaseRepository);
+    }
+
+    private KnowledgeBaseEntity knowledgeBaseWithTeam(Long teamId) {
+        KnowledgeBaseEntity kb = new KnowledgeBaseEntity();
+        kb.setId(3L);
+        kb.setTeamId(teamId);
+        return kb;
     }
 
     private DataSourceEntity apiPushSource() {
@@ -245,6 +256,38 @@ class ApiPushUseCaseTest {
             tooMany.put("k" + i, "v");
         }
         item.setExtAttrs(tooMany);
+
+        BizException ex = assertThrows(BizException.class, () -> service().push(7L, command(item)));
+        assertEquals(ErrorCodes.BAD_REQUEST, ex.getCode());
+    }
+
+    @Test
+    void push应写目标知识库归属团队并忽略推送方乱填团队() {
+        when(dataSourceRepository.findById(7L)).thenReturn(apiPushSource());
+        when(knowledgeBaseRepository.findById(3L)).thenReturn(knowledgeBaseWithTeam(9L));
+        doAnswer(inv -> {
+            inv.getArgument(0, com.airag.infrastructure.entity.SourceSyncRunEntity.class).setId(2003L);
+            return null;
+        }).when(sourceSyncRunRepository).insert(any());
+        when(taskRepository.createSyncTask(eq(7L), eq("api_push"), eq(3L), any()))
+            .thenAnswer(inv -> task());
+
+        service().push(7L, command(documentItem("CASE-010")));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> payloadCaptor = ArgumentCaptor.forClass(Map.class);
+        verify(taskRepository).createSyncTask(eq(7L), eq("api_push"), eq(3L), payloadCaptor.capture());
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> items = (List<Map<String, Object>>) payloadCaptor.getValue().get("items");
+        assertEquals(9L, items.get(0).get("teamId"));
+    }
+
+    @Test
+    void push应拒绝与知识库归属不一致的teamId() {
+        when(dataSourceRepository.findById(7L)).thenReturn(apiPushSource());
+        when(knowledgeBaseRepository.findById(3L)).thenReturn(knowledgeBaseWithTeam(9L));
+        ApiPushItemCommand item = documentItem("CASE-011");
+        item.setTeamId(999L);
 
         BizException ex = assertThrows(BizException.class, () -> service().push(7L, command(item)));
         assertEquals(ErrorCodes.BAD_REQUEST, ex.getCode());

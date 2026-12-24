@@ -159,6 +159,9 @@ export const getGraphData = (kbId, params) =>
 export const graphQuery = (data) =>
   API.post("/rag/graph-query", data);
 
+export const getGraphEntityNames = (kbId, keyword = "") =>
+  API.get("/rag/graph-query/entities", { params: { kbId, keyword } });
+
 /** 预校验当前知识库的声明式关系 manifest，不写入图数据库。 */
 export const validateRelationshipSource = (kbId, manifest) =>
   API.post(`/rag/kbs/${kbId}/relationship-sources/validate`, manifest);
@@ -882,3 +885,8 @@ export const revokeShare = (shareId) => API.post(`/rag/social/share/${shareId}/r
 export const resolveShare = (token) => API.get("/rag/social/share/resolve", { params: { token } });
 /** 试用模型个人/团队用量明细（按当前登录团队） */
 export const getTrialUsageDetail = (limit = 100) => API.get("/rag/trial/my-usage/detail", { params: { limit } });
+
+// ============ 知识维护工单（查询懒触发 / 用户反馈） ============
+export const getMaintenanceTickets = (params) => API.get("/rag/maintenance-tickets", { params });
+export const closeMaintenanceTicket = (id) => API.post(`/rag/maintenance-tickets/${id}/close`);
+export const deprecateMaintenanceTicket = (id) => API.post(`/rag/maintenance-tickets/${id}/deprecate`);

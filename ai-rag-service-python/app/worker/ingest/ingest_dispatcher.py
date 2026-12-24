@@ -239,6 +239,7 @@ class IngestDispatcher:
         item_ext_attrs: dict | None,
         task_code: str,
         content_version: int = 1,
+        team_id: int | None = None,
     ) -> list[dict]:
         """把 PDF/PPT 内嵌图片落盘到 MinIO，并生成 image chunk。
 
@@ -296,6 +297,8 @@ class IngestDispatcher:
                     image_chunk["knowledge_type"] = knowledge_type
                 if item_ext_attrs:
                     image_chunk["ext_attrs"] = item_ext_attrs
+                if team_id is not None:
+                    image_chunk["team_id"] = team_id
                 image_chunks.append(image_chunk)
             except Exception as exc:
                 logger.warning(
@@ -308,6 +311,37 @@ class IngestDispatcher:
                 task_code, len(image_chunks),
             )
         return image_chunks
+
+    @staticmethod
+    def _parse_team_id(value) -> int | None:
+        """把可选的团队归属字段安全转为 int；缺失/非法返回 None（不猜测默认团队）。"""
+        if value is None or isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return None
+            try:
+                return int(text)
+            except ValueError:
+                return None
+        return None
+
+    async def _resolve_kb_team_id(self, mysql_client, kb_id) -> int | None:
+        """按知识库回查所属团队（知识库是团队归属的权威来源）；客户端无此方法时返回 None。"""
+        getter = getattr(mysql_client, "get_kb_team_id", None)
+        if getter is None:
+            return None
+        try:
+            raw = getter(kb_id)
+            if asyncio.iscoroutine(raw) or asyncio.isfuture(raw):
+                raw = await raw
+            return self._parse_team_id(raw)
+        except Exception as exc:  # noqa: BLE001 - 归属兜底失败不阻断主链路
+            logger.warning("【文档处理】按知识库回查团队归属失败 | kb_id=%s | err=%s", kb_id, str(exc)[:100])
+            return None
 
     @staticmethod
     def _image_content_type(ext: str) -> str:
@@ -581,6 +615,8 @@ class IngestDispatcher:
         kb_id = payload.get("kbId") or task.get("kb_id")
         file_id = payload.get("fileId") or task.get("file_id")
         task_code = task.get("task_code", "")
+        # 团队归属：Java 下发 payload.teamId（知识库所属团队，权威来源），分片入库与索引 payload 均冗余该字段
+        team_id = self._parse_team_id(payload.get("teamId"))
         # 内容版本号：Java 在 create/update/sync 时递增 current_version 后写入 payload。
         # 缺省 1 保持存量任务与旧调用方完全兼容（v1 chunk_id 格式不变）。
         content_version = payload.get("contentVersion", 1)
@@ -631,6 +667,8 @@ class IngestDispatcher:
                         kb_id = item_meta.get("kb_id")
                     if not file_id:
                         file_id = item_meta.get("file_id")
+                    if team_id is None:
+                        team_id = self._parse_team_id(item_meta.get("team_id"))
                     logger.info(
                         "【文档处理】从DB回查元数据 | task_code=%s | object_key=%s | parse_mode=%s | kb_id=%s",
                         task_code, object_key, parse_mode, kb_id or "-",
@@ -640,6 +678,11 @@ class IngestDispatcher:
                     "【文档处理】DB回查失败，继续使用默认值 | task_code=%s | 错误=%s",
                     task_code, str(exc)[:100],
                 )
+
+        # 兜底解析团队归属：payload / item 元数据均缺失时，按 kb_id 回查知识库所属团队。
+        # 仅当客户端提供该方法时调用；查不到则保持 None（不猜测默认团队）。
+        if team_id is None and kb_id and mysql_client:
+            team_id = await self._resolve_kb_team_id(mysql_client, kb_id)
 
         # API 文本条目重建时，rawText 可能为空，需要依赖 objectKey 恢复原文。
         # 两者都缺失说明源内容已不可恢复，不能伪装为空文档继续分块。
@@ -861,6 +904,8 @@ class IngestDispatcher:
                 chunk["knowledge_type"] = knowledge_type
             if item_ext_attrs:
                 chunk["ext_attrs"] = item_ext_attrs
+            if team_id is not None:
+                chunk["team_id"] = team_id
 
         # ===== 内嵌图片落盘 + image chunk（PDF/PPT）=====
         # 从解析结果取真实图片字节，存 MinIO，生成带 object_key 的 image chunk。
@@ -876,6 +921,7 @@ class IngestDispatcher:
                     source_type=source_type, source_ref=source_ref, source_url=source_url,
                     knowledge_type=knowledge_type, item_ext_attrs=item_ext_attrs,
                     task_code=task_code, content_version=content_version,
+                    team_id=team_id,
                 )
                 # 稳定 chunk_id：基于 item + 版本 + 序号 + 标题/正文 hash
                 base_no = len(chunks)
@@ -986,6 +1032,8 @@ class IngestDispatcher:
                 image_chunk["knowledge_type"] = knowledge_type
             if item_ext_attrs:
                 image_chunk["ext_attrs"] = item_ext_attrs
+            if team_id is not None:
+                image_chunk["team_id"] = team_id
 
             # 生成图片访问 URL（预签名 URL）
             if object_key:
@@ -1613,6 +1661,12 @@ class IngestDispatcher:
         source_type = item_meta.get("source_type", "") if item_meta else ""
         source_ref = item_meta.get("source_ref", "") if item_meta else ""
         source_url = item_meta.get("source_url", "") if item_meta else ""
+        # 团队归属：优先取条目元数据/knowledge_base，缺失时按知识库回查；不猜测默认团队
+        team_id = self._parse_team_id(payload.get("teamId"))
+        if team_id is None and item_meta:
+            team_id = self._parse_team_id(item_meta.get("team_id"))
+        if team_id is None and (kb_id or (item_meta and item_meta.get("kb_id"))):
+            team_id = await self._resolve_kb_team_id(mysql_client, kb_id or item_meta.get("kb_id"))
 
         chunks = []
         for row in rows:
@@ -1631,6 +1685,10 @@ class IngestDispatcher:
                 "embedding_version": runtime_config.effective_config_version,
                 "knowledge_type": knowledge_type,
             }
+            # 团队归属：优先取分片行自身 team_id，缺失时用解析出的条目/知识库归属
+            row_team_id = self._parse_team_id(row.get("team_id")) if row.get("team_id") is not None else team_id
+            if row_team_id is not None:
+                c["team_id"] = row_team_id
             # 图片块必须带回 object_key，否则 re-embed 后图片无法返回
             if row.get("image_object_key"):
                 c["image_object_key"] = row["image_object_key"]

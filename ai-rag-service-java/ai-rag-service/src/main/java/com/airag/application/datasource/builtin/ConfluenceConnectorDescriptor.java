@@ -26,11 +26,15 @@ import org.springframework.stereotype.Component;
 public class ConfluenceConnectorDescriptor implements ConnectorDescriptor {
 
     private static final String CIPHER_FIELD = "credentialCipher";
+    private static final String ACL_PULL_ENABLED = "aclPullEnabled";
     private static final List<ConfigField> SCHEMA = List.of(
         ConfigField.text("baseUrl", "Confluence 站点地址", true,
             "站点根地址，如 https://wiki.example.com，用于拼接页面接口"),
         ConfigField.text("pageId", "页面 ID", true,
             "要同步的 Confluence 页面 ID，可在页面URL或“页面信息”中查看"),
+        ConfigField.bool("aclPullEnabled", "同步页面权限", false,
+            "默认开启：按页面读限制（含继承）生成文档 ACL，凭据无权读取限制时同步会明确失败；"
+                + "设为 false 则显式回退为继承知识库可见范围"),
         ConfigField.secret("token", "访问 Token", true,
             "Confluence API Token，加密存储且不回显；更新时不填则沿用原 Token"));
 
@@ -64,6 +68,7 @@ public class ConfluenceConnectorDescriptor implements ConnectorDescriptor {
         if (StrUtil.isNotBlank(baseUrl)) {
             config.set("baseUrl", baseUrl.trim());
         }
+        FeishuConnectorDescriptor.normalizeAclPullEnabled(config, input);
     }
 
     @Override
@@ -94,6 +99,9 @@ public class ConfluenceConnectorDescriptor implements ConnectorDescriptor {
         JSONObject result = JSONUtil.createObj();
         copyIfPresent(config, result, "pageId");
         copyIfPresent(config, result, "baseUrl");
+        if (config.containsKey(ACL_PULL_ENABLED) && config.get(ACL_PULL_ENABLED) != null) {
+            result.set(ACL_PULL_ENABLED, config.getBool(ACL_PULL_ENABLED, true));
+        }
         copyIfPresent(config, result, CIPHER_FIELD);
         return result;
     }

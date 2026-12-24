@@ -155,6 +155,11 @@ public class ReviewNotificationHelper {
         }
     }
 
+    /** 团队 ADMIN+ 收件人列表（供知识维护工单等旁路复用；excludeUserId 为 null 时不排除）。 */
+    public List<Long> resolveTeamAdmins(Long teamId) {
+        return resolveReviewers(teamId, null);
+    }
+
     /** 团队 ADMIN+ 收件人列表（排除发起人）。 */
     private List<Long> resolveReviewers(Long teamId, Long excludeUserId) {
         List<Long> result = new ArrayList<>();

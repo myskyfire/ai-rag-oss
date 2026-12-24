@@ -33,6 +33,8 @@ from app.api.internal.schemas import (
     GraphSubgraphResponse,
     GraphStatsRequest,
     GraphStatsResponse,
+    GraphEntityNamesRequest,
+    GraphEntityNamesResponse,
     GraphFullGraphRequest,
     GraphFullGraphResponse,
     GraphImpactAnalysisRequest,
@@ -957,6 +959,24 @@ async def graph_stats(request: GraphStatsRequest) -> GraphStatsResponse:
             relation_count=0,
             relation_type_count=0,
         )
+
+
+@router.post("/search/graph/entity_names", response_model=GraphEntityNamesResponse)
+async def graph_entity_names(request: GraphEntityNamesRequest) -> GraphEntityNamesResponse:
+    """实体名补全：供前端「知识图谱」预设问法选择实体，不暴露 Cypher 或图库细节。"""
+    from app.infra.neo4j_client import Neo4jClient
+    from app.core.config import load_settings
+
+    settings = load_settings()
+    neo4j = Neo4jClient(settings.neo4j)
+    try:
+        entities = await neo4j.list_entity_names(
+            kb_id=request.kb_id, keyword=request.keyword, limit=request.limit,
+        )
+        return GraphEntityNamesResponse(entities=entities)
+    except Exception as e:
+        logger.warning("【GraphRAG】实体名补全失败 | %s", e)
+        return GraphEntityNamesResponse(entities=[])
 
 
 @router.post("/search/graph/impact_analysis", response_model=GraphImpactAnalysisResponse)

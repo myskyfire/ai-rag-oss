@@ -138,7 +138,7 @@ class KnowledgeItemDomainServiceDeleteTest {
         orphan.setTitle("已删除的外部条目");
         orphan.setSourceRef("feishu:doc:gone");
         orphan.setFileId(5L);
-        when(knowledgeItemRepository.findByKbIdAndSourceType(101L, SourceType.FEISHU))
+        when(knowledgeItemRepository.findByKbIdAndSourceType(101L, "feishu"))
                 .thenReturn(List.of(orphan));
         when(knowledgeItemRepository.findById(9001L)).thenReturn(orphan);
 

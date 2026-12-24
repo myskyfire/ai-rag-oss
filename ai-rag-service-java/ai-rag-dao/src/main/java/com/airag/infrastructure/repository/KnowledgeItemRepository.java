@@ -87,7 +87,8 @@ public class KnowledgeItemRepository {
         item.setTitle((String) itemRecord.get("itemTitle"));
         item.setKnowledgeType((String) itemRecord.get("knowledgeType"));
         item.setIngestMode("fulltext");
-        item.setSourceType(SourceType.fromCode((String) itemRecord.get("sourceType")));
+        // 开放化：sourceType 直接按字符串落库，不再 fromCode 校验枚举（支持自定义扩展连接器）
+        item.setSourceType((String) itemRecord.get("sourceType"));
         // v1.37: sourceRef 是稳定身份（页面上传为服务端生成的 docKey）；
         //        文件 hash 单独落到 content_hash，仅用于防重。
         String sourceRef = (String) itemRecord.get("sourceRef");
@@ -110,6 +111,11 @@ public class KnowledgeItemRepository {
         item.setReviewStatus(reviewStatus == null || reviewStatus.isBlank()
                 ? "published" : reviewStatus);
         item.setParentId((Long) itemRecord.get("parentId"));
+        // V2 归属：team_id 冗余落库（取自知识库所属团队），供待审列表/权限过滤直接命中索引
+        Object ownerTeamId = itemRecord.get("teamId");
+        if (ownerTeamId instanceof Number) {
+            item.setTeamId(((Number) ownerTeamId).longValue());
+        }
         // V2 可溯源：谁上传的必须落库（createdBy=上传者，ownerId=内容责任人默认同上传者）
         Object uploaderId = itemRecord.get("createdBy");
         if (uploaderId instanceof Number) {
@@ -139,7 +145,8 @@ public class KnowledgeItemRepository {
         item.setTitle((String) itemRecord.get("itemTitle"));
         item.setKnowledgeType((String) itemRecord.get("knowledgeType"));
         item.setIngestMode("fulltext");
-        item.setSourceType(SourceType.fromCode((String) itemRecord.get("sourceType")));
+        // 开放化：sourceType 直接按字符串落库，不再 fromCode 校验枚举（支持自定义扩展连接器）
+        item.setSourceType((String) itemRecord.get("sourceType"));
         // v1.9: 设置 sourceRef 用于同步幂等去重
         String sourceRef = (String) itemRecord.get("sourceRef");
         if (sourceRef != null && !sourceRef.isBlank()) {
@@ -160,6 +167,19 @@ public class KnowledgeItemRepository {
         item.setReviewStatus(reviewStatus == null || reviewStatus.isBlank()
                 ? "published" : reviewStatus);
         item.setParentId((Long) itemRecord.get("parentId"));
+        // V2 归属：team_id 冗余落库（取自知识库所属团队），createdBy/ownerId 记录创建者
+        Object textTeamId = itemRecord.get("teamId");
+        if (textTeamId instanceof Number) {
+            item.setTeamId(((Number) textTeamId).longValue());
+        }
+        Object creatorId = itemRecord.get("createdBy");
+        if (creatorId instanceof Number) {
+            Long uid = ((Number) creatorId).longValue();
+            item.setCreatedBy(uid);
+            if (item.getOwnerId() == null) {
+                item.setOwnerId(uid);
+            }
+        }
 
         cn.hutool.json.JSONObject extAttrs = JSONUtil.createObj();
         Object objectKey = itemRecord.get("objectKey");
@@ -201,8 +221,8 @@ public class KnowledgeItemRepository {
      *
      * @return 匹配的 Entity，不存在则 null
      */
-    public KnowledgeItemEntity findBySourceTypeAndSourceRef(SourceType sourceType, String sourceRef) {
-        if (sourceType == null || sourceRef == null || sourceRef.isBlank()) {
+    public KnowledgeItemEntity findBySourceTypeAndSourceRef(String sourceType, String sourceRef) {
+        if (sourceType == null || sourceType.isBlank() || sourceRef == null || sourceRef.isBlank()) {
             return null;
         }
         return knowledgeItemMapper.selectOne(
@@ -213,14 +233,20 @@ public class KnowledgeItemRepository {
                 .last("limit 1"));
     }
 
+    /** 兼容旧调用：枚举入参转 code 后委托字符串重载。 */
+    public KnowledgeItemEntity findBySourceTypeAndSourceRef(SourceType sourceType, String sourceRef) {
+        return findBySourceTypeAndSourceRef(sourceType == null ? null : sourceType.getCode(), sourceRef);
+    }
+
     /**
      * 按知识库 + 来源 + 外部 ID 查询未删除条目。
      * v1.37 起唯一键含 kb_id，同一外部 ID 允许在不同 KB 各存一份，
      * 所有按身份查重的路径都必须带 kbId，否则会串到别的知识库。
      */
-    public KnowledgeItemEntity findByKbIdSourceTypeAndSourceRef(Long kbId, SourceType sourceType,
+    public KnowledgeItemEntity findByKbIdSourceTypeAndSourceRef(Long kbId, String sourceType,
                                                                  String sourceRef) {
-        if (kbId == null || sourceType == null || sourceRef == null || sourceRef.isBlank()) {
+        if (kbId == null || sourceType == null || sourceType.isBlank()
+            || sourceRef == null || sourceRef.isBlank()) {
             return null;
         }
         return knowledgeItemMapper.selectOne(
@@ -230,6 +256,12 @@ public class KnowledgeItemRepository {
                 .eq(KnowledgeItemEntity::getSourceRef, sourceRef)
                 .eq(KnowledgeItemEntity::getIsDeleted, Integer.valueOf(0))
                 .last("limit 1"));
+    }
+
+    /** 兼容旧调用：枚举入参转 code 后委托字符串重载。 */
+    public KnowledgeItemEntity findByKbIdSourceTypeAndSourceRef(Long kbId, SourceType sourceType,
+                                                                 String sourceRef) {
+        return findByKbIdSourceTypeAndSourceRef(kbId, sourceType == null ? null : sourceType.getCode(), sourceRef);
     }
 
     /**
@@ -254,8 +286,8 @@ public class KnowledgeItemRepository {
      *
      * @return 匹配的 Entity 列表（可能为空列表）
      */
-    public List<KnowledgeItemEntity> findByKbIdAndSourceType(Long kbId, SourceType sourceType) {
-        if (kbId == null || sourceType == null) {
+    public List<KnowledgeItemEntity> findByKbIdAndSourceType(Long kbId, String sourceType) {
+        if (kbId == null || sourceType == null || sourceType.isBlank()) {
             return new ArrayList<>();
         }
         return knowledgeItemMapper.selectList(
@@ -263,6 +295,11 @@ public class KnowledgeItemRepository {
                 .eq(KnowledgeItemEntity::getKbId, kbId)
                 .eq(KnowledgeItemEntity::getSourceType, sourceType)
                 .eq(KnowledgeItemEntity::getIsDeleted, Integer.valueOf(0)));
+    }
+
+    /** 兼容旧调用：枚举入参转 code 后委托字符串重载。 */
+    public List<KnowledgeItemEntity> findByKbIdAndSourceType(Long kbId, SourceType sourceType) {
+        return findByKbIdAndSourceType(kbId, sourceType == null ? null : sourceType.getCode());
     }
 
     /**
@@ -748,11 +785,19 @@ public class KnowledgeItemRepository {
     /**
      * 按知识库与来源类型查询未删除知识对象，用于同步预览计算（只读）。
      */
-    public List<KnowledgeItemEntity> findActiveByKbIdAndSourceType(Long kbId, SourceType sourceType) {
+    public List<KnowledgeItemEntity> findActiveByKbIdAndSourceType(Long kbId, String sourceType) {
+        if (kbId == null || sourceType == null || sourceType.isBlank()) {
+            return new ArrayList<>();
+        }
         return knowledgeItemMapper.selectList(new LambdaQueryWrapper<KnowledgeItemEntity>()
             .eq(KnowledgeItemEntity::getKbId, kbId)
             .eq(KnowledgeItemEntity::getSourceType, sourceType)
             .eq(KnowledgeItemEntity::getIsDeleted, Integer.valueOf(0)));
+    }
+
+    /** 兼容旧调用：枚举入参转 code 后委托字符串重载。 */
+    public List<KnowledgeItemEntity> findActiveByKbIdAndSourceType(Long kbId, SourceType sourceType) {
+        return findActiveByKbIdAndSourceType(kbId, sourceType == null ? null : sourceType.getCode());
     }
 
     /**
@@ -771,7 +816,7 @@ public class KnowledgeItemRepository {
     public void softDelete(Long itemId) {
         KnowledgeItemEntity current = knowledgeItemMapper.selectById(itemId);
         if (current != null) {
-            SourceType sourceType = current.getSourceType();
+            String sourceType = current.getSourceType();
             String sourceRef = current.getSourceRef();
             if (sourceType != null && sourceRef != null) {
                 List<KnowledgeItemEntity> existingDeleted = knowledgeItemMapper.selectList(

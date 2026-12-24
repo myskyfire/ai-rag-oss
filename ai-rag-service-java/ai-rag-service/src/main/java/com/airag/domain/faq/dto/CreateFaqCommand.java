@@ -4,6 +4,8 @@ public class CreateFaqCommand {
 
     private Long kbId;
     private Long itemId;
+    /** 所属团队 ID（由用例层按知识库归属解析写入，不信任前端传参）。 */
+    private Long teamId;
     private String question;
     private String answer;
     private String answerSteps;
@@ -25,6 +27,8 @@ public class CreateFaqCommand {
     public void setKbId(Long kbId) { this.kbId = kbId; }
     public Long getItemId() { return itemId; }
     public void setItemId(Long itemId) { this.itemId = itemId; }
+    public Long getTeamId() { return teamId; }
+    public void setTeamId(Long teamId) { this.teamId = teamId; }
     public String getQuestion() { return question; }
     public void setQuestion(String question) { this.question = question; }
     public String getAnswer() { return answer; }
