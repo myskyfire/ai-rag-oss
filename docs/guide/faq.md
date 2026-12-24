@@ -50,7 +50,7 @@
 
 | 检查 | 去哪 |
 |---|---|
-| 文档状态是不是「生效中」 | [文档列表](knowledge/03-documents.md)（「处理中」不算） |
+| 文档状态是不是「生效中」 | [文档列表](knowledge/03-documents.md)（「草稿」「失败」不算） |
 | 处理卡在哪一步 | 行内「处理进度」；管理员看 [任务中心](operations/06-platform.md#任务中心) |
 | 检索能不能召回 | [检索测试](knowledge/08-search-test.md) |
 | 是不是被权限挡住了 | [知识库配置 → 访问权限](knowledge/02-kb-settings.md#访问权限) 与 [成员管理](knowledge/07-members.md) |

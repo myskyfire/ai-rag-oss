@@ -35,8 +35,7 @@
               >
                 <a-select-option value="active">生效中</a-select-option>
                 <a-select-option value="draft">草稿</a-select-option>
-                <a-select-option value="archived">已归档</a-select-option>
-                <a-select-option value="deleted">已删除</a-select-option>
+                <a-select-option value="failed">失败</a-select-option>
               </a-select>
             </a-space>
 
@@ -757,6 +756,7 @@ const kbPathChain = ref([]);
 const statusMap = {
   active: { color: "green", label: "生效中" },
   draft: { color: "blue", label: "草稿" },
+  failed: { color: "red", label: "失败" },
   archived: { color: "default", label: "已归档" },
   deleted: { color: "red", label: "已删除" },
 };
@@ -963,11 +963,6 @@ const columns = [
     title: "状态",
     key: "status",
     width: 100,
-    filters: [
-      { text: "生效中", value: "active" },
-      { text: "草稿", value: "draft" },
-      { text: "已归档", value: "archived" },
-    ],
   },
   { title: "来源", dataIndex: "sourceType", key: "sourceType", width: 100 },
   { title: "文件类型", dataIndex: "contentType", key: "contentType", width: 120 },
