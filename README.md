@@ -343,8 +343,11 @@ Python 服务无状态，任务状态与分布式锁外置在 MySQL 和 Redis，
 
 使用文档在 [`docs/`](docs/README.md)，按场景查找：
 
+**通过页面使用系统**（不写代码，建库、导文档、问答、审批、平台运营）从 [使用指南](docs/guide/README.md) 开始。
+
 | 场景 | 文档 |
 |------|------|
+| 页面操作 | [使用指南](docs/guide/README.md) · [新手路径](docs/guide/getting-started/01-introduction.md) |
 | 接入 | [对外 API 总览](docs/external-api.md) · [HTTP API](docs/http-api.md) · [MCP API](docs/mcp-api.md) · [MCP 客户端接入](docs/mcp-client-guide.md) |
 | 部署运维 | [配置指南](docs/configuration.md) · [对象存储替换](docs/object-storage.md) · [向量库替换](docs/vector-store.md) · [环境配置与运维](docs/deployment-and-operations.md) |
 | 功能 | [FAQ](docs/faq-guide.md) · [结构化来源接入](docs/prd-source-http.md) · [评测指南](docs/evaluation-guide.md) |

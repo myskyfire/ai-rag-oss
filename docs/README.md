@@ -6,6 +6,7 @@
 
 | 你想做什么 | 文档 |
 |---|---|
+| **通过页面使用系统**（建库、导文档、问答、审批、平台运营，不写代码） | [使用指南](guide/README.md) |
 | **不通过 Web UI、纯 API 接入平台**（先看这个） | [对外 API 总览](external-api.md) |
 | 部署、配置环境变量、改一个开关 | [配置分层与操作指南](configuration.md) |
 | 接外部 S3 存储（MinIO / RustFS / SeaweedFS / AWS） | [对象存储替换](object-storage.md) |
@@ -20,6 +21,7 @@
 
 ## 文档清单
 
+- **guide/** — **页面使用指南（wiki 式多页）**：面向通过界面操作系统的用户，入口 [guide/README.md](guide/README.md)。按任务组织，含入门、工作区、知识库、配置与运营四个部分与权限速查 FAQ，页间可互跳。
 - **external-api.md** — **对外 API 总览（接入方唯一入口）**：能力全景、三种鉴权方式、全量端点速查表、分册导航。不通过 Web UI 的调用方从这里开始。
 - **configuration.md** — 配置分三层（`.env` 部署期 / DB 运行期 / 代码默认值），新增配置的准入三件套，用户操作示例。
 - **object-storage.md** — `ObjectStorage` 抽象、S3 兼容后端切换、环境变量与 Docker override。

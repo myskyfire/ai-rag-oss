@@ -66,6 +66,7 @@
 
 ### 新增
 
+- **页面使用指南 `docs/guide/`（wiki 式多页，面向通过界面操作系统的用户）**：此前 `docs/` 只有 API / 集成 / 运维向文档，缺页面操作指南。新增 30 篇 Markdown，分四个部分：入门（认识知源、登录与身份分流、界面导航与工作空间切换、第一次问答、第一次建库导入）、工作区（会话问答、知识门户、内容审批、FAQ 管理、消息中心与个人设置、团队与成员、存储后端）、知识库（列表与新建、配置、文档列表与操作、文档导入、人工录入、切片预览与版本、成员管理、检索测试、知识图谱与关系增强）、配置与运营（模型配置、API Key 与接入应用、数据源、MCP/Webhook/Prompt、额度与用量、平台运营、评测体系），另附 `faq.md` 权限速查与常见问题、`README.md` 按任务索引与阅读路径。每篇开头回答「它解决什么问题」，以操作任务为主线，字段/按钮用表格，页间用相对链接互跳（含小节锚点），复用 `docs/images/01..08-*.png`。不涉及 API 调用说明（仍由 `external-api.md` / `http-api.md` 承担）。`docs/README.md` 与根 `README.md` 文档段已加使用指南入口。
 - **用户反馈严重问题转知识维护工单 + 工单处理入口（默认关闭，与审批分层不合并）**：审批是「写操作授权闸门」，工单是「维护提醒」，两者领域模型分开、仅共享站内信与负责人解析底座；工单需要止损时桥接转入既有生命周期审批。
   - **反馈桥接**（`FeedbackTicketBridge`）：复用既有 `/rag/feedback` 提交链路与反馈运营队列，不新建反馈表或提交接口；仅把 `STALE`（内容过时）、`INCORRECT`（知识错误）、`UNSAFE`（不安全内容）三类严重反馈异步转为工单信号，走既有幂等键、负责人兜底与站内信（来源 `user_feedback` 与查询懒触发 `query_lazy` 键隔离）；`UNSAFE` 直接交团队管理员而非文档 owner；无 `relatedItemId` 的反馈保留在反馈队列由管理员 triage。独立开关 `rag.governance.ticket.feedback-enabled=false`（需同时打开 `rag.governance.ticket.enabled`）。
   - **工单来源扩展**：`V1.80.0__extend_knowledge_maintenance_ticket_source.sql` 幂等补 `source`/`feedback_id`/`reported_by` 与索引，通知直达 `/platform/maintenance-tickets`；新增 `knowledge_incorrect`/`knowledge_unsafe` 通知类型与前端消息中心标签。
