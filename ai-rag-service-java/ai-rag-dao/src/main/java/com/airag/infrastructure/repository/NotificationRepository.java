@@ -32,8 +32,8 @@ public class NotificationRepository {
     /**
      * 按收件人分页（可按已读状态过滤），按创建时间倒序。
      *
-     * <p>手动 count + selectList 组装 Page，不依赖 MyBatis-Plus 分页插件——本项目未注册
-     * PaginationInnerInterceptor，selectPage 的 total 会恒为 0（既有状况），这里局部规避。</p>
+     * <p>手动 count + selectList 组装 Page：站内信按收件人分页且未读过滤是高频小查询，
+     * 手写 LIMIT 与 count 比走分页插件解析 SQL 更直接。</p>
      */
     public IPage<NotificationEntity> findPage(Long recipientId, Boolean unreadOnly, int pageNo, int pageSize) {
         LambdaQueryWrapper<NotificationEntity> q = new LambdaQueryWrapper<NotificationEntity>()

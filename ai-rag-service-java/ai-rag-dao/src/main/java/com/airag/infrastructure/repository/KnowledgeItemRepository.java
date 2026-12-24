@@ -439,9 +439,8 @@ public class KnowledgeItemRepository {
     /**
      * 游标分页：查 is_deleted=0 且 id > cursor 的条目，按 id 升序，用于全量重建/巡检扫描。
      *
-     * <p>不依赖 MyBatis-Plus 分页插件（本项目未注册 PaginationInnerInterceptor，
-     * selectPage 的 total 恒为 0），改用 id 游标，稳定且无深分页代价。
-     * 可选按 kbId / reviewStatus 过滤。</p>
+     * <p>不走 selectPage：全量重建/巡检要扫全表，分页插件在深分页下代价高，
+     * 用 id 游标稳定且无深分页开销。可选按 kbId / reviewStatus 过滤。</p>
      */
     public List<KnowledgeItemEntity> selectByIdCursor(Long kbId, String reviewStatus,
                                                         long cursorId, int limit) {
