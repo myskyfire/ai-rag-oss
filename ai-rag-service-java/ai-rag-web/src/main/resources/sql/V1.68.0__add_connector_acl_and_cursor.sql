@@ -11,15 +11,33 @@
 --
 -- 身份映射决策（2026-12-18）：个人级精确映射一步到位，组级作为补充；
 --   未映射一律 fail-closed（检索视为不匹配）。
+--
+-- 幂等：按 information_schema 判定，用 SET @ddl + PREPARE 条件执行，重复执行安全。
 -- ============================================================
 
--- 1) 数据源增量游标
-ALTER TABLE `kb_data_source`
-    ADD COLUMN `sync_cursor` json DEFAULT NULL COMMENT '增量同步游标：next_cursor/水位时间等' AFTER `last_sync_at`;
+-- 1) 数据源增量游标（已存在则跳过）
+SET @has_col = (
+    SELECT COUNT(*) FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'kb_data_source'
+      AND COLUMN_NAME = 'sync_cursor'
+);
+SET @ddl = IF(@has_col = 0,
+    "ALTER TABLE `kb_data_source` ADD COLUMN `sync_cursor` json DEFAULT NULL COMMENT '增量同步游标：next_cursor/水位时间等' AFTER `last_sync_at`",
+    'SELECT 1');
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
--- 2) 文档级 ACL
-ALTER TABLE `kb_item`
-    ADD COLUMN `acl_json` json DEFAULT NULL COMMENT '文档级ACL：inherit/public/restricted + allow/deny 用户组（外部ID）' AFTER `visibility_scope`;
+-- 2) 文档级 ACL（已存在则跳过）
+SET @has_col = (
+    SELECT COUNT(*) FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'kb_item'
+      AND COLUMN_NAME = 'acl_json'
+);
+SET @ddl = IF(@has_col = 0,
+    "ALTER TABLE `kb_item` ADD COLUMN `acl_json` json DEFAULT NULL COMMENT '文档级ACL：inherit/public/restricted + allow/deny 用户组（外部ID）' AFTER `visibility_scope`",
+    'SELECT 1');
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 -- 3) 外部身份映射表（个人级 user 为主，group 补充）
 CREATE TABLE IF NOT EXISTS `external_identity_map` (

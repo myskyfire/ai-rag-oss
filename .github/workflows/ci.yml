@@ -106,11 +106,13 @@ jobs:
 
       # 评测内核契约测试：证明命中判定与 itemId/chunkNo/切分边界无关。
       # 纯函数、无外部依赖，是评测门禁的前置回归（防止改内核后 golden 结果漂移）。
+      # 运行的是服务端内核副本 portable_eval（ai-rag-doc/eval-kit 不随开源镜像发布），
+      # 契约用例与 eval-kit/test_eval_core.py 同源、保持同步。
       - name: Eval-kit contract tests
         working-directory: ai-rag-service-python
         run: |
           python -m pytest -q --no-header \
-            ../ai-rag-doc/eval-assets/eval-kit/test_eval_core.py
+            tests/test_eval_core_contract.py
 
   web:
     name: Web Build
