@@ -45,10 +45,13 @@ htmlcov/
 .coverage.*
 
 # ═══════════════ 运行时数据 ═══════════════
-uploads/
-data/
-logs/
-storage/
+# 只匹配项目根目录的运行时目录；不带斜杠前缀会连 Java 源码包一起误伤：
+# 曾因 `storage/` 误匹配 com/airag/application/storage/，导致 TeamStorageBackendService.java
+# 从未入库、开源镜像 CI 编译失败。
+/uploads/
+/data/
+/logs/
+/storage/
 *.db
 *.sqlite3
 
