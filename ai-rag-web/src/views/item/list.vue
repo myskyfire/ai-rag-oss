@@ -757,8 +757,6 @@ const statusMap = {
   active: { color: "green", label: "生效中" },
   draft: { color: "blue", label: "草稿" },
   failed: { color: "red", label: "失败" },
-  archived: { color: "default", label: "已归档" },
-  deleted: { color: "red", label: "已删除" },
 };
 
 const list = ref([]);
