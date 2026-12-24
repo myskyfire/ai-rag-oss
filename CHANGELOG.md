@@ -18,6 +18,7 @@
 
 ### 修复
 
+- **知识库列表/配置页状态标签对齐实际状态**：知识库后端只在创建时写 `active`、删除时写 `deleted`（列表查询已排除 `deleted`），从不写 `archived`，前端 `kb/list.vue` 与 `kb/detail.vue` 的 `statusMap` 却挂着「已归档」「已删除」；现移除这两项，仅保留「生效中 / 草稿」，使用指南 `01-kb-list.md` 状态说明同步修正（删除为软删、不再出现在列表）。
 - **文档列表状态展示与筛选项对齐实际状态**：`kb_item.status` 只会出现 `draft`（草稿）/ `active`（生效中）/ `failed`（失败，删除时另有 `deleted` 但列表只查未删除），此前前端状态列缺 `failed` 映射导致失败文档显示英文且无颜色，筛选下拉与表头列筛选却给了实际查不到的「已归档」「已删除」（且表头列筛选未接入 `onTableChange`，点了不生效）。现补齐 `failed` 红色「失败」标签（文档列表与切片预览页），状态筛选改为「生效中 / 草稿 / 失败」，移除未接线的表头列筛选；使用指南同步修正状态说明并补「状态列怎么看」。注：`status` 管数据处理阶段，能否被检索仍由 `review_status` 审批发布态决定（`rag.search.filter-item-status` 默认关）。
 - **列表分页失效（`total` 恒为 0、`pageNo/pageSize` 不生效）**：项目一直未注册 MyBatis-Plus 分页插件 `PaginationInnerInterceptor`，所有 `selectPage` 查询既不拼 `LIMIT` 也不做 count——列表接口一次返回全表、`PageVO.total` 恒为 0，前端知识库列表分页器不显示、文档列表/审计/任务等页的分页与总数全部失真（此前站内信与部分查询只能局部手写 count + `LIMIT` 绕开）。新增 `MybatisPlusConfig` 注册分页插件（`DbType.MYSQL`），`selectPage` 恢复正常分页并回填 `total`；游标分页（全量重建扫描）与站内信手写分页保持原样，相关注释同步更新。实测：知识库列表 `total=4` 每页 2 条、文档列表 `total=38` 每页 5 条、审计日志 `total=1261`、任务中心 `total=151`，均分页正确；Java 全量测试 1011 例通过。
 - **CI 既有失败修复（SQL 迁移幂等重放 + 评测内核契约测试路径）**：

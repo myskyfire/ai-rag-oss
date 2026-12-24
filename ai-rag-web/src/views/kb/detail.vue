@@ -778,7 +778,6 @@ const modelOptions = reactive({ embedding: [], reranker: [], fileProcessing: [],
 const statusMap = {
   active: { color: "green", label: "生效中" },
   draft: { color: "blue", label: "草稿" },
-  archived: { color: "default", label: "已归档" },
 };
 
 const kbInfo = ref(null);
