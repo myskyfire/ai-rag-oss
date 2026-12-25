@@ -1604,6 +1604,11 @@ public class KnowledgeItemDomainService {
         if (taskEntity.getItemId() == null) {
             return;
         }
+        // 清理/删索引任务不代表条目内容状态：条目此时可能已软删（is_deleted=1），
+        // 回调 success 若按入库成功处理会把 status 刷回 active，污染已删记录。
+        if (taskEntity.getTaskType() == TaskType.CLEANUP || taskEntity.getTaskType() == TaskType.DELETE_INDEX) {
+            return;
+        }
         String taskStatus = taskEntity.getTaskStatus() != null ? taskEntity.getTaskStatus().getCode() : null;
         if ("success".equals(taskStatus)) {
             knowledgeItemRepository.updateStatuses(taskEntity.getItemId(), "active", "success", "success", "success");

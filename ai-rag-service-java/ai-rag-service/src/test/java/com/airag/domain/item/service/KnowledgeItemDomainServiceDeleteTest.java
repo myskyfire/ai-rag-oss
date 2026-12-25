@@ -131,6 +131,27 @@ class KnowledgeItemDomainServiceDeleteTest {
     }
 
     @Test
+    void cleanupCallbackShouldNotReviveDeletedItemStatus() {
+        TaskEntity task = new TaskEntity();
+        task.setId(700L);
+        task.setTaskCode("TASK_DEL_1_ABCD1234");
+        task.setTaskType(TaskType.CLEANUP);
+        task.setTaskStatus(TaskStatus.SUCCESS);
+        task.setItemId(1L);
+        when(taskRepository.updateTaskResult(eq("TASK_DEL_1_ABCD1234"), eq(TaskStatus.SUCCESS), any()))
+                .thenReturn(task);
+
+        com.airag.domain.item.dto.TaskCallbackCommand command = new com.airag.domain.item.dto.TaskCallbackCommand();
+        command.setTaskCode("TASK_DEL_1_ABCD1234");
+        command.setTaskStatus("success");
+
+        service().acceptTaskCallback(command);
+
+        // 清理任务完成不能把已软删条目的 status 刷回 active
+        verify(knowledgeItemRepository, never()).updateStatuses(any(), anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
     void shouldReconcileExternalOrphanViaDeleteItemCleanup() {
         KnowledgeItemEntity orphan = new KnowledgeItemEntity();
         orphan.setId(9001L);
