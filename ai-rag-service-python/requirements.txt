@@ -6,7 +6,7 @@ python-dotenv==1.2.2
 python-json-logger==4.1.0
 aiomysql==0.3.2
 redis==8.0.0
-httpx==0.28.1
+httpx==0.29.0
 cryptography>=43.0.0,<46.0.0
 minio==7.2.20
 qdrant-client==1.18.0
