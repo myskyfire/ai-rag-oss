@@ -14,7 +14,7 @@
     "@ant-design/icons-vue": "^7.0.1",
     "ant-design-vue": "^4.2.6",
     "axios": "^0.21.1",
-    "dompurify": "^3.5.1",
+    "dompurify": "^3.5.2",
     "less": "^4.1.1",
     "markdown-it": "^14.3.4",
     "nprogress": "^0.2.0",
