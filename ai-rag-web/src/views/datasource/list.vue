@@ -38,6 +38,12 @@
             {{ record.status === "active" ? "启用" : "停用" }}
           </a-tag>
         </template>
+        <template v-else-if="column.key === 'syncPolicy'">
+          <span v-if="record.syncMode === 'schedule' && record.refreshIntervalSec">
+            每 {{ formatInterval(record.refreshIntervalSec) }} 自动同步
+          </span>
+          <span v-else>仅手动</span>
+        </template>
         <template v-if="column.key === 'lastRun'">
           <span v-if="syncRuns[record.id]">
             {{ syncRuns[record.id].status }} · {{ syncRuns[record.id].runCode }}
@@ -68,10 +74,11 @@
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'status'">
               <a-tag :color="runStatusColor(record.status)">{{ record.status }}</a-tag>
+              <a-tag v-if="isAclRefreshRun(record)" color="cyan" style="margin-left: 4px">ACL 刷新</a-tag>
               <div v-if="record.phase" class="run-phase">{{ record.phase }} · {{ record.progressPercent ?? 0 }}%</div>
             </template>
             <template v-else-if="column.key === 'counts'">
-              {{ `总 ${record.totalItems || 0} / 新 ${record.createdCount || 0} / 更 ${record.updatedCount || 0} / 未变 ${record.unchangedCount || 0} / 失败 ${record.failedCount || 0}` }}
+              {{ formatRunCounts(record) }}
             </template>
             <template v-else-if="column.key === 'error'">
               <a-tooltip v-if="record.errorSummary" :title="record.errorSummary">
@@ -88,6 +95,7 @@
 
         <a-divider v-if="selectedRun">批次详情</a-divider>
         <a-descriptions v-if="selectedRun" bordered size="small" :column="2">
+          <a-descriptions-item label="批次类型">{{ isAclRefreshRun(selectedRun) ? "ACL 周期重拉" : "数据同步" }}</a-descriptions-item>
           <a-descriptions-item label="运行编码">{{ selectedRun.runCode }}</a-descriptions-item>
           <a-descriptions-item label="关联任务">{{ selectedRun.task?.taskCode || selectedRun.taskCode || "-" }}</a-descriptions-item>
           <a-descriptions-item label="Trace ID">{{ selectedRun.traceId || "-" }}</a-descriptions-item>
@@ -251,6 +259,20 @@
           </a-form-item>
         </template>
 
+        <template v-if="sourceTypeMeta[form.sourceType]?.syncable !== false">
+          <a-divider style="margin: 12px 0">同步策略</a-divider>
+          <a-form-item label="同步模式" extra="定时模式由平台按间隔自动增量拉取，与手动触发共用同一条同步链路">
+            <a-select v-model:value="form.syncMode">
+              <a-select-option value="manual">仅手动</a-select-option>
+              <a-select-option value="schedule">定时同步</a-select-option>
+            </a-select>
+          </a-form-item>
+          <a-form-item v-if="form.syncMode === 'schedule'" label="刷新间隔" extra="最短 1 分钟，最长 30 天">
+            <a-input-number v-model:value="form.refreshIntervalMin" :min="1" :max="43200" style="width: 160px" />
+            <span style="margin-left: 8px; color: #8c8c8c; font-size: 12px">分钟</span>
+          </a-form-item>
+        </template>
+
         <a-alert
           v-if="nonSyncNotice"
           :message="nonSyncNotice"
@@ -282,7 +304,9 @@ const selectedRun = ref(null);
 let runPollTimer = null;
 const form = reactive({
   id: null, kbId: null, sourceName: "", sourceType: "feishu",
-  docUrl: "", docId: "", baseUrl: "", token: "", appId: "", appSecret: "",
+  docUrl: "", docId: "", baseUrl: "", token: "",   appId: "", appSecret: "",
+  syncMode: "manual",
+  refreshIntervalMin: 60,
   dynamicConfig: {},
   link: { followLinks: false, maxDepth: 2, maxPages: 50, includePaths: "", excludePaths: "", includeExternal: false, removeBareUrls: true },
 });
@@ -452,6 +476,7 @@ const columns = [
   { title: "类型", key: "sourceType", width: 100 },
   { title: "文档", key: "docUrl", ellipsis: true },
   { title: "状态", key: "status", width: 80 },
+  { title: "同步策略", key: "syncPolicy", width: 150 },
   { title: "最近同步批次", key: "lastRun", ellipsis: true },
   { title: "操作", key: "action", width: 230 },
 ];
@@ -474,6 +499,13 @@ onMounted(async () => {
   loadConnectors();
   fetchList();
 });
+
+function formatInterval(sec) {
+  if (!sec || sec < 60) return "-";
+  if (sec < 3600) return `${Math.round(sec / 60)} 分钟`;
+  if (sec < 86400) return `${+(sec / 3600).toFixed(1)} 小时`;
+  return `${+(sec / 86400).toFixed(1)} 天`;
+}
 
 function getPublicConfig(record) {
   try {
@@ -512,6 +544,8 @@ function showCreateModal() {
   form.appId = "";
   form.appSecret = "";
   form.dynamicConfig = {};
+  form.syncMode = "manual";
+  form.refreshIntervalMin = 60;
   resetLinkForm();
   modalVisible.value = true;
 }
@@ -536,6 +570,10 @@ function showEditModal(record) {
       if (f.type !== "secret") form.dynamicConfig[f.key] = config[f.key] ?? "";
     });
   }
+  form.syncMode = record.syncMode === "schedule" ? "schedule" : "manual";
+  form.refreshIntervalMin = record.refreshIntervalSec
+    ? Math.max(1, Math.round(record.refreshIntervalSec / 60))
+    : 60;
   const link = config.linkPolicy || {};
   Object.assign(form.link, {
     followLinks: !!link.followLinks,
@@ -586,6 +624,11 @@ async function handleSubmit() {
     message.warning("该类型连接器暂不可创建");
     return;
   }
+  const syncable = sourceTypeMeta.value[form.sourceType]?.syncable !== false;
+  if (syncable && form.syncMode === "schedule" && (!form.refreshIntervalMin || form.refreshIntervalMin < 1)) {
+    message.warning("请填写有效的刷新间隔（至少 1 分钟）");
+    return;
+  }
   try {
     const data = {
       kbId: form.kbId,
@@ -598,7 +641,10 @@ async function handleSubmit() {
       token: form.token || undefined,
       appId: form.appId || undefined,
       appSecret: form.appSecret || undefined,
-      syncMode: "manual",
+      syncMode: syncable ? form.syncMode : "manual",
+      refreshIntervalSec: syncable && form.syncMode === "schedule"
+        ? form.refreshIntervalMin * 60
+        : undefined,
     };
     // 扩展连接器的动态字段并入扁平入参，交由 descriptor.normalizeConfig 消费
     if (isDynamicType(form.sourceType)) {
@@ -701,6 +747,29 @@ function closeRunDrawer() {
 
 function runStatusColor(status) {
   return ({ accepted: "blue", processing: "processing", completed: "green", failed: "red" })[status] || "default";
+}
+
+function parseResultSummary(run) {
+  if (!run?.resultSummaryJson) return {};
+  if (typeof run.resultSummaryJson === "object") return run.resultSummaryJson;
+  try {
+    return JSON.parse(run.resultSummaryJson);
+  } catch (e) {
+    return {};
+  }
+}
+
+function isAclRefreshRun(run) {
+  return parseResultSummary(run).operation === "acl_refresh";
+}
+
+function formatRunCounts(record) {
+  const summary = parseResultSummary(record);
+  if (summary.operation === "acl_refresh") {
+    const refreshed = summary.refreshedCount ?? record.updatedCount ?? 0;
+    return `ACL 刷新 · 总 ${record.totalItems || 0} / 刷新 ${refreshed} / 未变 ${record.unchangedCount || 0} / 失败 ${record.failedCount || 0}`;
+  }
+  return `总 ${record.totalItems || 0} / 新 ${record.createdCount || 0} / 更 ${record.updatedCount || 0} / 未变 ${record.unchangedCount || 0} / 失败 ${record.failedCount || 0}`;
 }
 
 onUnmounted(closeRunDrawer);

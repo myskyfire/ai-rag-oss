@@ -109,9 +109,18 @@
           <a-form :model="configForm" :label-col="{ span: 6 }" :wrapper-col="{ span: 14 }"
             :rules="configRules" ref="configFormRef">
             <a-form-item label="Embedding 模型" name="embeddingModel">
-              <a-select v-model:value="configForm.embeddingModel" placeholder="请选择向量模型">
-                <a-select-option v-for="m in modelOptions.embedding" :key="m.value" :value="m.value">{{ m.label }}</a-select-option>
+              <a-select v-model:value="configForm.embeddingModel" placeholder="请选择向量模型" @change="onEmbeddingModelChange">
+                <a-select-option v-for="m in modelOptions.embedding" :key="m.value" :value="m.value">{{ m.label }}{{ m.defaultDimension ? `（${m.defaultDimension} 维）` : "" }}</a-select-option>
               </a-select>
+              <div class="field-hint" v-if="!modelOptions.embedding.length" style="color: #cf1322">
+                暂无可用 Embedding 模型，请先到「系统管理 → 模型管理」注册并启用（需填写向量维度）
+              </div>
+            </a-form-item>
+            <a-form-item label="向量维度">
+              <a-tag :color="selectedEmbeddingDimension ? 'blue' : 'red'">{{ selectedEmbeddingDimension ? `${selectedEmbeddingDimension} 维` : "未配置" }}</a-tag>
+              <div class="field-hint">
+                以模型管理页该 Embedding 模型的「向量维度」为准，切换模型保存时自动同步；已有内容的库切换模型或维度后会提示重建索引（reindex）
+              </div>
             </a-form-item>
             <a-form-item label="LLM 模型">
               <a-select v-model:value="configForm.llmModel" placeholder="使用系统默认" allow-clear>
@@ -143,14 +152,47 @@
                 <a-select-option value="">未启用</a-select-option>
                 <a-select-option v-for="m in modelOptions.multimodalEmbedding" :key="m.value" :value="m.value">{{ m.label }}</a-select-option>
               </a-select>
-              <div class="field-hint">用于图片向量化，与文本 Embedding 共用同一向量空间</div>
+              <div class="field-hint">图片向量化使用的模型，与文本 Embedding 共用同一向量空间</div>
+            </a-form-item>
+            <a-form-item label="图片向量化">
+              <a-switch v-model:checked="configForm.enableImageEmbedding" />
+              <div class="field-hint">开启后图片与文本写入同一向量空间，文本 query 可直接召回图片；需先选择上方多模态 Embedding 模型（未选时回退多模态模型）。默认关，仅影响后续导入。</div>
             </a-form-item>
             <a-form-item label="文件处理模型">
-              <a-select v-model:value="configForm.fileProcessingModel" placeholder="即将上线" allow-clear disabled>
-                <a-select-option value="">未启用（即将上线）</a-select-option>
+              <a-select v-model:value="configForm.fileProcessingModel" placeholder="未启用语义分块" allow-clear>
+                <a-select-option value="">未启用语义分块</a-select-option>
                 <a-select-option v-for="m in modelOptions.fileProcessing" :key="m.value" :value="m.value">{{ m.label }}</a-select-option>
               </a-select>
-              <div class="field-hint field-hint-warn">P2 预留：AI 智能分块 / QA 自动生成 / 文档摘要</div>
+              <div class="field-hint">语义分块用模型，团队可在模型管理中配置自己的 OpenAI 兼容服务</div>
+            </a-form-item>
+            <a-form-item label="语义分块">
+              <a-switch v-model:checked="configForm.enableSemanticChunk" />
+              <div class="field-hint">开启后导入时可选「语义分块」，由文件处理模型判定话题边界；需先选择上方模型，未配置时自动降级为段落分块。仅影响后续导入。</div>
+            </a-form-item>
+            <a-form-item label="内嵌图片增强">
+              <a-switch v-model:checked="configForm.enableEmbeddedImageVlm" />
+              <div class="field-hint">PDF/PPT 内嵌图片调用多模态模型做语义描述或文字提取；需先选择上方多模态模型，默认关，仅影响后续导入。</div>
+            </a-form-item>
+            <a-form-item v-if="configForm.enableEmbeddedImageVlm" label="增强模式">
+              <a-select v-model:value="configForm.embeddedImageVlmMode" style="width: 160px">
+                <a-select-option value="describe">语义描述</a-select-option>
+                <a-select-option value="ocr">OCR 文字提取</a-select-option>
+              </a-select>
+            </a-form-item>
+            <a-form-item v-if="configForm.enableEmbeddedImageVlm" label="单文档图片上限">
+              <a-input-number v-model:value="configForm.embeddedImageVlmMaxImages" :min="0" :max="100" style="width: 160px" />
+              <div class="field-hint">单文档最多调用视觉模型的内嵌图片数，默认 20，防止调用量爆炸。</div>
+            </a-form-item>
+            <a-form-item label="ASR 模型">
+              <a-select v-model:value="configForm.asrModel" placeholder="未启用音频转写" allow-clear>
+                <a-select-option value="">未启用音频转写</a-select-option>
+                <a-select-option v-for="m in modelOptions.asr" :key="m.value" :value="m.value">{{ m.label }}</a-select-option>
+              </a-select>
+              <div class="field-hint">音频转写用模型，团队可在模型管理中配置自己的 OpenAI whisper 兼容服务</div>
+            </a-form-item>
+            <a-form-item label="音频转写（ASR）">
+              <a-switch v-model:checked="configForm.enableAsr" />
+              <div class="field-hint">开启后 mp3/wav/m4a/flac/ogg/aac 经所选 ASR 模型转写为文本入库；需先选择上方模型，默认关，仅影响后续导入。</div>
             </a-form-item>
           </a-form>
         </a-card>
@@ -773,7 +815,20 @@ const saveLoading = ref(false);
 const configFormRef = ref(null);
 const showModelChangeModal = ref(false);
 const originalEmbeddingModel = ref("");
-const modelOptions = reactive({ embedding: [], reranker: [], fileProcessing: [], llm: [], multimodal: [], multimodalEmbedding: [] });
+const modelOptions = reactive({ embedding: [], reranker: [], fileProcessing: [], llm: [], multimodal: [], multimodalEmbedding: [], asr: [] });
+
+// 向量维度只读展示：以模型管理页该 Embedding 模型的 defaultDimension 为准（A 方案）
+const selectedEmbeddingOption = computed(() =>
+  modelOptions.embedding.find((m) => m.value === configForm.embeddingModel) || null
+);
+const selectedEmbeddingDimension = computed(() => {
+  const fromModel = selectedEmbeddingOption.value?.defaultDimension;
+  return fromModel || configForm.embeddingDimension || null;
+});
+function onEmbeddingModelChange(value) {
+  const opt = modelOptions.embedding.find((m) => m.value === value);
+  configForm.embeddingDimension = opt?.defaultDimension ?? null;
+}
 
 const statusMap = {
   active: { color: "green", label: "生效中" },
@@ -790,8 +845,15 @@ const configForm = reactive({
   rerankerModel: "",
   llmModel: "",
   fileProcessingModel: null,
+  enableSemanticChunk: false,
   multimodalModel: null,
   multimodalEmbeddingModel: null,
+  enableImageEmbedding: false,
+  enableEmbeddedImageVlm: false,
+  embeddedImageVlmMode: "describe",
+  embeddedImageVlmMaxImages: 20,
+  asrModel: null,
+  enableAsr: false,
   faqPriorityThreshold: 9.0,
   // LLM 思考模式（默认：问答开、富化关）
   llmThinkingQa: true,
@@ -914,6 +976,7 @@ async function loadModelRegistry() {
       modelOptions.llm = res.data.data.llm || [];
       modelOptions.multimodal = res.data.data.multimodal || [];
       modelOptions.multimodalEmbedding = res.data.data.multimodalEmbedding || [];
+      modelOptions.asr = res.data.data.asr || [];
     }
   } catch { /* 降级 */ }
 }
@@ -973,8 +1036,18 @@ async function loadConfig() {
       if (data.rerankerModel !== undefined) configForm.rerankerModel = data.rerankerModel || "";
       if (data.llmModel !== undefined) configForm.llmModel = data.llmModel || "";
       if (data.fileProcessingModel !== undefined) configForm.fileProcessingModel = data.fileProcessingModel;
+      configForm.enableSemanticChunk = data.enableSemanticChunk === true;
       if (data.multimodalModel !== undefined) configForm.multimodalModel = data.multimodalModel;
       if (data.multimodalEmbeddingModel !== undefined) configForm.multimodalEmbeddingModel = data.multimodalEmbeddingModel;
+      // 存量 KB 无显式开关时按已配模型回退，避免打开配置页保存后误关既有图片向量化
+      configForm.enableImageEmbedding = data.enableImageEmbedding !== undefined
+        ? data.enableImageEmbedding === true
+        : !!data.multimodalEmbeddingModel;
+      configForm.enableEmbeddedImageVlm = data.enableEmbeddedImageVlm === true;
+      configForm.embeddedImageVlmMode = data.embeddedImageVlmMode || "describe";
+      configForm.embeddedImageVlmMaxImages = data.embeddedImageVlmMaxImages ?? 20;
+      if (data.asrModel !== undefined) configForm.asrModel = data.asrModel;
+      configForm.enableAsr = data.enableAsr === true;
       configForm.faqPriorityThreshold = (data.faqPriorityThreshold !== undefined && data.faqPriorityThreshold !== null)
         ? data.faqPriorityThreshold : 9.0;
       // LLM 思考模式：后端 null 表示未配置，前端按默认值展示
@@ -1079,6 +1152,11 @@ async function handleSave() {
     await configFormRef.value?.validate();
   } catch { return; }
 
+  // 保存前按所选模型的 defaultDimension 同步维度（后端保存时也会以 kb_model.defaultDimension 强制同步）
+  if (selectedEmbeddingOption.value?.defaultDimension) {
+    configForm.embeddingDimension = selectedEmbeddingOption.value.defaultDimension;
+  }
+
   if (
     originalEmbeddingModel.value &&
     configForm.embeddingModel !== originalEmbeddingModel.value &&
@@ -1132,8 +1210,15 @@ async function doSave() {
       rerankerModel: configForm.rerankerModel || "",
       llmModel: configForm.llmModel || "",
       fileProcessingModel: configForm.fileProcessingModel || null,
+      enableSemanticChunk: configForm.enableSemanticChunk,
       multimodalModel: configForm.multimodalModel || null,
       multimodalEmbeddingModel: configForm.multimodalEmbeddingModel || null,
+      enableImageEmbedding: configForm.enableImageEmbedding,
+      enableEmbeddedImageVlm: configForm.enableEmbeddedImageVlm,
+      embeddedImageVlmMode: configForm.embeddedImageVlmMode,
+      embeddedImageVlmMaxImages: configForm.embeddedImageVlmMaxImages,
+      asrModel: configForm.asrModel || null,
+      enableAsr: configForm.enableAsr,
       enableGraph: graphEnabled.value,
       graphConfig: buildGraphConfigJson(),
       faqPriorityThreshold: configForm.faqPriorityThreshold,

@@ -34,7 +34,7 @@ manifest 只接受白名单字段；不允许携带 Cypher、节点标签、正�
 
 ```bash
 KB_ID=2131759330750529537
-BASE=http://localhost:8080
+BASE=http://localhost:8080/ai-rag-service-java   # 含 context-path（2026-12-29 代码校准：Java 服务 context-path=/ai-rag-service-java）
 MANIFEST=@examples/relationship-manifest-cmdb.json
 
 # 1) 预校验：检查字段、来源范围与受控约束，不写库

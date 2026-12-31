@@ -25,6 +25,10 @@ public class ItemChunkEntity {
     private String chunkSummary;
     private String chunkId;
     private String vectorId;
+    /** 所属内容版本号，与 kb_item_chunk.version_no 对应（多版本共存，用于上下文展开锁定同版本） */
+    private Integer versionNo;
+    /** 是否当前生效版本：1=生效，0=历史版本（与 kb_item_chunk.is_effective 对应） */
+    private Integer isEffective;
 
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
@@ -56,4 +60,8 @@ public class ItemChunkEntity {
     public void setChunkId(String chunkId) { this.chunkId = chunkId; }
     public String getVectorId() { return vectorId; }
     public void setVectorId(String vectorId) { this.vectorId = vectorId; }
+    public Integer getVersionNo() { return versionNo; }
+    public void setVersionNo(Integer versionNo) { this.versionNo = versionNo; }
+    public Integer getIsEffective() { return isEffective; }
+    public void setIsEffective(Integer isEffective) { this.isEffective = isEffective; }
 }

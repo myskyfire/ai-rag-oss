@@ -41,6 +41,24 @@ public class DynamicConfigCatalogService {
     public static final int MODEL_LIMIT_MIN = 0;
     public static final int MODEL_LIMIT_MAX = 1000;
 
+    /** Python 任务消费轻量池并发度（enrich/sync 等轻量任务）。0 表示自动取任务并发度的一半（至少 1）。 */
+    public static final String SWITCH_TASK_LIGHT_MAX_CONCURRENT = "task.light-max-concurrent";
+    public static final int TASK_LIGHT_MAX_CONCURRENT_DEFAULT = 0;
+    public static final int TASK_LIGHT_MAX_CONCURRENT_MIN = 0;
+    public static final int TASK_LIGHT_MAX_CONCURRENT_MAX = 16;
+
+    /** Python Embedding 批量请求大小（每个 embedding 请求携带的文本条数）。 */
+    public static final String SWITCH_EMBEDDING_BATCH_SIZE = "embedding.batch-size";
+    public static final int EMBEDDING_BATCH_SIZE_DEFAULT = 16;
+    public static final int EMBEDDING_BATCH_SIZE_MIN = 1;
+    public static final int EMBEDDING_BATCH_SIZE_MAX = 256;
+
+    /** Java 多路召回并行线程池最大线程数（向量/BM25/标题/实体/标签各路并行执行）。 */
+    public static final String SWITCH_SEARCH_RECALL_MAX_POOL_SIZE = "search.recall.max-pool-size";
+    public static final int SEARCH_RECALL_MAX_POOL_SIZE_DEFAULT = 32;
+    public static final int SEARCH_RECALL_MAX_POOL_SIZE_MIN = 1;
+    public static final int SEARCH_RECALL_MAX_POOL_SIZE_MAX = 128;
+
     private record ItemMeta(String key, String name, String description,
                             String type, String unit, String min, String max,
                             boolean scaledByMb, String defaultValue) {}
@@ -88,7 +106,28 @@ public class DynamicConfigCatalogService {
             "单个模型每秒最大请求数，按模型跨实例生效，与并发上限独立、可同时配置。0 表示不限；按供应商给的 QPS 配额设置。",
             "number", "次/秒",
             String.valueOf(MODEL_LIMIT_MIN), String.valueOf(MODEL_LIMIT_MAX),
-            false, String.valueOf(MODEL_LIMIT_DEFAULT))
+            false, String.valueOf(MODEL_LIMIT_DEFAULT)),
+        new ItemMeta(
+            SWITCH_TASK_LIGHT_MAX_CONCURRENT,
+            "轻量任务并发度",
+            "enrich/sync 等轻量任务的并发数；0 表示自动取「任务并发度」的一半（至少 1）。修改后下一次任务轮询生效，无需重启。",
+            "number", "个",
+            String.valueOf(TASK_LIGHT_MAX_CONCURRENT_MIN), String.valueOf(TASK_LIGHT_MAX_CONCURRENT_MAX),
+            false, String.valueOf(TASK_LIGHT_MAX_CONCURRENT_DEFAULT)),
+        new ItemMeta(
+            SWITCH_EMBEDDING_BATCH_SIZE,
+            "Embedding 批大小",
+            "每次 Embedding 请求携带的文本条数；调大减少请求次数提升吞吐，过大可能触发供应商单请求上限。修改后下一次入库/查询批量向量化生效，无需重启。",
+            "number", "条",
+            String.valueOf(EMBEDDING_BATCH_SIZE_MIN), String.valueOf(EMBEDDING_BATCH_SIZE_MAX),
+            false, String.valueOf(EMBEDDING_BATCH_SIZE_DEFAULT)),
+        new ItemMeta(
+            SWITCH_SEARCH_RECALL_MAX_POOL_SIZE,
+            "召回并行线程池大小",
+            "Java 多路召回（向量/BM25/标题/实体/标签）并行执行线程池的最大线程数；按并发查询量调整，修改后下一次召回自动调整线程池，无需重启。",
+            "number", "线程",
+            String.valueOf(SEARCH_RECALL_MAX_POOL_SIZE_MIN), String.valueOf(SEARCH_RECALL_MAX_POOL_SIZE_MAX),
+            false, String.valueOf(SEARCH_RECALL_MAX_POOL_SIZE_DEFAULT))
     );
 
     private final DynamicConfigService dynamicConfigService;

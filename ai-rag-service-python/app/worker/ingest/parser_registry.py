@@ -2,6 +2,7 @@ import importlib.util
 import inspect
 import logging
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -22,6 +23,13 @@ def _env_float(name: str, default: float) -> float:
         return float(os.getenv(name, "").strip() or default)
     except (ValueError, TypeError):
         return default
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
 
 
 SCAN_IMAGE_AREA_RATIO = _env_float("RAG_PDF_SCAN_IMAGE_RATIO", 0.5)
@@ -66,6 +74,88 @@ def classify_pdf_page(image_area_ratio: float, text_len: int) -> str:
     if text_len < SCAN_MIN_CHARS_PER_PAGE and image_area_ratio >= LOW_TEXT_IMAGE_RATIO:
         return "scanned"
     return "text"
+
+
+# 跨页段落续接 / 相邻页续表合并：默认开启，可按环境回退旧行为
+CROSS_PAGE_ENABLED = _env_bool("RAG_PDF_CROSS_PAGE_ENABLED", True)
+CROSS_PAGE_HEADER_SIMILARITY = _env_float("RAG_PDF_CROSS_PAGE_HEADER_SIMILARITY", 0.8)
+
+_PAGE_NOISE_PATTERNS = (
+    re.compile(
+        r"^\s*(?:\-?\s*\d{1,4}\s*\-?|Page\s+\d+\s+of\s+\d+|第\s*\d*\s*页(?:\s*/\s*共\s*\d*\s*页)?)\s*$",
+        re.IGNORECASE,
+    ),
+    re.compile(r"^\s*(?:Copyright|©|All\s+Rights?\s+Reserved)\s*.*$", re.IGNORECASE),
+    re.compile(r"^[\s◆◇○●◎☆★▪▸►\-_=~*#▲△▼▽]{5,}$"),
+)
+_SENTENCE_END_CHARS = frozenset("。！？.!?）)]》」』\"'")
+_BLOCK_START_RE = re.compile(
+    r"^(?:#{1,6}\s|[-\*\+]\s|\d+[\.\)]\s|\[TABLE\]|\[/TABLE\]|\[Image on page\s+\d+\]|\[图片)"
+)
+
+
+def _is_page_noise_line(line: str) -> bool:
+    """页码 / 页眉页脚候选行，仅用于跨页边界判定，不修改原文。"""
+    stripped = line.strip()
+    if not stripped:
+        return True
+    if len(stripped) > 50 and re.match(r"^https?://\S+$", stripped):
+        return True
+    return any(pat.match(stripped) for pat in _PAGE_NOISE_PATTERNS)
+
+
+def _body_boundary_lines(text: str) -> tuple[str, str]:
+    """返回正文段的有效首行与末行（跳过页码/页眉页脚噪声）。"""
+    lines = [ln.strip() for ln in text.splitlines()]
+    first = next((ln for ln in lines if not _is_page_noise_line(ln)), "")
+    last = next((ln for ln in reversed(lines) if not _is_page_noise_line(ln)), "")
+    return first, last
+
+
+def _can_join_cross_page_body(prev_text: str, next_text: str) -> bool:
+    """保守判定上页末段与下页首段是否为同一句的跨页续接。"""
+    if not CROSS_PAGE_ENABLED or not prev_text or not next_text:
+        return False
+    next_first, _ = _body_boundary_lines(next_text)
+    _, prev_last = _body_boundary_lines(prev_text)
+    if not next_first or not prev_last:
+        return False
+    if _BLOCK_START_RE.match(next_first) or "|" in next_first:
+        return False
+    if _BLOCK_START_RE.match(prev_last) or "|" in prev_last:
+        return False
+    if prev_last[-1] in _SENTENCE_END_CHARS or len(prev_last) < 8:
+        return False
+    return True
+
+
+def _render_table_markdown(rows: list[list[str]]) -> str:
+    """把规整后的二维行渲染成 Markdown 表格。"""
+    width = max(len(row) for row in rows)
+    padded = [row + [""] * (width - len(row)) for row in rows]
+    md_lines = ["| " + " | ".join(padded[0]) + " |", "| " + " | ".join(["---"] * width) + " |"]
+    md_lines += ["| " + " | ".join(row) + " |" for row in padded[1:]]
+    return "\n".join(md_lines)
+
+
+def _can_merge_cross_page_tables(
+    prev: dict | None, curr: dict | None, prev_page: int, curr_page: int
+) -> bool:
+    """保守判定相邻页首尾两张表是否为同一张表的跨页续表。"""
+    if not CROSS_PAGE_ENABLED or not prev or not curr:
+        return False
+    if curr_page != prev_page + 1:
+        return False
+    prev_rows, curr_rows = prev.get("rows") or [], curr.get("rows") or []
+    if len(prev_rows) < 2 or len(curr_rows) < 2:
+        return False
+    if len(prev_rows[0]) != len(curr_rows[0]):
+        return False
+    pairs = [(a, b) for a, b in zip(prev_rows[0], curr_rows[0]) if a.strip() and b.strip()]
+    if not pairs:
+        return False
+    matches = sum(1 for a, b in pairs if a.strip() == b.strip())
+    return matches / len(pairs) >= CROSS_PAGE_HEADER_SIMILARITY
 
 
 class BaseParser:
@@ -146,7 +236,21 @@ class PdfParser(BaseParser):
         """注入任务级多模态配置（供扫描页 OCR 使用），单次任务后立即清空。"""
         self._task_multimodal_config = multimodal_config or {}
 
-    async def _ocr_scanned_page(self, raw_bytes: bytes, page_num: int) -> str | None:
+    @staticmethod
+    def _as_open_input(source):
+        """把 PDF 字节包装成 file-like；文件路径原样透传，避免整份读入内存。"""
+        from io import BytesIO
+        return BytesIO(source) if isinstance(source, (bytes, bytearray, memoryview)) else source
+
+    @staticmethod
+    def _open_fitz(source):
+        """PyMuPDF 打开字节或文件路径。"""
+        import fitz
+        if isinstance(source, (bytes, bytearray, memoryview)):
+            return fitz.open(stream=source, filetype="pdf")
+        return fitz.open(source)
+
+    async def _ocr_scanned_page(self, source, page_num: int) -> str | None:
         """把扫描页渲染成图片并调用多模态模型 OCR；未配置或失败返回 None。"""
         from app.worker.ingest.vision_ocr import (
             OCR_PROMPT, call_vision, resolve_vision_config,
@@ -158,8 +262,7 @@ class PdfParser(BaseParser):
 
         try:
             import fitz
-
-            pdf = fitz.open(stream=raw_bytes, filetype="pdf")
+            pdf = self._open_fitz(source)
             try:
                 page = pdf[page_num - 1]
                 pix = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5))
@@ -180,9 +283,23 @@ class PdfParser(BaseParser):
         return await self._build_document(raw_text, "Imported PDF")
 
     async def parse_bytes(self, raw_bytes: bytes, filename: str = "") -> dict:
+        """兼容旧调用：字节入参。大文件请用 parse_source 传临时文件路径。"""
+        return await self.parse_source(raw_bytes, filename=filename)
+
+    async def parse_source(self, source, filename: str = "") -> dict:
+        """解析 PDF：source 支持原始字节或本地文件路径（大文件推荐路径）。"""
+        pdfium_doc = None
         try:
             import pdfplumber
-            from io import BytesIO
+
+            # 大文件逐页版面增强复用同一个 pypdfium2 文档，避免每页重开整份 PDF。
+            try:
+                from app.worker.ingest import pdf_layout
+                if pdf_layout.ENABLE_PDF_LAYOUT:
+                    import pypdfium2 as pdfium
+                    pdfium_doc = pdfium.PdfDocument(source)
+            except Exception as exc:  # noqa: BLE001 - 增强不阻断主链路
+                logger.warning("【解析】PDF 版面增强初始化跳过 | err=%s", exc)
 
             # 只在多模态 OCR 真启用时，才让"面积占比"信号覆盖文字层判定。
             # 未配置多模态的部署行为完全不变（继续用 extract_text），避免回归。
@@ -193,12 +310,50 @@ class PdfParser(BaseParser):
             ocr_enabled = bool(vision_cfg["enabled"])
 
             text_parts: list[str] = []
-            page_ranges: list[dict] = []  # [{page_num, start_char, end_char}]
+            page_ranges: list[dict] = []  # [{page, start, end}]，与 text_parts 一一对应
             image_placeholders: list[dict] = []
             structured_tables: list[dict] = []  # P2-11: PDF 表格结构化
             char_offset = 0
+            # 跨页状态：记录最后追加的正文/表格段，供下一页续接或续表合并
+            pending_body: dict | None = None
+            pending_table: dict | None = None
 
-            with pdfplumber.open(BytesIO(raw_bytes)) as pdf:
+            def _append_part(segment: str, page: int) -> dict:
+                """追加一段文本并同步 page_ranges；返回段元信息。"""
+                nonlocal char_offset
+                prefix = "\n\n" if text_parts else ""
+                start = char_offset + len(prefix)
+                text_parts.append(prefix + segment)
+                char_offset = start + len(segment)
+                page_ranges.append({"page": page, "start": start, "end": char_offset})
+                return {"part_index": len(text_parts) - 1, "page": page, "text": segment}
+
+            def _extend_part(info: dict, extra: str, *, separator: str = "\n") -> None:
+                """把续接片段并入上一段（必须是最后一段），同步扩展 page_range。"""
+                nonlocal char_offset
+                idx = info["part_index"]
+                if idx != len(text_parts) - 1:
+                    return
+                text_parts[idx] = text_parts[idx] + separator + extra
+                char_offset += len(separator) + len(extra)
+                info["text"] = info["text"] + separator + extra
+                page_ranges[idx]["end"] = char_offset
+
+            def _replace_part(info: dict, segment: str) -> None:
+                """替换最后一段内容（续表合并去掉重复表头），同步 char_offset。"""
+                nonlocal char_offset
+                idx = info["part_index"]
+                if idx != len(text_parts) - 1:
+                    return
+                prefix = "\n\n" if idx > 0 else ""
+                old_len = len(text_parts[idx])
+                new_text = prefix + segment
+                text_parts[idx] = new_text
+                char_offset += len(new_text) - old_len
+                info["text"] = segment
+                page_ranges[idx]["end"] = char_offset
+
+            with pdfplumber.open(self._as_open_input(source)) as pdf:
                 for page in pdf.pages:
                     page_num = page.page_number
                     page_text = self._drop_unmapped_glyph_text(
@@ -209,9 +364,14 @@ class PdfParser(BaseParser):
                     try:
                         from app.worker.ingest import pdf_layout
                         if pdf_layout.ENABLE_PDF_LAYOUT and page_text:
-                            enhanced, applied = pdf_layout.extract_page_text_from_bytes(
-                                raw_bytes, page_num - 1, fallback_text=page_text,
-                            )
+                            if pdfium_doc is not None:
+                                enhanced, applied = pdf_layout.extract_page_text_from_pdfium(
+                                    pdfium_doc, page_num - 1, fallback_text=page_text,
+                                )
+                            else:
+                                enhanced, applied = pdf_layout.extract_page_text_from_source(
+                                    source, page_num - 1, fallback_text=page_text,
+                                )
                             if applied:
                                 page_text = enhanced
                     except Exception as exc:  # noqa: BLE001 - 增强不阻断主链路
@@ -225,14 +385,12 @@ class PdfParser(BaseParser):
                     page_kind = classify_pdf_page(area_ratio, text_len)
                     is_scanned = bool(ocr_enabled and page_kind == "scanned")
 
+                    body_text: str | None = None
                     if page_text and not is_scanned:
-                        text_parts.append(page_text)
-                        page_ranges.append({
-                            "page": page_num,
-                            "start": char_offset,
-                            "end": char_offset + len(page_text),
-                        })
-                        char_offset += len(page_text) + 2  # +2 for "\n\n" join
+                        # PDF 文本层后处理（默认开启）：图表碎片/图注上方标签/孤立标点/字形伪影。
+                        # 位于扫描页判定之后，不改变扫描页分类与 OCR 回填行为。
+                        from app.worker.ingest.pdf_text_postprocess import postprocess_page_text
+                        body_text = postprocess_page_text(page_text)
                     elif is_scanned:
                         # 扫描页（含"有乱码文字层"的扫描件）：走多模态 OCR。
                         # OCR 成功后用识别结果替换文字层；失败/未配置时保留占位符，
@@ -241,19 +399,12 @@ class PdfParser(BaseParser):
                             "【解析】判定为扫描页 | page=%s | 图片面积占比=%.3f | 文字层字符数=%d",
                             page_num, area_ratio, text_len,
                         )
-                        ocr_text = await self._ocr_scanned_page(raw_bytes, page_num)
+                        ocr_text = await self._ocr_scanned_page(source, page_num)
                         if ocr_text and ocr_text.strip():
-                            ocr_text = ocr_text.strip()
-                            text_parts.append(ocr_text)
-                            page_ranges.append({
-                                "page": page_num,
-                                "start": char_offset,
-                                "end": char_offset + len(ocr_text),
-                            })
-                            char_offset += len(ocr_text) + 2
+                            body_text = ocr_text.strip()
                             logger.info(
                                 "【解析】扫描页 OCR 回填成功 | page=%s | 字符数=%d",
-                                page_num, len(ocr_text),
+                                page_num, len(body_text),
                             )
                         else:
                             image_placeholders.append({
@@ -268,28 +419,73 @@ class PdfParser(BaseParser):
                             "type": "image",
                             "description": f"[Image on page {page_num}]",
                         })
+
                     # P2-11: 表格结构化（默认关闭，开关开启才执行；失败不影响正文）
+                    tables_for_page: list[dict] = []
                     if self._enable_table:
                         try:
                             tables_for_page = self._extract_tables_from_page(page, page_num)
-                            structured_tables.extend(tables_for_page)
-                            for tbl in tables_for_page:
-                                md = tbl.get("markdown")
-                                if md:
-                                    text_parts.append(md)
-                                    page_ranges.append({
-                                        "page": page_num,
-                                        "start": char_offset,
-                                        "end": char_offset + len(md),
-                                    })
-                                    char_offset += len(md) + 2
                         except Exception as exc:  # noqa: BLE001 - 表格抽取失败降级纯文本
                             logger.warning("PDF 表格抽取失败，本页跳过 | page=%s | file=%s | err=%s", page_num, filename, exc)
+
+                    # 跨页续表：上页末表 + 本页首表（须在追加本页正文前完成）
+                    merged_table = False
+                    if (pending_table is not None and tables_for_page
+                            and pending_table["part_index"] == len(text_parts) - 1
+                            and _can_merge_cross_page_tables(
+                                pending_table["table"], tables_for_page[0],
+                                pending_table["page"], page_num)):
+                        prev_tbl = pending_table["table"]
+                        rows = prev_tbl["rows"] + tables_for_page[0]["rows"][1:]
+                        md = _render_table_markdown(rows)
+                        prev_tbl["rows"] = rows
+                        prev_tbl["markdown"] = md
+                        _replace_part(pending_table, md)
+                        merged_table = True
+                        logger.info("【解析】跨页续表合并 | from=%s | to=%s | 行数=%d",
+                                    pending_table["page"], page_num, len(rows))
+
+                    # 正文追加 / 跨页段落续接（表格阻断续接）
+                    body_info: dict | None = None
+                    if body_text is not None:
+                        if (pending_body is not None
+                                and pending_body["part_index"] == len(text_parts) - 1
+                                and _can_join_cross_page_body(pending_body["text"], body_text)):
+                            _extend_part(pending_body, body_text, separator="\n")
+                            body_info = pending_body
+                            logger.info("【解析】跨页段落续接 | from=%s | to=%s",
+                                        pending_body["page"], page_num)
+                        else:
+                            body_info = _append_part(body_text, page_num)
+
+                    # 追加本页剩余表格
+                    last_table: dict | None = None
+                    for idx_tbl, tbl in enumerate(tables_for_page):
+                        if idx_tbl == 0 and merged_table:
+                            continue
+                        structured_tables.append(tbl)
+                        last_table = {
+                            **_append_part(tbl["markdown"], page_num),
+                            "table": tbl,
+                        }
+
+                    # 更新跨页状态：表格优先（表格阻断正文续接），图片/空白页清空状态
+                    if last_table is not None:
+                        pending_table = last_table
+                        pending_body = None
+                    elif merged_table:
+                        pending_body = None
+                    elif body_info is not None:
+                        pending_table = None
+                        pending_body = body_info
+                    else:
+                        pending_table = None
+                        pending_body = None
 
             # 任务级多模态配置用后即清，防止泄漏到下一个任务
             self._task_multimodal_config = None
 
-            full_text = "\n\n".join(text_parts)
+            full_text = "".join(text_parts)
             if not full_text.strip():
                 # 扫描件/纯图片 PDF：pdfplumber 抽不到文本是正常的，不代表解析失败。
                 # 只有确实没有任何图片线索时才尝试 PyPDF2 兜底；否则直接保留
@@ -300,21 +496,27 @@ class PdfParser(BaseParser):
                         len(image_placeholders), filename,
                     )
                     doc = await self._build_document("", self._title_of(filename), [], image_placeholders)
-                    doc["embedded_images"] = self._safe_extract_images(raw_bytes)
+                    doc["embedded_images"] = self._safe_extract_images(source)
                     return doc
                 logger.warning("pdfplumber extracted empty text, trying PyPDF2 fallback")
-                return await self._parse_pypdf2(raw_bytes, filename)
+                return await self._parse_pypdf2(source, filename)
 
             title = filename.rsplit(".", 1)[0] if filename else "Imported PDF"
             doc = await self._build_document(full_text, title, page_ranges, image_placeholders,
                                              structured_tables)
             # 抽取内嵌图片的真实字节，供下游落盘 + 生成 image chunk。
             # 抽图失败不阻断文本链路。
-            doc["embedded_images"] = self._safe_extract_images(raw_bytes)
+            doc["embedded_images"] = self._safe_extract_images(source)
             return doc
         except ImportError:
             logger.warning("pdfplumber not installed, falling back to PyPDF2")
-            return await self._parse_pypdf2(raw_bytes, filename)
+            return await self._parse_pypdf2(source, filename)
+        finally:
+            if pdfium_doc is not None:
+                try:
+                    pdfium_doc.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
     @staticmethod
     def _drop_unmapped_glyph_text(
@@ -343,16 +545,16 @@ class PdfParser(BaseParser):
     def _title_of(filename: str) -> str:
         return filename.rsplit(".", 1)[0] if filename else "Imported PDF"
 
-    def _safe_extract_images(self, raw_bytes: bytes) -> list[dict]:
+    def _safe_extract_images(self, source) -> list[dict]:
         """抽图失败不影响解析，统一返回空列表（保证字段存在）。"""
         try:
-            return self._extract_images(raw_bytes)
+            return self._extract_images(source)
         except Exception as exc:  # noqa: BLE001
             logger.warning("PDF 内嵌图片抽取失败，跳过图片 | err=%s", exc)
             return []
 
     @staticmethod
-    def _extract_images(raw_bytes: bytes) -> list[dict]:
+    def _extract_images(source) -> list[dict]:
         """抽取 PDF 内嵌图片的真实字节。
 
         优先 PyMuPDF（提取质量最好）；未安装时降级用 pdfplumber + Pillow：
@@ -362,13 +564,13 @@ class PdfParser(BaseParser):
         返回每项：{page, ext, data, width, height}。
         过滤极小图片（图标/项目符号）避免噪声。全部失败时返回空列表，不阻断文本链路。
         """
-        images = PdfParser._extract_images_pymupdf(raw_bytes)
+        images = PdfParser._extract_images_pymupdf(source)
         if images:
             return images
-        return PdfParser._extract_images_pdfplumber(raw_bytes)
+        return PdfParser._extract_images_pdfplumber(source)
 
     @staticmethod
-    def _extract_images_pymupdf(raw_bytes: bytes) -> list[dict]:
+    def _extract_images_pymupdf(source) -> list[dict]:
         images: list[dict] = []
         try:
             import fitz  # PyMuPDF
@@ -376,7 +578,7 @@ class PdfParser(BaseParser):
             logger.debug("PyMuPDF 未安装，PDF 抽图降级到 pdfplumber")
             return images
         try:
-            with fitz.open(stream=raw_bytes, filetype="pdf") as doc:
+            with PdfParser._open_fitz(source) as doc:
                 seen_xrefs: set[int] = set()
                 for page_idx, page in enumerate(doc, start=1):
                     for img in page.get_images(full=True):
@@ -405,12 +607,11 @@ class PdfParser(BaseParser):
         return images
 
     @staticmethod
-    def _extract_images_pdfplumber(raw_bytes: bytes) -> list[dict]:
+    def _extract_images_pdfplumber(source) -> list[dict]:
         """pdfplumber + Pillow 降级抽图，覆盖未装 PyMuPDF 的环境。"""
         images: list[dict] = []
         try:
             import pdfplumber
-            from io import BytesIO
             from PIL import Image
         except ImportError as exc:
             logger.warning("pdfplumber/Pillow 不可用，跳过 PDF 抽图 | err=%s", exc)
@@ -418,7 +619,7 @@ class PdfParser(BaseParser):
 
         seen_streams: set[int] = set()
         try:
-            with pdfplumber.open(BytesIO(raw_bytes)) as pdf:
+            with pdfplumber.open(PdfParser._as_open_input(source)) as pdf:
                 for page_idx, page in enumerate(pdf.pages, start=1):
                     for im in (page.images or []):
                         stream = im.get("stream")
@@ -476,12 +677,11 @@ class PdfParser(BaseParser):
             logger.warning("pdfplumber 抽图整体失败，跳过 | err=%s", exc)
         return images
 
-    async def _parse_pypdf2(self, raw_bytes: bytes, filename: str = "") -> dict:
+    async def _parse_pypdf2(self, source, filename: str = "") -> dict:
         try:
             from PyPDF2 import PdfReader
-            from io import BytesIO
 
-            reader = PdfReader(BytesIO(raw_bytes))
+            reader = PdfReader(self._as_open_input(source))
             text_parts: list[str] = []
             image_placeholders: list[dict] = []
             char_offset = 0
@@ -501,7 +701,7 @@ class PdfParser(BaseParser):
             full_text = "\n\n".join(text_parts)
             title = self._title_of(filename)
             doc = await self._build_document(full_text, title, page_ranges, image_placeholders)
-            doc["embedded_images"] = self._safe_extract_images(raw_bytes)
+            doc["embedded_images"] = self._safe_extract_images(source)
             return doc
         except ImportError:
             # 绝不把错误提示当正文入库——这会绕过 EMPTY_CONTENT 检查，
@@ -596,12 +796,10 @@ class PdfParser(BaseParser):
                 continue
             width = max(len(row) for row in rows)
             rows = [row + [""] * (width - len(row)) for row in rows]
-            md_lines = ["| " + " | ".join(rows[0]) + " |", "| " + " | ".join(["---"] * width) + " |"]
-            md_lines += ["| " + " | ".join(row) + " |" for row in rows[1:]]
             results.append({
                 "page": page_num,
                 "rows": rows,
-                "markdown": "\n".join(md_lines),
+                "markdown": _render_table_markdown(rows),
             })
         return results
 
@@ -988,36 +1186,17 @@ class ImageOcrParser(BaseParser):
         # 3. 可选：多模态 LLM 语义描述
         description = None
 
-        # 合并全局配置和任务级覆盖（任务级优先）
+        # 只认 Java 从 KB 所选多模态模型解析下发的任务级配置（multimodalConfig），
+        # 不再回退任何环境变量/全局 PipelineSettings 配置
         task_cfg = self._task_multimodal_config or {}
         # 任务级配置已读取，立即清空防止泄漏到下一个任务
         self._task_multimodal_config = None
 
-        enable_multimodal = (
-            task_cfg.get("enabled")
-            if "enabled" in task_cfg
-            else (self._config and getattr(self._config, "enable_multimodal", False))
-        )
-        multimodal_model = (
-            task_cfg.get("model")
-            if "model" in task_cfg
-            else (self._config and getattr(self._config, "multimodal_model", None))
-        )
-        multimodal_api_url = (
-            task_cfg.get("apiUrl")
-            if "apiUrl" in task_cfg
-            else (self._config and getattr(self._config, "multimodal_api_url", None))
-        )
-        multimodal_api_key = (
-            task_cfg.get("apiKey")
-            if "apiKey" in task_cfg
-            else (self._config and getattr(self._config, "multimodal_api_key", None))
-        )
-        multimodal_timeout = (
-            task_cfg.get("multimodal_timeout")
-            if task_cfg and "multimodal_timeout" in task_cfg
-            else (self._config and getattr(self._config, "multimodal_timeout", 30.0))
-        )
+        enable_multimodal = bool(task_cfg.get("enabled", False))
+        multimodal_model = task_cfg.get("model")
+        multimodal_api_url = task_cfg.get("apiUrl") or task_cfg.get("api_url")
+        multimodal_api_key = task_cfg.get("apiKey") or task_cfg.get("api_key")
+        multimodal_timeout = task_cfg.get("multimodal_timeout") or task_cfg.get("timeout") or 30.0
 
         if enable_multimodal:
 
@@ -1133,42 +1312,63 @@ class ImageOcrParser(BaseParser):
 
 
 class AudioAsrParser(BaseParser):
-    """音频 ASR 解析器（P2-13 可运行骨架）。
+    """音频 ASR 解析器（可运行骨架 + 可降级）。
 
-    启用：pipeline.enable_asr=True 且配置了 asr_api_url；否则给出明确提示，
-    不把音频字节误当文本入库。转写文本按普通文档结构返回，直接进 BM25/向量索引。
+    只认任务级 payload.asrConfig（知识库配置页「音频转写」开关 + ASR 模型，由模型管理页解析），
+    不再回退部署级 ENABLE_ASR / ASR_API_URL / ASR_MODEL 等环境变量配置。
+    未启用或未配置时给出明确提示，不把音频字节误当文本入库；转写文本按普通文档结构返回，
+    直接进 BM25/向量索引。
     """
 
     SUPPORTED = {"mp3", "wav", "m4a", "flac", "ogg", "aac"}
 
     def __init__(self, config=None) -> None:
-        self._client = None
-        self._enabled = False
-        pipeline = getattr(config, "pipeline", None) if config is not None else None
-        if pipeline is not None and getattr(pipeline, "enable_asr", False):
-            try:
-                from app.worker.ingest.asr_client import AsrClient
-                self._client = AsrClient(
-                    api_url=getattr(pipeline, "asr_api_url", None),
-                    api_key=getattr(pipeline, "asr_api_key", None),
-                    model=getattr(pipeline, "asr_model", None),
-                    timeout=getattr(pipeline, "asr_timeout", 120.0),
-                )
-                self._enabled = True
-                if not self._client.enabled:
-                    logger.warning("【解析】ENABLE_ASR=true 但 ASR_API_URL 未配置，音频将无法转写")
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("【解析】ASR 客户端初始化失败: %s", exc)
+        self._config = config
+        self._task_asr_config: dict | None = None
+
+    @staticmethod
+    def _pipeline_of(config):
+        if config is None:
+            return None
+        # ParserService 传入的是 settings.pipeline；兼容直接传入 settings 的调用方
+        return getattr(config, "pipeline", config)
+
+    def apply_asr_overrides(self, asr_config: dict | None) -> None:
+        """注入任务级 ASR 配置（来自 Java 端从 kb_model 解析的 apiUrl/apiKey/model），单次任务后立即清空。"""
+        self._task_asr_config = asr_config or {}
+
+    def _resolve_client(self):
+        """仅按任务级配置解析 ASR 客户端；任务级配置用后即清，防止泄漏到下一个任务。无则返回 None。"""
+        task_cfg = self._task_asr_config or {}
+        self._task_asr_config = None
+        if not task_cfg:
+            return None
+        if "enabled" in task_cfg and not task_cfg.get("enabled"):
+            return None
+        api_url = task_cfg.get("apiUrl")
+        model = task_cfg.get("model")
+        if not api_url or not model:
+            return None
+        from app.worker.ingest.asr_client import AsrClient
+        pipeline = self._pipeline_of(self._config)
+        return AsrClient(
+            api_url=api_url,
+            api_key=task_cfg.get("apiKey"),
+            model=model,
+            timeout=getattr(pipeline, "asr_timeout", 120.0) if pipeline is not None else 120.0,
+        )
 
     async def parse(self, raw_text: str) -> dict:
         return await TextParser().parse(raw_text)
 
     async def parse_bytes(self, raw_bytes: bytes, filename: str = "") -> dict:
-        if not self._enabled or self._client is None or not self._client.enabled:
+        client = self._resolve_client()
+        if client is None or not client.enabled:
             raise RuntimeError(
-                "音频 ASR 未启用：需设置 ENABLE_ASR=true 并配置 ASR_API_URL（OpenAI whisper 兼容接口）"
+                "音频 ASR 未启用或未配置 ASR 模型：请在知识库配置页开启「音频转写」并选择 ASR 模型"
+                "（并确认模型管理页已配置该模型的 API 地址与密钥）后重试"
             )
-        text = await self._client.transcribe(raw_bytes, filename)
+        text = await client.transcribe(raw_bytes, filename)
         if not text or not text.strip():
             raise RuntimeError("ASR 转写结果为空")
         clean = text.strip()
@@ -1176,7 +1376,7 @@ class AudioAsrParser(BaseParser):
         # 用转写正文直接构建文档，保证 sections/raw_text 一致（不把文件名塞进正文）
         doc = await TextParser().parse(clean)
         doc["title"] = title
-        doc["asr"] = {"enabled": True, "model": self._client.model}
+        doc["asr"] = {"enabled": True, "model": client.model}
         return doc
 
 
@@ -1284,6 +1484,13 @@ class ParserRegistry:
         parser = self._parsers.get(parse_mode, self._parsers["text"])
         logger.info("【解析器】已选择解析器 | parse_mode=%s | parser=%s", parse_mode, parser.__class__.__name__)
         return parser
+
+    def apply_asr_overrides(self, asr_config: dict | None) -> None:
+        """把任务级 ASR 配置注入所有支持覆盖的解析器（含外挂引擎包装）。"""
+        for parser in self._parsers.values():
+            fn = getattr(parser, "apply_asr_overrides", None)
+            if callable(fn):
+                fn(asr_config)
 
     # ---------- 外部解析引擎：按文件类型配置 + 失败回退内置 ----------
 

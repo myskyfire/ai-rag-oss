@@ -56,7 +56,7 @@ class ModelDomainServiceTest {
     @Test
     void shouldRejectDuplicateModelCodeBeforeInserting() {
         CreateModelCommand command = createCommand();
-        when(modelRepository.findByCodeInScope(org.mockito.ArgumentMatchers.eq("text-embedding-3-small"), any())).thenReturn(model(7L));
+        when(modelRepository.findByCodeInScopeAndSource(org.mockito.ArgumentMatchers.eq("text-embedding-3-small"), any(), any(), org.mockito.ArgumentMatchers.eq("team"))).thenReturn(model(7L));
 
         assertThrows(BizException.class, () -> service(List.of()).create(command));
 
@@ -67,7 +67,7 @@ class ModelDomainServiceTest {
     void shouldCreateEnabledNonDefaultModelWithMappedFieldsAndDefaultSortOrder() {
         CreateModelCommand command = createCommand();
         command.setSortOrder(null);
-        when(modelRepository.findByCodeInScope(org.mockito.ArgumentMatchers.eq("text-embedding-3-small"), any())).thenReturn(null);
+        when(modelRepository.findByCodeInScopeAndSource(org.mockito.ArgumentMatchers.eq("text-embedding-3-small"), any(), any(), org.mockito.ArgumentMatchers.eq("team"))).thenReturn(null);
         when(apiKeyResolver.encrypt("embedding-key")).thenReturn("ENC:sealed-key");
         when(apiKeyResolver.isConfigured("ENC:sealed-key")).thenReturn(true);
         when(apiKeyResolver.mask("ENC:sealed-key")).thenReturn("embe****-key");
@@ -108,7 +108,7 @@ class ModelDomainServiceTest {
 
         assertThrows(BizException.class, () -> service(List.of()).create(command));
 
-        verify(modelRepository, never()).findByCodeInScope(any(), any());
+        verify(modelRepository, never()).findByCodeInScopeAndSource(any(), any(), any(), any());
         verify(modelRepository, never()).insert(any(ModelEntity.class));
     }
 

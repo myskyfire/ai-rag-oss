@@ -57,8 +57,11 @@ VECTOR_STORE_TYPE=milvus docker compose --profile milvus up -d
 | `QDRANT_URL` / `QDRANT_API_KEY` | `http://127.0.0.1:6333` | Qdrant 连接 |
 | `MILVUS_URL` / `MILVUS_API_KEY` | `http://127.0.0.1:19530` | Milvus REST 连接 |
 | `MILVUS_COLLECTION` | `rag-chunk` | chunk 集合名 |
-| `MILVUS_VECTOR_SIZE` | `3072` | 向量维度（需与 embedding 模型一致） |
 | `MILVUS_METRIC_TYPE` | `COSINE` | `COSINE` / `L2` / `IP` |
+
+> 向量维度（2026-12-29 A 方案）：集合维度不在 `.env` 配置，由 Python 首次入库时按实际
+> Embedding 向量长度创建/校验；模型管理页 `defaultDimension` 为唯一来源（Java / Python 均不再读取
+> `QDRANT_VECTOR_SIZE` / `MILVUS_VECTOR_SIZE` / `rag.*.vector-size`）。
 
 ## 6. 已知限制
 

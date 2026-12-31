@@ -35,6 +35,12 @@
           </div>
           <div class="message-content">
             <div class="message-text" v-html="renderMarkdown(msg.content)" />
+            <div v-if="msg.conflictWarning" class="message-conflict-warning">
+              ⚠️ 检测到证据冲突：答案已标注相互矛盾的来源，请点开来源文档人工核对。
+              <span v-if="msg.evidenceConflicts && msg.evidenceConflicts.length" class="conflict-markers">
+                {{ msg.evidenceConflicts.flatMap(c => c.markers || []).join(' ') }}
+              </span>
+            </div>
             <div v-if="msg.graphEvidence && msg.graphEvidence.relations && msg.graphEvidence.relations.length > 0" class="message-graph-evidence">
               <div class="refs-title">关系依据 <span class="graph-evidence-hint">自动抽取图参考线索，可点回原文核对</span></div>
               <div v-for="(rel, i) in msg.graphEvidence.relations.slice(0, 5)" :key="i" class="graph-evidence-rel">
@@ -116,6 +122,15 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09A1.7 1.7 0 0 0 15 4.6a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v.03A1.7 1.7 0 0 0 20.96 10H21a2 2 0 1 1 0 4h-.09A1.7 1.7 0 0 0 19.4 15z"/></svg>
               问答设置
             </button>
+            <button
+              class="tool-btn"
+              :class="{ 'tool-btn-active': relationshipPanelOpen }"
+              @click="relationshipPanelOpen = !relationshipPanelOpen"
+              title="高级检索：关系扩展开关（默认关闭）"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.3 11l7.4-4M8.3 13l7.4 4"/></svg>
+              高级检索
+            </button>
             <button class="tool-btn" @click="openMemoryPanel">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/><path d="M9 21h6"/></svg>
               长期记忆
@@ -164,6 +179,50 @@
           </div>
           <div class="qa-settings-hint" v-if="qaSettings && !qaSettings.available">
             后端开关服务不可用，当前展示的是配置文件默认值。
+          </div>
+        </div>
+
+        <!-- 高级检索：关系扩展（生产问答/图文问答均可选，默认关闭） -->
+        <div class="qa-settings-bar" v-if="relationshipPanelOpen" style="flex-wrap: wrap">
+          <div class="qa-settings-title" style="width: 100%">
+            高级检索 · 关系扩展
+            <span class="qa-settings-sub">默认关闭；开启后检索会额外召回关系候选并做基线去重，存在额外图查询开销，失败自动降级返回基线结果</span>
+          </div>
+          <div class="qa-settings-row" style="flex-wrap: wrap">
+            <a-switch v-model:checked="relationshipEnabled" checked-children="已启用" un-checked-children="已关闭" />
+            <span class="qa-settings-label">启用关系扩展</span>
+            <a-input
+              v-model:value="relationshipNamespace"
+              :disabled="!relationshipEnabled"
+              placeholder="来源命名空间，如 points-prd"
+              size="small"
+              style="width: 180px"
+            />
+            <a-input
+              v-model:value="relationshipAnchors"
+              :disabled="!relationshipEnabled"
+              placeholder="锚点实体 ID，逗号分隔"
+              size="small"
+              style="width: 220px"
+            />
+          </div>
+          <div class="qa-settings-row" style="flex-wrap: wrap">
+            <span class="qa-settings-label">最大跳数</span>
+            <a-input-number v-model:value="relationshipMaxHops" :min="1" :max="2" :disabled="!relationshipEnabled" size="small" style="width: 70px" />
+            <span class="qa-settings-label">邻居上限</span>
+            <a-input-number v-model:value="relationshipNeighborLimit" :min="1" :max="200" :disabled="!relationshipEnabled" size="small" style="width: 80px" />
+            <span class="qa-settings-label">正文候选上限</span>
+            <a-input-number v-model:value="relationshipChunkLimit" :min="1" :max="200" :disabled="!relationshipEnabled" size="small" style="width: 80px" />
+            <a-input
+              v-model:value="relationshipRelations"
+              :disabled="!relationshipEnabled"
+              placeholder="关系白名单，逗号分隔（可选）"
+              size="small"
+              style="width: 220px"
+            />
+          </div>
+          <div class="qa-settings-hint" style="width: 100%">
+            与「知识图谱」页面 ragGraphQuery 不同：关系扩展只做检索结果的关系召回补充与去重，不做图谱分析/多跳推理。
           </div>
         </div>
 
@@ -318,6 +377,16 @@ const qaSettings = ref(null);       // { enabled, maxImages, maxBytes }
 const isQaAdmin = ref(false);       // 与后端 PermissionHelper.isTeamAdmin() 口径一致
 const qaSettingsOpen = ref(false);
 const qaSettingSaving = ref(false);
+
+// ── 生产问答高级检索：关系扩展（默认关闭；不落库，仅本次请求生效）──
+const relationshipPanelOpen = ref(false);
+const relationshipEnabled = ref(false);
+const relationshipNamespace = ref("");
+const relationshipAnchors = ref("");
+const relationshipMaxHops = ref(1);
+const relationshipNeighborLimit = ref(50);
+const relationshipChunkLimit = ref(50);
+const relationshipRelations = ref("");
 
 const sending = ref(false);
 const streaming = ref(false);
@@ -660,6 +729,26 @@ async function toggleQaSetting(key, value) {
   }
 }
 
+function parseRelationshipExpansionForChat() {
+  if (!relationshipEnabled.value) return null;
+  const sourceNamespace = (relationshipNamespace.value || "").trim();
+  const anchorEntityIds = (relationshipAnchors.value || "").split(",").map(v => v.trim()).filter(Boolean);
+  const allowedRelations = (relationshipRelations.value || "").split(",").map(v => v.trim()).filter(Boolean);
+  if (!sourceNamespace || !anchorEntityIds.length) {
+    message.warning("启用关系扩展时必须填写来源命名空间和至少一个锚点实体 ID");
+    return undefined;
+  }
+  return {
+    enabled: true,
+    sourceNamespace,
+    anchorEntityIds,
+    maxHops: relationshipMaxHops.value,
+    neighborLimit: relationshipNeighborLimit.value,
+    chunkLimit: relationshipChunkLimit.value,
+    ...(allowedRelations.length ? { allowedRelations } : {}),
+  };
+}
+
 // ── 图文问答（/rag/ask POST 流式）──
 
 function toggleImageQaMode() {
@@ -708,6 +797,8 @@ function sendImageQaMessage() {
   if (!text && !imageInputs.value.length) {
     return;
   }
+  const relationshipExpansion = parseRelationshipExpansionForChat();
+  if (relationshipExpansion === undefined) return;
   if (abortController) abortController.abort();
   const userMsg = {
     messageId: "local-" + Date.now(),
@@ -748,6 +839,7 @@ function sendImageQaMessage() {
       ocrEnabled: true,
       conversationId: currentSessionId.value || undefined,
       needReferences: true,
+      ...(relationshipExpansion ? { searchOverrides: { relationshipExpansion } } : {}),
     }),
     signal: abortController.signal,
     credentials: "include",
@@ -798,6 +890,8 @@ function sendMessage() {
   }
   const text = inputText.value.trim();
   if (!text || !currentSessionId.value) return;
+  const relationshipExpansion = parseRelationshipExpansionForChat();
+  if (relationshipExpansion === undefined) return;
 
   // 取消之前的流式
   if (abortController) {
@@ -830,6 +924,9 @@ function sendMessage() {
   // 如果用户选择了模型，附带 modelCode 参数
   if (selectedModel.value) {
     url += `&modelCode=${encodeURIComponent(selectedModel.value)}`;
+  }
+  if (relationshipExpansion) {
+    url += `&relationshipExpansion=${encodeURIComponent(JSON.stringify(relationshipExpansion))}`;
   }
 
   abortController = new AbortController();
@@ -950,7 +1047,7 @@ function handleSseEvent(eventType, dataStr) {
         stopStreaming();
         break;
       case "done":
-        finishStream();
+        finishStream(data);
         break;
     }
   } catch (e) {
@@ -960,7 +1057,7 @@ function handleSseEvent(eventType, dataStr) {
 
 let streamFinished = false;
 
-function finishStream() {
+function finishStream(doneData) {
   if (streamFinished) {
     console.log("[SSE] finishStream skipped (already finished)");
     return;
@@ -989,6 +1086,8 @@ function finishStream() {
     content: finalText,
     references: imageQaMode.value ? [] : (refs || []),
     graphEvidence: imageQaMode.value ? null : streamingGraphEvidence.value,
+    evidenceConflicts: doneData && doneData.evidenceConflicts ? doneData.evidenceConflicts : null,
+    conflictWarning: !!(doneData && doneData.conflictWarning),
     seq: messages.value.length + 1,
   };
   messages.value.push(assistantMsg);
@@ -1362,6 +1461,21 @@ function parseReferences(refsJson) {
 
 .user .message-content :deep(code) {
   background: rgba(255, 255, 255, 0.2);
+}
+
+.message-conflict-warning {
+  margin-top: 10px;
+  padding: 8px 10px;
+  background: rgba(217, 119, 6, 0.08);
+  border-left: 3px solid #d97706;
+  border-radius: 4px;
+  font-size: 12px;
+  color: #8a5200;
+}
+
+.conflict-markers {
+  margin-left: 6px;
+  font-weight: 600;
 }
 
 .message-graph-evidence {

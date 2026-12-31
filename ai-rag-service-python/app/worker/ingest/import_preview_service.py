@@ -68,6 +68,11 @@ class ImportPreviewService:
         # 前端对非图片文件一律传 text，缺这一步会让二进制文件预览也拿到空正文。
         parse_mode = ParserService.fix_parse_mode(parse_mode, filename)
 
+        # 与正式入库一致：音频预览使用同一 KB 级 ASR 配置
+        asr_config = cfg.get("asrConfig")
+        if isinstance(asr_config, dict) and ParserService.is_audio_mode(parse_mode):
+            self._parser_service.apply_asr_overrides(asr_config)
+
         if raw_bytes is not None and ParserService.is_binary_mode(parse_mode):
             parsed = await self._parser_service.parse_bytes(raw_bytes, parse_mode=parse_mode, filename=filename)
         elif raw_text is not None:
@@ -105,6 +110,8 @@ class ImportPreviewService:
                 block_rule={"ruleId": "EMPTY_CONTENT", "severity": "error", "message": "正文为空或过短"},
             )
 
+        semantic_config = cfg.get("semanticChunkConfig") or {}
+        semantic_enabled = bool(semantic_config.get("enabled")) if isinstance(semantic_config, dict) else False
         chunks = await self._chunk_service.chunk_text(
             cleaned,
             chunk_strategy=chunk_strategy,
@@ -116,6 +123,9 @@ class ImportPreviewService:
             title_priority_enabled=cfg.get("titlePriorityEnabled", True),
             file_ext=filename.rsplit(".", 1)[-1].lower() if "." in filename else "",
             file_name=filename,
+            llm_endpoint=(semantic_config.get("apiUrl") or "") if semantic_enabled else "",
+            llm_model=(semantic_config.get("model") or "") if semantic_enabled else "",
+            llm_api_key=(semantic_config.get("apiKey") or "") if semantic_enabled else "",
             source_page_backfill=cfg.get("sourcePageBackfillEnabled", False),
         )
         valid_chunks = self._quality_checker.check(chunks)

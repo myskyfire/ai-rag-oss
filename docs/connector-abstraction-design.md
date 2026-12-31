@@ -42,7 +42,7 @@
 
 ### 2.2 Python 执行面（已具备）
 
-- **`SyncItem` 统一格式**（目前定义在 `feishu_connector.py`）：`kb_id / source_type / source_ref / source_url / item_title / content_text / knowledge_type / parse_mode / ext_attrs`。
+- **`SyncItem` 统一格式**（现定义在 `base_connector.py`，2026-12-29 代码校准；早期曾寄生在 `feishu_connector.py`）：`kb_id / source_type / source_ref / source_url / item_title / content_text / knowledge_type / parse_mode / ext_attrs`。
 - **`upsert_sync_item()`**（`app/infra/mysql_client.py`）：幂等键 `source_type::source_ref`，`content_hash` 只判内容变化不决定文档身份，产出 `sync_disposition`（created/updated/unchanged）——**身份与版本解耦的设计已经正确，保留**。
 - **`ParserRegistry`**（`app/worker/ingest/parser_registry.py`）：`BaseParser` + `extensions/parsers/` 目录自动发现 + 环境变量覆盖目录 + 单文件异常隔离。这是执行面注册表的现成范本。
 - **三个连接器**：`FeishuConnector` / `ConfluenceConnector` / `WebUrlConnector`，各自实现认证与拉取，但**没有共同接口**，靠 orchestrator 的 if/else 调度。
@@ -111,9 +111,10 @@
 public interface ConnectorDescriptor extends ExtensionPoint {
     String type();                       // "feishu" / "dingtalk" / ...
     String label();                      // UI 显示名
-    ConfigField[] configSchema();        // 驱动前端动态表单 + 后端校验
+    List<ConfigField> configSchema();   // 驱动前端动态表单 + 后端校验
     Set<Capability> capabilities();      // INCREMENTAL / ACL / DELETE_RECONCILE / WEBHOOK ...
 
+    default void normalizeConfig(JSONObject config, JSONObject input); // 输入规范化（URL 提取 docId、布尔归一化等）
     void validateConfig(JSONObject config);              // 替代 if/else 校验
     JSONObject sealCredentials(JSONObject config, JSONObject input); // AES-GCM，可返回原样
     JSONObject toPublicConfig(JSONObject config);        // 脱敏，去 credentialCipher
@@ -133,15 +134,15 @@ class BaseConnector:
     SOURCE_TYPE = ""                 # 与 Java type() 一致
     CAPABILITIES: frozenset[str] = frozenset()
 
-    async def authenticate(self, config: dict) -> None: ...
+    async def authenticate(self) -> None: ...
 
-    async def discover(self, config: dict, cursor: dict | None) -> Discovery:
+    async def discover(self, cursor: dict | None) -> Discovery:
         """返回本次变更清单：docs（新增/更新的 source_ref 列表）+ next_cursor + deleted_refs"""
 
-    async def fetch(self, config: dict, source_ref: str) -> SyncItem:
+    async def fetch(self, source_ref: str) -> SyncItem:
         """拉取单个文档，归一化为 SyncItem；ACL 写进 item.acl"""
 
-    async def fetch_acl(self, config: dict, source_ref: str) -> Acl:
+    async def fetch_acl(self, source_ref: str) -> Acl:
         """capabilities 含 ACL 时实现；失败必须 fail-closed（拒绝访问），不得 fail-open"""
 
     async def fetch_acl_or_config(self, source_ref: str) -> Acl:
@@ -192,7 +193,7 @@ class SyncItem:
 `SourceType` 枚举**保留但降级**为"内置类型常量"，不再作为硬边界：
 
 - `DataSourceUseCase.create()` 改为 `String sourceType` 直接落库，通过 `ConnectorRegistry.get(type)` 校验存在性；
-- 枚举里加一个 `CUSTOM("custom", "外部扩展")` 作为 UI 兜底，下拉选项由 `GET /rag/datasources/connectors` 动态返回（类比 `WebSearchProviderRegistry` 的动态下拉）；
+- ~~枚举里加一个 `CUSTOM("custom", "外部扩展")` 作为 UI 兜底~~（2026-12-29 代码校准：`SourceType` 未新增 `CUSTOM` 取值；下拉选项由 `GET /rag/data-sources/connectors` 动态返回，类比 `WebSearchProviderRegistry` 的动态下拉）；
 - 已有枚举值继续工作，零迁移成本。
 
 **落地状态（2026-12-23）**：枚举仍保留为内置类型常量，但**已不再是落库/查询/任务的硬边界**——
@@ -217,18 +218,22 @@ toExecutionConfig() → descriptor.toExecutionConfig()
 
 ### 5.3 增量游标
 
-- `kb_data_source` 增 `sync_cursor` JSON 列（存放 `next_cursor`、水位时间等）；
+- `kb_data_source` 增 `sync_cursor` JSON 列（存放 `next_cursor`、水位时间等）——V1.68 已建表；
 - `syncOrchestrator` 把上次 cursor 传给 `discover(config, cursor)`，把返回的 `next_cursor` 写回；
 - `syncScope=full` 时传 `cursor=null` 强制全量，`incremental` 时用上次游标；
-- 无增量能力的连接器在 `capabilities` 里不含 `INCREMENTAL`，UI 层禁用地增量选项，避免假增量。
+- 无增量能力的连接器在 `capabilities` 里不含 `INCREMENTAL`，UI 层禁用增量选项，避免假增量。
+
+**现状校准（2026-12-29）**：`_fetch_via_registry` 已支持从 `payload.syncCursor` 传入游标，但 `run_sync` 尚未把 `next_cursor` 回写 `kb_data_source.sync_cursor`；三个内置连接器（飞书/Confluence/URL）均为单文档源，不产出目录级游标。`Capability.INCREMENTAL` 目前是预留位，内置连接器均未声明。
 
 ### 5.4 删除对账（复用既有）
 
-`DataSourceUseCase.reconcileAfterSync(sourceId, currentRefs)` 已实现"DB 有、源端无 → 软删"。抽象层只需约定：
+`DataSourceUseCase.reconcileAfterSync(sourceId, currentRefs)` 实现"DB 有、源端无 → 软删"。抽象层约定：
 
 - `discover()` 返回 `currentRefs`（全量模式下为源端当前所有稳定 ID）；
 - orchestrator 在成功批次末尾调用一次对账；
 - `capabilities` 不含 `DELETE_RECONCILE` 的源跳过对账（如纯 webhook 推送型）。
+
+**现状校准（2026-12-29）**：`sync_orchestrator.run_sync` 不在成功批次末尾直接软删（返回 `deletedCount=0`）；浏览器直调 `/reconcile` 已禁用，删除统一走 `SourceSyncPreviewUseCase` 的「认证 worker inventory → 变更预览 → 管理员审批 → 清理」受控流程。内置飞书/Confluence 适配器 `discover()` 返回单元素 `current_refs`，URL 源返回空列表跳过对账。
 
 ### 5.5 权限继承（安全底线）
 
@@ -263,8 +268,8 @@ toExecutionConfig() → descriptor.toExecutionConfig()
        → 逐 ref: connector.fetch() → SyncItem(含 acl)
        → upsert_sync_item() → 写 kb_item(acl_json) + 派生 version
        → 派发 parse/chunk/embed/index 跟进任务（复用现有）
-       → reconcileAfterSync() 软删源端已删文档
-       → 回写 source_sync_run 进度/计数/cursor
+       → reconcileAfterSync() 软删源端已删文档（2026-12-29 校准：`run_sync` 批次末尾不直接软删，`deletedCount=0`；直调 reconcile 已禁用，删除走 §5.4 受控流程）
+       → 回写 source_sync_run 进度/计数/cursor（cursor 尚未回写，见 §5.3）
    → 上层检索：KB 白名单 → 文档级 ACL 过滤 → 召回
 ```
 
@@ -308,7 +313,9 @@ CREATE TABLE IF NOT EXISTS external_identity_map (
 
 ---
 
-## 8. 接入一个新源的步骤（以钉钉为例）
+## 8. 接入一个新源的步骤（规划示例，以钉钉为例）
+
+> 规划示例（2026-12-29 代码校准）：钉钉连接器当前未实现，下文以钉钉为样例演示新源接入的通用范式；步骤中的 `DingTalkDescriptor`、`app/worker/sync/dingtalk_connector.py` 等均为待办设计，仓库内不存在对应文件。
 
 1. Java：新增 `DingTalkDescriptor implements ConnectorDescriptor`，声明 type/configSchema/capabilities/加密与脱敏逻辑，`@Component` 或 SPI 注册。
 2. Python：新增 `app/worker/sync/dingtalk_connector.py`，继承 `BaseConnector` 实现 authenticate/discover/fetch/fetch_acl；
@@ -469,6 +476,15 @@ CREATE TABLE IF NOT EXISTS external_identity_map (
   token 是否有读取限制权限、`relevantViewRestrictions` 在目标版本是否可用（不可用自动回落 byOperation）。
 - 群组/部门身份不自动匹配平台用户，仍需管理员在 `/rag/identity-mappings` 维护。
 
+### 2026-12-29 增量：源端 ACL 周期全量重拉（替代事件级反向探测）
+
+**设计取舍**：不支持/不做昂贵的源端事件级反向权限探测（源端普遍不提供可靠的事件回调，逐条反查成本高）；采用**周期性全量重拉源端 ACL 更新快照**，最迟一个周期（默认 300s）生效。
+
+- **调度控制面（Java）**：`AclRefreshScheduler` 复用 Spring `@Scheduled`，按 `rag.datasource.acl-refresh.interval-ms`（默认 `300000`，可用环境变量 `RAG_DATASOURCE_ACL_REFRESH_INTERVAL_MS` 覆盖）扫描 `status=active` 且连接器声明 `Capability.ACL` 的数据源；`rag.datasource.acl-refresh.enabled` 默认 `true`，`initial-delay-ms` 默认 `30000`，`batch-size` 默认 `50`。Redis `SET NX EX` 按数据源维度抢占（多实例去重，Redis 不可用降级为仅 DB 防重叠），最近运行记录仍为 `accepted/processing` 时跳过防重叠。
+- **执行面（Python）**：`DataSourceUseCase.triggerAclRefresh(sourceId)` 创建 `SYNC` 任务（payload `aclOnly=true`、`operation=acl_refresh`），`SyncOrchestrator.run_acl_refresh` 逐文档调用 `connector.fetch_acl_or_config(source_ref)`，仅回灌 `kb_item.acl_json`，不重拉正文、不派生解析/分块/索引任务；结果计数 `refreshedCount/unchangedCount/failedCount` 由 Java `KnowledgeItemTaskCallbackUseCase` 映射写入 `SourceSyncRun` 既有进度字段：`totalItems=totalItems`、`syncedCount=refreshedCount+unchangedCount`、`updatedCount=refreshedCount`、`unchangedCount`/`failedCount` 同名写入，`createdCount=deletedCount=followupTaskCount=0`；`resultSummaryJson` 追加 `operation=acl_refresh` 与 `refreshedCount`（不落 `refreshedRefs`）。
+- **Fail-closed**：单文档 ACL 拉取抛 `ConnectorAclError` 或任意异常时**保留旧 `acl_json` 快照、不写库、不放宽**；若旧快照为 `restricted`，检索继续按旧受限名单过滤，绝不回落 `inherit/public`。只有源端本次成功返回且与旧快照不同才更新；检索侧既有 `SourceAclFilter` fail-closed 逻辑不变。
+- **记录边界**：未做源端事件级反向探测，权限变化最迟在下一轮全量重拉后生效；ACL 重拉数量复用 `SourceSyncRun` 既有进度字段并通过 `resultSummaryJson.operation=acl_refresh` 与普通同步区分，前端同步历史对 ACL 批次标记「ACL 刷新」并按「总/刷新/未变/失败」展示，普通同步统计口径不变。
+
 ---
 
 ## 12. 风险与权衡
@@ -486,7 +502,7 @@ CREATE TABLE IF NOT EXISTS external_identity_map (
 - `application/datasource/spi/ConnectorDescriptor.java`
 - `application/datasource/ConnectorRegistry.java`（委托 `ExtensionRegistry`）
 - `application/datasource/ConfigField.java` / `Capability.java`
-- `controller/ConnectorController.java`（动态类型与 schema 下拉）
+- `controller/DataSourceController.java`（`GET /rag/data-sources/connectors` 动态类型与 schema 下拉；2026-12-29 代码校准：代码中不存在独立的 `ConnectorController`）
 
 **新增（Python）**
 - `app/worker/sync/base_connector.py`（SyncItem/Acl/SyncCursor/Discovery/SourceIdentity/ConnectorAclError 统一契约）

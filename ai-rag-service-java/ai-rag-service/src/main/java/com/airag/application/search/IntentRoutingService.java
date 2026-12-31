@@ -3,6 +3,7 @@ package com.airag.application.search;
 import com.airag.application.chatbot.websearch.WebSearchFacade;
 import com.airag.application.chatbot.websearch.WebSearchResult;
 import com.airag.common.trace.TraceIdHolder;
+import com.airag.domain.search.service.LlmModelConfigResolver;
 import com.airag.domain.search.vo.SearchHitVO;
 import com.airag.domain.search.vo.SearchIntent;
 import com.airag.framework.auth.service.PermissionHelper;
@@ -42,6 +43,10 @@ public class IntentRoutingService {
 
     private final PythonServiceGateway pythonServiceGateway;
     private final WebSearchFacade webSearchFacade;
+
+    /** LLM 明文配置解析；单测未注入时沿用两参重载，保持既有 mock 契约。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private LlmModelConfigResolver llmModelConfigResolver;
 
     public IntentRoutingService(PythonServiceGateway pythonServiceGateway,
                                 WebSearchFacade webSearchFacade) {
@@ -95,8 +100,10 @@ public class IntentRoutingService {
 
         // 3. LLM 三分类；失败保守回 kb
         try {
-            PythonServiceGateway.IntentRouteResult result =
-                pythonServiceGateway.routeIntent(query, null);
+            PythonServiceGateway.IntentRouteResult result = llmModelConfigResolver == null
+                ? pythonServiceGateway.routeIntent(query, null)
+                : pythonServiceGateway.routeIntent(query, null,
+                    llmModelConfigResolver.resolve(request.getKnowledgeBaseIds()));
             SearchIntent intent = result.getIntent() == null ? SearchIntent.KB : result.getIntent();
             String source = result.isClassified() ? "classified" : "fallback";
             Decision d = apply(request, intent, source, result.getReason());

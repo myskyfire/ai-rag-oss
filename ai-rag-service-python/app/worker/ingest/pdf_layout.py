@@ -305,50 +305,37 @@ def extract_page_text_layout(page, *, fallback_text: str | None = None) -> tuple
     raise NotImplementedError("请改用 extract_page_text_from_bytes")
 
 
-def extract_page_text_from_bytes(
-    raw_bytes: bytes, page_index: int, *, fallback_text: str = ""
+def extract_page_text_from_pdfium(
+    pdf, page_index: int, *, fallback_text: str = ""
 ) -> tuple[str, bool]:
-    """用 pypdfium2 对指定页做版面增强，失败/为空时回退 ``fallback_text``。
-
-    Args:
-        raw_bytes: 原始 PDF 字节。
-        page_index: 0-based 页码。
-        fallback_text: 增强不可用时的原始 extract_text 结果。
-
-    Returns:
-        (text, applied)：applied 为 True 表示增强生效。
-    """
+    """复用已打开的 pypdfium2 PdfDocument 提取单页版面文本（大文件逐页解析避免重复打开）。"""
     if not ENABLE_PDF_LAYOUT:
         return fallback_text, False
     textpage = None
     try:
         import pypdfium2 as pdfium
 
-        pdf = pdfium.PdfDocument(raw_bytes)
-        try:
-            if page_index < 0 or page_index >= len(pdf):
-                return fallback_text, False
-            page = pdf[page_index]
-            textpage = page.get_textpage()
-            chars, width, filtered = _page_chars(textpage, page, pdfium.raw)
-            if not chars:
-                return fallback_text, False
-            heights = [c["y1"] - c["y0"] for c in chars if c["y1"] - c["y0"] > 0]
-            scale = (statistics.median(heights) if heights else 1.0) or 1.0
-            result = _chars_to_layout_markdown(chars, scale, width)
-            if not result.strip():
-                return fallback_text, False
-            # 增强文本若丢失过多内容（相对原始文本），判定不可信，回退
-            if fallback_text and len(result.strip()) < len(fallback_text.strip()) * 0.5:
-                logger.debug("【PDF增强】版面结果过短，回退原始文本 | page=%d", page_index + 1)
-                return fallback_text, False
-            logger.debug(
-                "【PDF增强】版面提取生效 | page=%d | 过滤隐藏字形=%s | 字符数=%d",
-                page_index + 1, filtered, len(result),
-            )
-            return result, True
-        finally:
-            pdf.close()
+        if page_index < 0 or page_index >= len(pdf):
+            return fallback_text, False
+        page = pdf[page_index]
+        textpage = page.get_textpage()
+        chars, width, filtered = _page_chars(textpage, page, pdfium.raw)
+        if not chars:
+            return fallback_text, False
+        heights = [c["y1"] - c["y0"] for c in chars if c["y1"] - c["y0"] > 0]
+        scale = (statistics.median(heights) if heights else 1.0) or 1.0
+        result = _chars_to_layout_markdown(chars, scale, width)
+        if not result.strip():
+            return fallback_text, False
+        # 增强文本若丢失过多内容（相对原始文本），判定不可信，回退
+        if fallback_text and len(result.strip()) < len(fallback_text.strip()) * 0.5:
+            logger.debug("【PDF增强】版面结果过短，回退原始文本 | page=%d", page_index + 1)
+            return fallback_text, False
+        logger.debug(
+            "【PDF增强】版面提取生效 | page=%d | 过滤隐藏字形=%s | 字符数=%d",
+            page_index + 1, filtered, len(result),
+        )
+        return result, True
     except Exception as exc:  # noqa: BLE001 - 增强失败一律回退，不阻断解析
         logger.warning("【PDF增强】版面提取失败，回退原始文本 | page=%d | err=%s", page_index + 1, exc)
         return fallback_text, False
@@ -358,3 +345,29 @@ def extract_page_text_from_bytes(
                 textpage.close()
             except Exception:  # noqa: BLE001
                 pass
+
+
+def extract_page_text_from_source(
+    source, page_index: int, *, fallback_text: str = ""
+) -> tuple[str, bool]:
+    """用 pypdfium2 对指定页做版面增强；source 可为 PDF 字节或文件路径。"""
+    if not ENABLE_PDF_LAYOUT:
+        return fallback_text, False
+    try:
+        import pypdfium2 as pdfium
+
+        pdf = pdfium.PdfDocument(source)
+        try:
+            return extract_page_text_from_pdfium(pdf, page_index, fallback_text=fallback_text)
+        finally:
+            pdf.close()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("【PDF增强】版面提取失败，回退原始文本 | page=%d | err=%s", page_index + 1, exc)
+        return fallback_text, False
+
+
+def extract_page_text_from_bytes(
+    raw_bytes: bytes, page_index: int, *, fallback_text: str = ""
+) -> tuple[str, bool]:
+    """兼容旧调用：原始 PDF 字节 → 单页版面增强。"""
+    return extract_page_text_from_source(raw_bytes, page_index, fallback_text=fallback_text)

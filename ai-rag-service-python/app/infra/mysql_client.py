@@ -1122,6 +1122,84 @@ class MySQLClient:
     async def list_sync_items(self) -> list[dict[str, Any]]:
         return [dict(item) for item in self._item_records.values()]
 
+    # ── 文档级 ACL 周期重拉（快照更新） ────────────────────────────────
+
+    async def list_items_by_source(self, kb_id: Any, source_type: str) -> list[dict[str, Any]]:
+        """按知识库 + 源类型列出尚未删除的文档条目（供 ACL 周期重拉逐文档拉取权限）。
+
+        只回传重拉所需的最小字段：id / source_ref / acl_json（当前快照）。
+        FAQ 不属于文档级 ACL 判定范围，不纳入重拉范围。
+        """
+        await self.initialize()
+        normalized_source_type = (source_type or "").strip().lower()
+        if self._memory_mode:
+            result: list[dict[str, Any]] = []
+            for item in self._item_records.values():
+                if str(item.get("knowledge_type", "document")) != "document":
+                    continue
+                if str(item.get("kb_id")) != str(kb_id):
+                    continue
+                if str(item.get("source_type")) != normalized_source_type:
+                    continue
+                result.append(self._acl_snapshot_row(item))
+            return result
+
+        assert self._pool is not None
+        sql = """
+            SELECT id, source_ref, acl_json
+            FROM kb_item
+            WHERE kb_id = %s AND source_type = %s AND is_deleted = 0 AND knowledge_type = 'document'
+            ORDER BY id
+        """
+        async with self._pool.acquire() as connection:
+            async with connection.cursor(aiomysql.DictCursor) as cursor:
+                await cursor.execute(sql, (kb_id, normalized_source_type))
+                rows = await cursor.fetchall()
+        return [self._acl_snapshot_row(row) for row in rows]
+
+    async def update_item_acl(self, item_id: Any, acl: dict[str, Any]) -> dict[str, Any]:
+        """只更新单个文档的 acl_json 快照，不触碰正文/版本/状态等其它字段。
+
+        失败由调用方在调用前处理：本方法只负责把已确认的新快照落库；
+        落库失败抛异常，由编排器判定为该条目本次重拉失败，保持旧快照不动。
+        返回规范化后的 acl 快照 dict。
+        """
+        await self.initialize()
+        normalized = self._normalize_acl(acl)
+        item_id_str = str(item_id)
+        if self._memory_mode:
+            for record in self._item_records.values():
+                if str(record.get("id")) == item_id_str:
+                    record["acl_json"] = normalized
+                    return dict(normalized)
+            raise KeyError(f"item not found in memory state: {item_id_str}")
+
+        assert self._pool is not None
+        async with self._pool.acquire() as connection:
+            async with connection.cursor(aiomysql.DictCursor) as cursor:
+                await cursor.execute(
+                    "UPDATE kb_item SET acl_json = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s AND is_deleted = 0",
+                    (json.dumps(normalized, ensure_ascii=False), item_id_str),
+                )
+                if cursor.rowcount == 0:
+                    raise KeyError(f"item not found: {item_id_str}")
+        return normalized
+
+    @staticmethod
+    def _acl_snapshot_row(row: dict[str, Any]) -> dict[str, Any]:
+        """把一条记录规整为 ACL 重拉所需的最小快照行（acl_json 统一为 dict）。"""
+        raw = row.get("acl_json")
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except (ValueError, TypeError):
+                raw = None
+        return {
+            "id": str(row.get("id")),
+            "source_ref": row.get("source_ref") or "",
+            "acl_json": MySQLClient._normalize_acl(raw) if not isinstance(raw, dict) else raw,
+        }
+
     # ── 外部身份映射（external_identity_map） ─────────────────────────
 
     async def upsert_external_identities(self, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1513,3 +1591,23 @@ class MySQLClient:
                 )
                 row = await cur.fetchone()
         return row[0] if row else 0
+
+    async def list_active_chunk_ids(self, item_id: str) -> list[str] | None:
+        """列出指定 item 的 active 分块 chunk_id 集合，供集合级一致性巡检。
+
+        内存降级模式无法给出真实数据，返回 None 表示「不可列举」，
+        由调用方回退为计数对比。
+        """
+        await self.initialize()
+        if self._memory_mode:
+            return None
+        assert self._pool is not None
+        async with self._pool.acquire() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "SELECT chunk_id FROM kb_item_chunk "
+                    "WHERE item_id = %s AND status = 'active' AND chunk_id IS NOT NULL",
+                    (int(item_id),),
+                )
+                rows = await cur.fetchall()
+        return [row[0] for row in (rows or []) if row and row[0]]

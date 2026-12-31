@@ -1,5 +1,7 @@
 package com.airag.domain.search.dto;
 
+import com.airag.common.constant.ErrorCodes;
+import com.airag.common.exception.BizException;
 import java.util.List;
 import java.util.Map;
 import jakarta.validation.Valid;
@@ -50,6 +52,9 @@ public class SearchRequest {
 
     /** 是否启用 rerank，默认 true。*/
     private Boolean needRerank;
+
+    /** 是否启用 HyDE 假设文档嵌入；不传时跟随全局开关 rag.search.enable-hyde（默认关闭）。*/
+    private Boolean enableHyde;
 
     /** 向量召回 TopK（覆盖知识库配置） */
     private Integer vectorTopK;
@@ -156,6 +161,9 @@ public class SearchRequest {
 
     public Boolean getNeedRerank() { return needRerank; }
     public void setNeedRerank(Boolean needRerank) { this.needRerank = needRerank; }
+
+    public Boolean getEnableHyde() { return enableHyde; }
+    public void setEnableHyde(Boolean enableHyde) { this.enableHyde = enableHyde; }
 
     public Integer getVectorTopK() { return vectorTopK; }
     public void setVectorTopK(Integer vectorTopK) { this.vectorTopK = vectorTopK; }
@@ -317,6 +325,63 @@ public class SearchRequest {
         public void setChunkLimit(Integer chunkLimit) { this.chunkLimit = chunkLimit; }
         public List<String> getAllowedRelations() { return allowedRelations; }
         public void setAllowedRelations(List<String> allowedRelations) { this.allowedRelations = allowedRelations; }
+
+        /**
+         * 服务层统一参数校验（覆盖 HTTP、ASK、MCP 等非 MVC 校验入口）。
+         * 仅 enabled=true 时要求 sourceNamespace 与 anchorEntityIds 必填并限制范围；
+         * 未启用或不传时严格保持既有检索链路，不产生额外调用。
+         */
+        public void validate() {
+            if (!Boolean.TRUE.equals(enabled)) {
+                return;
+            }
+            if (sourceNamespace == null || sourceNamespace.isBlank()) {
+                throw new BizException(ErrorCodes.BAD_REQUEST,
+                        "relationshipExpansion.sourceNamespace 启用时必填");
+            }
+            if (sourceNamespace.length() > 64) {
+                throw new BizException(ErrorCodes.BAD_REQUEST,
+                        "relationshipExpansion.sourceNamespace 长度不能超过 64");
+            }
+            if (anchorEntityIds == null || anchorEntityIds.isEmpty()) {
+                throw new BizException(ErrorCodes.BAD_REQUEST,
+                        "relationshipExpansion.anchorEntityIds 启用时至少提供一个锚点实体 ID");
+            }
+            if (anchorEntityIds.size() > 20) {
+                throw new BizException(ErrorCodes.BAD_REQUEST,
+                        "relationshipExpansion.anchorEntityIds 最多 20 个");
+            }
+            for (String id : anchorEntityIds) {
+                if (id == null || id.isBlank() || id.length() > 128) {
+                    throw new BizException(ErrorCodes.BAD_REQUEST,
+                            "relationshipExpansion.anchorEntityIds 每个元素长度须为 1~128");
+                }
+            }
+            if (maxHops != null && (maxHops < 1 || maxHops > 2)) {
+                throw new BizException(ErrorCodes.BAD_REQUEST,
+                        "relationshipExpansion.maxHops 须在 1~2 之间");
+            }
+            if (neighborLimit != null && (neighborLimit < 1 || neighborLimit > 200)) {
+                throw new BizException(ErrorCodes.BAD_REQUEST,
+                        "relationshipExpansion.neighborLimit 须在 1~200 之间");
+            }
+            if (chunkLimit != null && (chunkLimit < 1 || chunkLimit > 200)) {
+                throw new BizException(ErrorCodes.BAD_REQUEST,
+                        "relationshipExpansion.chunkLimit 须在 1~200 之间");
+            }
+            if (allowedRelations != null) {
+                if (allowedRelations.size() > 100) {
+                    throw new BizException(ErrorCodes.BAD_REQUEST,
+                            "relationshipExpansion.allowedRelations 最多 100 个");
+                }
+                for (String relation : allowedRelations) {
+                    if (relation == null || relation.isBlank() || relation.length() > 64) {
+                        throw new BizException(ErrorCodes.BAD_REQUEST,
+                                "relationshipExpansion.allowedRelations 每个元素长度须为 1~64");
+                    }
+                }
+            }
+        }
     }
 
     /**

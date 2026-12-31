@@ -4,6 +4,7 @@ import re
 from datetime import datetime
 
 from app.core.config import load_settings
+from app.core.runtime_config import resolve_task_concurrency
 from app.infra.mysql_client import MySQLClient
 from app.infra.redis_client import RedisClient, RedisLockError
 from app.worker.ingest.ingest_dispatcher import IngestDispatcher
@@ -26,9 +27,8 @@ from app.worker.consumer.task_state_machine import TaskStateMachine
 
 logger = logging.getLogger(__name__)
 
-# 与 Java 侧 DynamicConfigCatalogService 共用：页面可配项写在 rag:dynamic-config hash。
-_DYNAMIC_CONFIG_KEY = "rag:dynamic-config"
-_SWITCH_TASK_MAX_CONCURRENT = "task.max-concurrent"
+# 页面可配任务并发项（rag:dynamic-config）统一定义在 app.core.runtime_config，
+# 与 Java 侧 DynamicConfigCatalogService 常量保持一致。
 
 # 强引用集合：防止 fire-and-forget 的跟进任务（reindex 派生的子任务）被 GC 回收。
 _followup_tasks: set[asyncio.Task] = set()
@@ -105,26 +105,20 @@ class TaskConsumer:
             max(1, self._stale_task_timeout_seconds // 3),
         )
 
-    async def _resolve_max_concurrent(self) -> int:
-        """读取当前任务并发度：动态配置优先，回退 .env 的 TASK_MAX_CONCURRENT。
+    async def _resolve_pool_concurrency(self) -> tuple[int, int]:
+        """读取当前任务池并发度：(总并发, 轻量池并发)。
 
-        每次 poll 读一次，因此页面改完无需重启 worker 即可生效（秒级，随下一次轮询）。
-        Redis 未启用/异常/非法值一律回退默认值，不影响任务消费。
+        动态配置优先（页面可改、无需重启），回退 .env 的 max_concurrent_tasks：
+        - task.max-concurrent：总并发（1~16）；
+        - task.light-max-concurrent：轻量池并发（0~16），0 表示自动取总并发一半（至少 1）。
+        Redis 未启用/异常/非法/越界值一律回退默认值，不影响任务消费。
         """
-        raw = await self._redis_client.hget(_DYNAMIC_CONFIG_KEY, _SWITCH_TASK_MAX_CONCURRENT)
-        if raw is None:
-            return self._max_concurrent_tasks
-        try:
-            value = int(str(raw).strip())
-        except (ValueError, TypeError):
-            logger.warning("【任务轮询】动态并发度非法，回退默认 | raw=%s", raw)
-            return self._max_concurrent_tasks
-        if not 1 <= value <= 16:
-            logger.warning("【任务轮询】动态并发度越界(1~16)，回退默认 | raw=%s", raw)
-            return self._max_concurrent_tasks
-        if value != self._max_concurrent_tasks:
-            logger.info("【任务轮询】并发度热更新 | %d → %d", self._max_concurrent_tasks, value)
-        return value
+        return await resolve_task_concurrency(self._max_concurrent_tasks, self._redis_client)
+
+    async def _resolve_max_concurrent(self) -> int:
+        """读取当前任务总并发度（动态配置优先，回退 .env 的 TASK_MAX_CONCURRENT）。"""
+        total, _ = await self._resolve_pool_concurrency()
+        return total
 
     @staticmethod
     def _task_pool(task: TaskRecord) -> str:
@@ -159,10 +153,10 @@ class TaskConsumer:
             logger.info("【任务轮询】无待处理任务")
             return []
 
-        max_concurrent = await self._resolve_max_concurrent()
-        # 三池共享同一个总并发度上限，但每池独立 semaphore；enrich/sync 池上限取
-        # 总并发度的一半（至少 1），保证 ingest 永远是主力、轻量池不会独吞配额。
-        light_limit = max(1, max_concurrent // 2)
+        max_concurrent, light_limit = await self._resolve_pool_concurrency()
+        # 三池共享同一个总并发度上限，但每池独立 semaphore；enrich/sync 池上限由
+        # task.light-max-concurrent 单独控制（0=自动取总并发度的一半，至少 1），
+        # 保证 ingest 永远是主力、轻量池不会独吞配额。
         semaphores = {
             "ingest": asyncio.Semaphore(max_concurrent),
             "enrich": asyncio.Semaphore(light_limit),
@@ -517,6 +511,21 @@ class TaskConsumer:
                 )
             return result
         if task.task_type == TaskType.SYNC:
+            # aclOnly=true 的同步任务是「仅 ACL 周期重拉」：只刷新文档级 ACL 快照，
+            # 不拉取正文、不派生入库/重建跟进任务；fail-closed 语义见 run_acl_refresh。
+            if bool(task.payload.get("aclOnly")):
+                logger.info(
+                    "【任务路由】→ ACL 周期重拉 | task_code=%s | item_id=%s",
+                    task.task_code, task.item_id or "-",
+                )
+                return await self._sync_orchestrator.run_acl_refresh(
+                    {
+                        "task_code": task.task_code,
+                        "task_type": task.task_type.value,
+                        "item_id": task.item_id,
+                        "payload": task.payload,
+                    }
+                )
             logger.info(
                 "【任务路由】→ 数据同步 | task_code=%s | item_id=%s",
                 task.task_code, task.item_id or "-",

@@ -36,15 +36,6 @@ public class CrossSystemProperties implements AppConfigProvider {
     /** JWT 时钟偏差容忍（秒），默认 60 */
     private long jwtClockSkewSeconds = 60;
 
-    /**
-     * 是否保留阶段1简单三段 Token（{systemId}:{externalUserId}:{internalUserId}）。
-     *
-     * <p>标准做法：默认关闭。简单 Token 无需验签，且调用方可自签任意 internalUserId，
-     * 历史上仅允许映射到 admin(0)，构成"白名单内系统即可拿到管理员视线"的万能钥匙。
-     * 仅当存量调用方尚未迁移到 HS256 JWT 时，才显式配置为 true 临时兼容。</p>
-     */
-    private boolean legacySimpleTokenEnabled = false;
-
     /** 短效服务 Token 换取端点是否启用（N1）。默认关闭，需显式开启并配好 client-secret。 */
     private boolean serviceTokenExchangeEnabled = false;
 
@@ -106,14 +97,6 @@ public class CrossSystemProperties implements AppConfigProvider {
 
     public void setJwtClockSkewSeconds(long jwtClockSkewSeconds) {
         this.jwtClockSkewSeconds = jwtClockSkewSeconds;
-    }
-
-    public boolean isLegacySimpleTokenEnabled() {
-        return legacySimpleTokenEnabled;
-    }
-
-    public void setLegacySimpleTokenEnabled(boolean legacySimpleTokenEnabled) {
-        this.legacySimpleTokenEnabled = legacySimpleTokenEnabled;
     }
 
     /**

@@ -25,6 +25,25 @@ public interface ObjectStorage {
     void putObject(String objectKey, byte[] bytes, String contentType);
 
     /**
+     * 流式上传对象（大文件场景，避免整份文件进入 JVM 堆）。
+     *
+     * <p>默认实现回退到字节数组，兼容既有 mock / 只读实现；S3 实现须覆盖以真正流式传输。
+     * 调用方负责关闭入参流。</p>
+     *
+     * @param objectKey   对象路径（存储 key）
+     * @param stream      文件输入流
+     * @param size        文件字节数（-1 表示未知）
+     * @param contentType MIME 类型
+     */
+    default void putObject(String objectKey, InputStream stream, long size, String contentType) {
+        try {
+            putObject(objectKey, stream.readAllBytes(), contentType);
+        } catch (java.io.IOException e) {
+            throw new RuntimeException("Read upload stream failed. objectKey=" + objectKey, e);
+        }
+    }
+
+    /**
      * 下载对象流。调用方负责关闭。
      *
      * @param objectKey 对象路径

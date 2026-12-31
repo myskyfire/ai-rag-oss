@@ -16,7 +16,6 @@ import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
@@ -42,16 +41,6 @@ public class QdrantGateway implements VectorStore {
     private final ModelDomainService modelDomainService;
     private final ApiKeyResolver apiKeyResolver;
 
-    // embedding 配置（不单独建 Properties，直接注入）
-    @Value("${rag.embedding.api-url:}")
-    private String embeddingApiUrl;
-
-    @Value("${rag.embedding.api-key:}")
-    private String embeddingApiKey;
-
-    @Value("${rag.embedding.model:text-embedding-v4}")
-    private String embeddingModel;
-
     public QdrantGateway(QdrantProperties props,
                          @Autowired(required = false) ModelDomainService modelDomainService,
                          @Autowired(required = false) ApiKeyResolver apiKeyResolver) {
@@ -66,60 +55,11 @@ public class QdrantGateway implements VectorStore {
             log.info("[Qdrant] 开关关闭，跳过初始化");
             return;
         }
-        log.info("[Qdrant] 就绪 url={} collection={} dim={} embeddingUrl={} model={}",
-                props.getUrl(), props.getCollection(), props.getVectorSize(),
-                embeddingApiUrl, embeddingModel);
-        ensureCollection();
-    }
-
-    /**
-     * 确保 Qdrant collection 存在，不存在则自动创建。
-     */
-    private void ensureCollection() {
-        String collectionUrl = props.getUrl().replaceAll("/+$", "")
-                + "/collections/" + props.getCollection();
-        try {
-            // 先检查 collection 是否存在
-            HttpRequest getReq = HttpRequest.get(collectionUrl).timeout(props.getTimeoutMs());
-            addApiKeyHeader(getReq);
-            try (HttpResponse resp = getReq.execute()) {
-                if (resp.getStatus() == 200) {
-                    log.info("[Qdrant] collection 已存在: {}", props.getCollection());
-                    return;
-                }
-                // 区分"真不存在"和"服务端异常"
-                if (resp.getStatus() == 404) {
-                    log.info("[Qdrant] collection 不存在，即将自动创建: {} dim={}", props.getCollection(), props.getVectorSize());
-                } else {
-                    log.warn("[Qdrant] GET collection 返回非预期状态: status={} body={}", resp.getStatus(), resp.body());
-                    if (resp.getStatus() >= 500) {
-                        log.error("[Qdrant] 服务端异常，跳过 collection 自动创建（需人工排查 Qdrant 服务状态）");
-                        return;
-                    }
-                }
-            }
-            // 不存在则创建（仅在 GET 返回 404 或可重试的非 5xx 时才走到这里）
-            log.info("[Qdrant] collection 不存在，自动创建: {} dim={}", props.getCollection(), props.getVectorSize());
-            Map<String, Object> createBody = new HashMap<>();
-            Map<String, Object> vectors = new HashMap<>();
-            vectors.put("size", props.getVectorSize());
-            vectors.put("distance", "Cosine");
-            createBody.put("vectors", vectors);
-            HttpRequest putReq = HttpRequest.put(collectionUrl)
-                    .contentType(ContentType.JSON.toString())
-                    .body(JSONUtil.toJsonStr(createBody))
-                    .timeout(props.getTimeoutMs());
-            addApiKeyHeader(putReq);
-            try (HttpResponse resp = putReq.execute()) {
-                if (resp.getStatus() >= 200 && resp.getStatus() < 300) {
-                    log.info("[Qdrant] collection 创建成功: {}", props.getCollection());
-                } else {
-                    log.warn("[Qdrant] collection 创建失败: status={} body={}", resp.getStatus(), resp.body());
-                }
-            }
-        } catch (Exception e) {
-            log.warn("[Qdrant] collection 初始化异常: {}", e.getMessage());
-        }
+        // 向量维度 A 方案：Java 不在启动阶段按固定维度预先创建 collection。
+        // collection 由 Python 首次入库时按知识库所选 Embedding 模型实际向量长度（ensure_dimension）创建，
+        // 维度唯一来源为模型管理页 kb_model.default_dimension，避免 Java/Python 两侧维度打架。
+        log.info("[Qdrant] 就绪 url={} collection={}（collection 由首次入库按实际向量维度自动创建）",
+                props.getUrl(), props.getCollection());
     }
 
     /**
@@ -142,7 +82,7 @@ public class QdrantGateway implements VectorStore {
      * @param topK           最大返回数
      * @param filters        正向过滤条件（业务白名单字段，可为 null）
      * @param exclude        排除过滤条件（业务白名单字段，可为 null）
-     * @param embeddingModel 知识库级 embedding 模型（优先使用，为 null 时回退全局配置）
+     * @param embeddingModel 知识库级 embedding 模型（必填，来自 kb ext_attrs.embeddingModel；不再回退配置）
      * @return 向量召回结果
      */
     @Override
@@ -154,15 +94,11 @@ public class QdrantGateway implements VectorStore {
         }
         // 将中立的业务过滤条件翻译为 Qdrant DSL（must/must_not）
         Map<String, Object> qdrantFilter = buildQdrantFilter(filters, exclude);
-        // 1. 调用 embedding API（优先使用知识库配置的模型）
-        String model = embeddingModel != null && !embeddingModel.isBlank()
-                ? embeddingModel : this.embeddingModel;
-        // 解析 embedding API URL / Key：优先 kb_model 中的配置，回退 @Value 默认
-        String resolvedApiUrl = resolveEmbeddingApiUrl(model);
-        String resolvedApiKey = resolveEmbeddingApiKey(model);
-        List<Float> vector = embed(query, model, resolvedApiUrl, resolvedApiKey);
+        // 1. 调用 embedding API：模型、apiUrl、apiKey 全部来自知识库所选模型对应的 kb_model 记录
+        ModelVO modelVO = requireEmbeddingModel(embeddingModel);
+        List<Float> vector = embed(query, modelVO.getModelCode(), modelVO.getApiUrl(), resolveEmbeddingApiKey(modelVO));
         if (vector == null || vector.isEmpty()) {
-            log.warn("[Qdrant] 查询向量化失败，跳过向量召回");
+            log.warn("[Qdrant] 查询向量化失败（请检查模型 {} 的端点与密钥配置），跳过向量召回", modelVO.getModelCode());
             return Collections.emptyList();
         }
         // 2. 调用 Qdrant search API
@@ -170,7 +106,27 @@ public class QdrantGateway implements VectorStore {
     }
 
     /**
-     * 按 modelCode 从 kb_model 查找 embedding 模型记录。
+     * 按知识库所选 modelCode 从 kb_model 查启用中的 embedding 模型；缺失或端点为空时明确抛错，不做任何配置兜底。
+     */
+    private ModelVO requireEmbeddingModel(String modelCode) {
+        if (modelCode == null || modelCode.isBlank()) {
+            throw new IllegalStateException("向量检索缺少知识库 Embedding 模型配置，请先在知识库配置页选择已启用的 Embedding 模型");
+        }
+        if (modelDomainService == null) {
+            throw new IllegalStateException("模型注册服务不可用，无法解析 Embedding 模型: " + modelCode);
+        }
+        ModelVO modelVO = findEmbeddingModel(modelCode);
+        if (modelVO == null) {
+            throw new IllegalStateException("Embedding 模型不存在或已停用: " + modelCode + "，请到模型管理页检查配置");
+        }
+        if (modelVO.getApiUrl() == null || modelVO.getApiUrl().isBlank()) {
+            throw new IllegalStateException("Embedding 模型 " + modelCode + " 未配置 API 地址（apiUrl），请到模型管理页补齐");
+        }
+        return modelVO;
+    }
+
+    /**
+     * 按 modelCode 从 kb_model 查找启用中的 embedding 模型记录。
      */
     private ModelVO findEmbeddingModel(String modelCode) {
         if (modelDomainService != null && modelCode != null && !modelCode.isBlank()) {
@@ -179,80 +135,46 @@ public class QdrantGateway implements VectorStore {
                     .filter(m -> modelCode.equals(m.getModelCode()))
                     .findFirst().orElse(null);
             } catch (Exception e) {
-                log.debug("[Embedding] 获取 kb_model 模型记录失败，回退默认配置", e);
+                log.warn("[Embedding] 获取 kb_model 模型记录失败: model={} err={}", modelCode, e.getMessage());
             }
         }
         return null;
     }
 
     /**
-     * 解析 embedding API URL：优先 kb_model 中该模型的 apiUrl，回退 @Value 配置。
+     * 解析 embedding API Key：只从 kb_model.apiKeyRef 解密，不回退任何配置文件。
+     * 本地免鉴权模型（如 Ollama）未配置 Key 时返回空串，请求不带 Authorization 头。
      */
-    private String resolveEmbeddingApiUrl(String modelCode) {
-        ModelVO modelVO = findEmbeddingModel(modelCode);
-        if (modelVO != null && modelVO.getApiUrl() != null && !modelVO.getApiUrl().isBlank()) {
-            log.info("[Embedding] 使用 kb_model apiUrl: model={}", modelCode);
-            return modelVO.getApiUrl();
-        }
-        return embeddingApiUrl;
-    }
-
-    /**
-     * 解析 embedding API Key：优先从 kb_model 中该模型的 apiKeyRef 解密，回退 @Value 配置。
-     *
-     * <p>修复点：此前 embedding 查询 URL 从 kb_model 解析，但 Key 始终用全局 @Value，
-     * 当密钥只配置在模型管理页（写 kb_model.api_key_ref）时，查询请求会带空 Key 导致 401。
-     */
-    private String resolveEmbeddingApiKey(String modelCode) {
-        ModelVO modelVO = findEmbeddingModel(modelCode);
+    private String resolveEmbeddingApiKey(ModelVO modelVO) {
         if (modelVO != null && apiKeyResolver != null && modelVO.getApiKeyRef() != null
                 && !modelVO.getApiKeyRef().isBlank()) {
             String resolved = apiKeyResolver.resolve(modelVO.getApiKeyRef());
             if (resolved != null && !resolved.isBlank()) {
-                log.info("[Embedding] 使用 kb_model apiKey: model={}", modelCode);
                 return resolved;
             }
         }
-        return embeddingApiKey;
+        return "";
     }
 
     // ---- embedding ----
 
     /**
-     * 单条查询向量化（OpenAI 兼容 API）。
-     */
-    private List<Float> embed(String text) {
-        String apiUrl = resolveEmbeddingApiUrl(embeddingModel);
-        String apiKey = resolveEmbeddingApiKey(embeddingModel);
-        return embed(text, embeddingModel, apiUrl, apiKey);
-    }
-
-    /**
-     * 单条查询向量化（指定模型，使用模型对应的 apiUrl/apiKey）。
-     */
-    private List<Float> embed(String text, String model) {
-        String apiUrl = resolveEmbeddingApiUrl(model);
-        String apiKey = resolveEmbeddingApiKey(model);
-        return embed(text, model, apiUrl, apiKey);
-    }
-
-    /**
-     * 单条查询向量化（指定模型、API URL 与 API Key）。
+     * 单条查询向量化（OpenAI 兼容 API），端点与密钥全部来自模型记录，空值不再回退配置。
      */
     private List<Float> embed(String text, String model, String apiUrl, String apiKey) {
         try {
             Map<String, Object> body = new HashMap<>();
-            body.put("model", model != null && !model.isBlank() ? model : embeddingModel);
+            body.put("model", model);
             body.put("input", Collections.singletonList(text));
 
-            String resolvedUrl = apiUrl != null && !apiUrl.isBlank() ? apiUrl : embeddingApiUrl;
-            String resolvedKey = apiKey != null && !apiKey.isBlank() ? apiKey : embeddingApiKey;
-            try (HttpResponse resp = HttpRequest.post(resolvedUrl)
+            HttpRequest request = HttpRequest.post(apiUrl)
                     .contentType(ContentType.JSON.toString())
-                    .header("Authorization", "Bearer " + resolvedKey)
                     .body(JSONUtil.toJsonStr(body))
-                    .timeout(props.getTimeoutMs())
-                    .execute()) {
+                    .timeout(props.getTimeoutMs());
+            if (apiKey != null && !apiKey.isBlank()) {
+                request.header("Authorization", "Bearer " + apiKey);
+            }
+            try (HttpResponse resp = request.execute()) {
 
                 if (resp.getStatus() < 200 || resp.getStatus() >= 300) {
                     log.warn("[Embedding] 非 2xx: status={} body={}", resp.getStatus(), resp.body());

@@ -7,10 +7,10 @@ FAQ（Frequently Asked Questions）是**结构化问答对**，跟知识库里�
 | | 文档 (kb_item) | FAQ |
 |------|------|------|
 | 内容形式 | 长文档、PDF、Markdown | 一问一答 |
-| 检索方式 | 语义匹配（搜相似内容） | 精确匹配问题 + 语义兜底 |
+| 检索方式 | 语义匹配（搜相似内容） | 问题精确/包含匹配（直接查 `kb_faq` 表，不走向量召回） |
 | 适用场景 | 设计文档、规范、故障报告 | 客服标准答复、产品使用说明、常见问题 |
 | 入库方式 | 上传文件或手动录入 | 手动录入 Q&A 对 |
-| 版本管理 | 支持版本历史 | 支持版本号 |
+| 版本管理 | 支持版本历史 | 仅存 `versionNo` 字段，不自动留存历史版本 |
 
 ## 2. 什么时候用 FAQ，什么时候用文档
 
@@ -45,27 +45,27 @@ FAQ（Frequently Asked Questions）是**结构化问答对**，跟知识库里�
 | `faqCategory` | FAQ 分类 | "功能咨询"、"故障排查"、"流程指引" |
 | `question` | 问题（主键检索） | "如何申请退货？" |
 | `questionAlias` | 问题别名（多说法匹配） | "怎么退货"、"退货流程"、"return goods" |
+| `negativeQuestions` | 反例问（命中即剔除该条目） | "不支持退货"、"退货例外" |
 | `answer` | 答案正文 | 完整答复 |
 | `answerSteps` | 操作步骤（结构化） | "1. 登录 2. 提交申请 3. 等待审核" |
 
 ## 4. FAQ 检索方式
 
-FAQ 通过 `knowledge_type` 字段与普通文档区分，检索时可选择过滤：
+FAQ 通过 `knowledge_type` 字段与普通文档区分，检索时可通过 `filters.knowledgeTypes` 过滤：
 
 ```json
-POST /rag/search
+POST /ai-rag-service-java/rag/search
 {
   "query": "退货流程",
-  "kbIds": [123456789],
-  "knowledgeTypes": ["faq"]          // 只搜 FAQ
+  "knowledgeBaseIds": [123456789],
+  "filters": { "knowledgeTypes": ["faq"] }
 }
 ```
 
-**注意事项：**
-- FAQ 和文档共享同一检索链路（多路召回 + Rerank）
-- 不存在"FAQ 优先于文档"的机制——两者平等召回，靠 Rerank 排序
-- 如需 FAQ 优先命中，建议检索时先查 FAQ，未命中再查文档（由调用方控制）
-- FAQ 切片采用独立策略 `_chunk_by_faq`，按 Q&A 对分片而非按段落
+**注意事项（2026-12-29 代码校准）：**
+- 手动录入的 FAQ 条目**不进入向量/BM25 多路召回**：`FaqMatchService` 直接按 `question` / `questionAlias` 做精确或包含匹配，命中后并入检索上下文并前置；高置信命中（达到 KB 配置的 `faqPriorityThreshold` 阈值）直接返回 FAQ 标准答案（`answerSource=faq_direct`，跳过 LLM）。
+- **不存在 FAQ 语义向量召回**：FAQ 条目没有独立的问题向量通路；普通文档才走多路召回 + Rerank。
+- `_chunk_by_faq` 是**上传 FAQ 格式文档**时的分块策略（按 Q&A 对分片），与手动录入的 `kb_faq` 条目无关；手动录入条目不参与分块与向量入库。
 
 ## 5. 操作流程
 
@@ -101,7 +101,7 @@ FAQ 管理
 ### 查询过滤
 
 ```
-GET /rag/faqs?kbId=123&productLine=CES&faqCategory=功能咨询
+GET /ai-rag-service-java/rag/faqs?kbId=123&productLine=CES&faqCategory=功能咨询
 ```
 
 三个参数均可选，不传则不限制。
@@ -119,8 +119,9 @@ FAQ 挂在知识库下（通过 `kb_id` 关联），共享同一个权限模型�
 └── ❓ FAQ：保修政策
 ```
 
-检索时，先查 FAQ（精确），再查文档（语义），同一个知识库统一口径。
+检索时，FAQ 精确/包含命中优先出答案，其余与普通文档的语义检索结果一并进入同一知识库上下文（FAQ 命中条目排在前面）。
 
 ## 7. 版本管理
 
-FAQ 支持版本号字段 `version_no`，格式推荐 `v1.0`、`v1.1`。修改 FAQ 内容时建议升级版本号，便于回溯。
+FAQ 表存有版本号字段 `version_no`（格式推荐 `v1.0`、`v1.1`，便于回溯）。
+> 2026-12-29 代码校准：当前创建/更新接口的请求体不接收 `versionNo`，该字段随记录持久化；修改 FAQ 内容时暂不能通过接口升级版本号。

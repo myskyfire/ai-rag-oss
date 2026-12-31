@@ -196,7 +196,8 @@ class KnowledgeMaintenanceTicketServiceTest {
 
         assertTrue(elapsed < 200, "accept 应立即返回，实际耗时=" + elapsed + "ms");
         assertTrue(latch.await(5, java.util.concurrent.TimeUnit.SECONDS));
-        verify(notificationService).send(any());
+        // 通知在 insertIgnore 之后异步发送，使用带超时的 verify 避免时序竞态
+        verify(notificationService, org.mockito.Mockito.timeout(5000)).send(any());
     }
 
     @Test

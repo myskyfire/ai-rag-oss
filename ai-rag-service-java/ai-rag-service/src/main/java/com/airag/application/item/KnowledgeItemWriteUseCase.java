@@ -1,6 +1,8 @@
 package com.airag.application.item;
 
 import com.airag.application.review.LifecycleReviewUseCase;
+import com.airag.common.constant.ErrorCodes;
+import com.airag.common.exception.BizException;
 import com.airag.domain.item.dto.CreateKnowledgeItemCommand;
 import com.airag.domain.item.dto.UpdateKnowledgeItemCommand;
 import com.airag.domain.item.service.KnowledgeItemDomainService;
@@ -66,9 +68,15 @@ public class KnowledgeItemWriteUseCase {
     public void deleteItem(Long itemId) {
         LOGGER.info("【知识条目】删除对象 | itemId={}", itemId);
         if (lifecycleReviewUseCase != null) {
-            // 接入删除审批：团队开审批时先转 pending_delete 待裁决，否则直接删除（入口内部判断）
+            // 接入删除审批：已发布且团队开审批时先转 pending_delete 待裁决，
+            // 未发布态直接删除；拒绝时必须显式抛出，杜绝静默 200 却未删除。
             var result = lifecycleReviewUseCase.requestDelete(itemId);
-            LOGGER.info("【知识条目】删除请求处理完成 | itemId={} | result={}", itemId, result.to());
+            LOGGER.info("【知识条目】删除请求处理完成 | itemId={} | ok={} | to={} | msg={}",
+                    itemId, result.ok(), result.to(), result.message());
+            if (!result.ok()) {
+                throw new BizException(ErrorCodes.BAD_REQUEST,
+                        result.message() == null ? "删除请求被拒绝" : result.message());
+            }
             return;
         }
         knowledgeItemDomainService.deleteItem(itemId);

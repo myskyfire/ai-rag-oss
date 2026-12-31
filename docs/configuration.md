@@ -91,7 +91,7 @@ S3 之所以特殊，是因为要支持替换为外部 MinIO/RustFS/SeaweedFS/AW
 
 | 配置 | 实际存放 | 管理入口 |
 |---|---|---|
-| 知识库级开关（think 模式、GraphRAG、fusionStrategy、metadataSchema、chunk 问题生成） | `kb_config` | 知识库设置页 |
+| 知识库级开关（think 模式、GraphRAG、fusionStrategy、metadataSchema、chunk 问题生成） | `kb_knowledge_base.ext_attrs`（JSON；无独立 `kb_config` 表，2026-12-29 校准） | 知识库设置页 |
 | LLM / Embedding / Rerank 模型注册表与每个模型的 Key | `kb_model` | 系统管理→模型管理 |
 | 联网搜索引擎实例（SearXNG / Tavily / Bing 等）及密钥 | 数据库 | 系统管理→联网搜索 |
 | 用户、团队、角色、成员审批策略 | `sys_user` / `sys_team` 等 | 系统管理→用户/团队 |
@@ -101,8 +101,8 @@ S3 之所以特殊，是因为要支持替换为外部 MinIO/RustFS/SeaweedFS/AW
 
 > 模型配置没有「`.env` 默认端点」这一层：Embedding / Rerank / LLM 的注册表、模型名、
 > API URL 与密钥只存 `kb_model`，由 Web「系统设置 → 模型管理」维护。Java 运行时解析后
-> 随任务 `payload.embeddingConfig` 或接口 `model_params` 下发给 Python（当前 rerank/ask 已下发，
-> route/hyde/multihop 待接线）；Python 启动不读取、也不探活模型端点。上传文档前，
+> 随任务 `payload.embeddingConfig` 或接口 `model_params` 下发给 Python
+> （ocr/rerank/ask/route/hyde/multihop 均已下发）；Python 启动不读取、也不探活模型端点。上传文档前，
 > 前端会校验是否已启用并配置至少 1 个 Embedding 和 1 个 LLM。
 
 ---
@@ -186,8 +186,7 @@ S3_SECRET_KEY=...
 
 - **数据卷不通用**：S3 三后端（MinIO/RustFS/SeaweedFS）磁盘格式不同，切换时不要复用
   `minio-data` 旧卷，需通过 `mc mirror` / `rclone` 做 S3 到 S3 迁移。
-- **向量维度待核对**：Python `config.py` 的 `QDRANT_VECTOR_SIZE` 默认 3072，Java dev
-  profile 默认 1024。两者需与所选 Embedding 模型维度一致；如用 1024 维模型，请在
-  `.env` 显式设置（两服务共用 env_file）。这是既有事项，与本次配置分层改造无关，
-  但统一配置入口后更容易修正。
+- **向量维度（A 方案，2026-12-29 已落地）**：维度唯一来源为模型管理页 `kb_model.defaultDimension`（1~8192 必填）；知识库切换/保存 Embedding 模型时自动同步维度并提示 reindex，连通性测试校验实际维度并告警。Java 不再按 `rag.qdrant.vector-size` / `rag.milvus.vector-size` 预建集合，Python 不再读取 `QDRANT_VECTOR_SIZE` / `MILVUS_VECTOR_SIZE`，集合由 Python 首次入库按实际向量长度创建/校验。
+- **动态配置**：运行期并发/批大小改为页面可改（Redis hash `rag:dynamic-config`）：`task.max-concurrent`（默认 2，1~16）、`task.light-max-concurrent`（默认 0=总并发一半，0~16）、`embedding.batch-size`（默认 16，1~256）、`search.recall.max-pool-size`（默认 32，1~128），以及模型限流与多模态开关项；不再通过 `.env` 调整 `EMBEDDING_BATCH_SIZE`。
+- **源端 ACL 周期全量重拉（连接器）**：不支持事件级反向探测，采用周期全量重拉。`rag.datasource.acl-refresh.enabled`（默认 `true`，环境变量 `RAG_DATASOURCE_ACL_REFRESH_ENABLED`）、`interval-ms`（默认 `300000`，`RAG_DATASOURCE_ACL_REFRESH_INTERVAL_MS`）、`initial-delay-ms`（默认 `30000`，`RAG_DATASOURCE_ACL_REFRESH_INITIAL_DELAY_MS`）、`batch-size`（默认 `50`，`RAG_DATASOURCE_ACL_REFRESH_BATCH_SIZE`）。执行面只回灌 `kb_item.acl_json`，失败保留旧快照 fail-closed，最迟一个周期生效；重拉计数 `refreshedCount/unchangedCount/failedCount` 会映射写入 `SourceSyncRun` 既有进度字段（`updatedCount=refreshedCount`、`syncedCount=refreshedCount+unchangedCount`），前端同步历史以「ACL 刷新」标记展示（见 `docs/connector-abstraction-design.md`）。
 - **`.env` 不要提交**：项目 `.gitignore` 已忽略 `.env`，只提交 `.env.example`。

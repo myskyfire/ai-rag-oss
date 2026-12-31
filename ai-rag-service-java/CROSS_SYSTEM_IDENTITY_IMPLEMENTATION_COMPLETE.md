@@ -4,6 +4,8 @@
 **阶段：Phase 1 - 同账户体系支持**  
 **状态：✅ 完成并可用**
 
+> **2026-12-29 现状校准（覆盖下文历史描述）**：跨系统 Bearer 凭证当前只接受两类——① `sk-rag-` 前缀团队级 API Key（查 `kb_api_key` 实时校验 active/未过期，权限读 DB）；② HS256 JWT 服务 Token（验签 + systemId 白名单）。旧三段式简单 Token（`systemId:externalUserId:internalUserId`，如 `aiops:zhangsan:2`）的兼容代码、`legacy-simple-token-enabled` 配置项、`SsoSyncFilter` 旧跨系统分支已**彻底移除**；下文 Phase 1 阶段记录中的简单串 Token 仅为历史原貌，不再是可用方案。
+
 ---
 
 ## 实现概览
@@ -50,10 +52,10 @@
 - **功能**: 请求入口处的身份认证拦截器
 - **工作流程**:
   - preHandle(): 在请求处理前拦截，解析Authorization header
-  - parseServiceToken(): 解析Bearer Token（格式: systemId:externalUserId:internalUserId）
+  - parseServiceToken(): 解析 Bearer 凭证（`sk-rag-` API Key 或 HS256 JWT；旧三段式简单 Token 已移除）
   - 创建UnifiedIdentity并注入到RequestContext
   - afterCompletion(): 请求完毕后清空身份信息
-- **支持三种身份来源**: 内部登录(Session), 服务Token(Bearer), MCP(网关注入)
+- **支持身份来源**: 内部登录(Session), 跨系统 Bearer（API Key / JWT）, MCP(网关注入)
 
 #### 4. **CrossSystemProperties.java** (90行)（2026-07-03 新增）
 - **位置**: `ai-rag-service-java/ai-rag-framework/src/main/java/com/airag/framework/auth/config/`
@@ -180,18 +182,18 @@
          → internalUserId ✓
 
 跨系统用户流程：
-  第三方系统 → Bearer Token (aiops:zhangsan:2)
+  第三方系统 → Bearer 凭证（sk-rag- API Key，或含 systemId=aiops 声明的 HS256 JWT）
              → CrossSystemAuthInterceptor
-             → CrossSystemProperties.isAllowed("aiops") → 准入校验通过 ✓
+             → API Key 实时查 kb_api_key / JWT 走 CrossSystemProperties.isAllowed("aiops") 准入校验 ✓
              → parseServiceToken() → UnifiedIdentity(cross=true)
              → setCurrentIdentity(identity)
              → PermissionCheckService.getCurrentUserId()
              → UnifiedIdentityProvider.getCurrentIdentity() → cache
              → internalUserId=2 ✓
 
-  第三方系统 → Bearer Token (unknown:x:y)
+  第三方系统 → Bearer 凭证（JWT systemId=unknown / 无效 API Key）
              → CrossSystemAuthInterceptor
-             → CrossSystemProperties.isAllowed("unknown") → 未授权 ✗
+             → JWT: isAllowed("unknown") 未授权 ✗；API Key: 查库未命中/已撤销 ✗
              → 拒绝，日志: "未授权的系统调用：systemId=unknown"
 ```
 
@@ -210,21 +212,21 @@
 - [x] **向后兼容** - 现有内部用户调用不受影响
 - [x] **扩展性** - 设计支持多个第三方系统
 
-### 阶段1的设计约束
+### 阶段1的设计约束（历史记录，现状已演进）
 
 - ✓ 假设同账户体系（internalUserId由第三方系统事先提供）
-- ✓ Token格式简单（systemId:externalUserId:internalUserId）
-- ✓ 系统准入通过配置文件管理（未建立数据库表）
-- ✓ 无Token过期机制（建议每次调用生成新Token）
-- ✓ 无权限细化（Token没有权限限制）
-- ✓ 无实时同步（权限变更不同步到Token）
+- ✗ ~~Token格式简单（systemId:externalUserId:internalUserId）~~：**已移除**，现仅接受 `sk-rag-` API Key / HS256 JWT
+- ✓ 系统准入：JWT 走配置/DB 白名单；API Key 以 `kb_api_key` 表记录为准
+- ✓ JWT 已有过期/签名校验；API Key 支持 `expires_at` 与 revoke，吊销即时生效
+- ✓ 权限细化：API Key 带 capabilities + KB 白名单；JWT 支持 `kb:<id>` scope 收窄
+- ✓ 实时同步：API Key 权限每次调用实时读 DB
 
-### 预留的扩展点 (阶段2+)
+### 已落地的能力（原阶段2+扩展点）
 
-- [ ] JWT Token验证和签名（在parseServiceToken中）
-- [ ] AccountMapping表支持（从数据库查询internalUserId）
-- [ ] Token过期时间管理（在parseServiceToken中）
-- [ ] OAuth Scope限制（在UnifiedIdentity中支持scopes）
+- [x] JWT Token验证和签名（在parseServiceToken中）
+- [x] Token过期时间管理（API Key `expires_at` / JWT exp）
+- [x] OAuth/应用 Scope 限制（API Key capabilities、JWT `kb:<id>`）
+- [ ] AccountMapping表支持（从数据库查询internalUserId，仍未落地）
 - [ ] Webhook权限同步（新增WebhookService）
 - [ ] 分布式权限缓存（接入Redis）
 
@@ -247,8 +249,9 @@ curl -X POST http://localhost:8080/api/rag/search \
 ### 第三方系统调用
 
 ```bash
-# 准备Bearer Token
-token="Bearer system-b:user123:456"
+# 凭证二选一：团队级 API Key（权限实时读 DB），或 HS256 JWT
+token="Bearer sk-rag-xxxxxxxx"
+# 或: token="Bearer <HS256 JWT>"
 
 curl -X POST https://rag.example.com/api/rag/search \
   -H "Content-Type: application/json" \
@@ -261,6 +264,8 @@ curl -X POST https://rag.example.com/api/rag/search \
 #             caller=system-b:User[user123->456], source=system-b]
 # 检索请求 [caller=system-b:User[user123->456], kb=123, isCrossSystem=true]
 ```
+
+> 端口口径：容器内 Java 8080 / Python 8000；本地裸跑（无 profile）Java 与 `python app/main.py` 均为 80。
 
 ---
 
@@ -305,9 +310,9 @@ curl -X POST https://rag.example.com/api/rag/search \
 
 | 措施 | 等级 | 说明 |
 |------|------|------|
-| HTTPS加密 | ⚠️ 必需 | Token在传输层加密 |
-| Token格式 | ⚠️ 简单 | 明文格式，依赖HTTPS |
-| 身份验证 | ⚠️ 基础 | 解析Token中的internalUserId |
+| HTTPS加密 | ⚠️ 必需 | 凭证在传输层加密 |
+| 凭证格式 | ✓ 标准 | `sk-rag-` API Key（仅存哈希）或 HS256 JWT（签名+时效）；旧明文简单串已移除 |
+| 身份验证 | ✓ 完整 | API Key 实时查库校验；JWT 验签 + 白名单 + 声明校验 |
 | 权限检查 | ✓ 完整 | 多层权限检查（ACL + Scope） |
 | 审计日志 | ✓ 完整 | 记录所有跨系统调用 |
 
@@ -315,10 +320,10 @@ curl -X POST https://rag.example.com/api/rag/search \
 
 | 风险 | 等级 | 缓解方案 | 阶段 |
 |------|------|----------|------|
-| Token被窃听 | ⚠️ 高 | 强制HTTPS | 1 |
-| Token伪造 | ⚠️ 高 | JWT签名 | 2 |
-| Token重放 | ⚠️ 中 | Token时间戳 + 过期 | 2 |
-| 权限提升 | ✓ 低 | internalUserId映射验证 | 1 |
+| 凭证被窃听 | ⚠️ 高 | 强制HTTPS | 1 |
+| Token伪造 | ✓ 已缓解 | JWT HS256 验签；API Key 查库比对哈希 | 已落地 |
+| Token重放 | ✓ 已缓解 | JWT 时间戳 + exp；API Key 过期/吊销 | 已落地 |
+| 权限提升 | ✓ 低 | internalUserId/teamId 绑定校验 + Scope 交集 | 1 |
 | 数据泄露 | ✓ 低 | SQL过滤 + 权限检查 | 1 |
 
 ### 建议的防护措施

@@ -8,27 +8,11 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * 跨系统准入配置测试。
  *
- * <p>锁定 N5 安全止血契约：简单三段 Token 默认关闭，消除"白名单内系统
- * 用 sys:any:0 直接拿到 admin(0) 管理员视线"的万能钥匙；显式开启仍可用。</p>
+ * <p>旧的三段式简单 Token（sys:any:0 万能钥匙）兼容开关已彻底移除，仅保留
+ * sk-rag- API Key / HS256 JWT 两类标准凭证；本测试锁定 MCP 强制鉴权等安全基线默认值。</p>
  */
 @DisplayName("跨系统准入配置")
 class CrossSystemPropertiesTest {
-
-    @Test
-    @DisplayName("简单 Token 默认关闭（万能钥匙止血）")
-    void legacySimpleTokenDisabledByDefault() {
-        CrossSystemProperties properties = new CrossSystemProperties();
-        assertFalse(properties.isLegacySimpleTokenEnabled(),
-                "简单三段 Token 必须默认关闭，避免无需验签即可冒充 admin(0)");
-    }
-
-    @Test
-    @DisplayName("显式开启简单 Token 仍兼容存量调用方")
-    void legacySimpleTokenCanBeExplicitlyEnabled() {
-        CrossSystemProperties properties = new CrossSystemProperties();
-        properties.setLegacySimpleTokenEnabled(true);
-        assertTrue(properties.isLegacySimpleTokenEnabled());
-    }
 
     @Test
     @DisplayName("P0: MCP 强制鉴权默认开启（fail-closed 安全基线）")

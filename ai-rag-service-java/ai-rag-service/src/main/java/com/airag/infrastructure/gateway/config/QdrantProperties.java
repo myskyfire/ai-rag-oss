@@ -10,7 +10,6 @@ public class QdrantProperties {
 
     private String url = "http://127.0.0.1:6333";
     private String collection = "rag-chunk";
-    private int vectorSize = 3072;
     private boolean enabled = false;
     private int timeoutMs = 5000;
     /**
@@ -23,9 +22,6 @@ public class QdrantProperties {
 
     public String getCollection() { return collection; }
     public void setCollection(String collection) { this.collection = collection; }
-
-    public int getVectorSize() { return vectorSize; }
-    public void setVectorSize(int vectorSize) { this.vectorSize = vectorSize; }
 
     public boolean isEnabled() { return enabled; }
     public void setEnabled(boolean enabled) { this.enabled = enabled; }

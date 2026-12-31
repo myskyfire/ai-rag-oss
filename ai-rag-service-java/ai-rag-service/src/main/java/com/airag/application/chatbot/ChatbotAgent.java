@@ -306,6 +306,14 @@ public class ChatbotAgent {
      * @param emitter SSE 发射器
      */
     public void executeStream(String sessionId, String userMessage, String userId, Long teamId, String modelCode, SseEmitter emitter) {
+        executeStream(sessionId, userMessage, userId, teamId, modelCode, emitter, null);
+    }
+
+    /**
+     * 执行一次对话流式推理（可携带生产页面开启的关系扩展高级选项；默认 null 关闭）。
+     */
+    public void executeStream(String sessionId, String userMessage, String userId, Long teamId, String modelCode,
+                              SseEmitter emitter, SearchRequest.RelationshipExpansion relationshipExpansion) {
         try {
             currentUserId.set(userId);
             ChatbotTeamContext.set(teamId);
@@ -316,8 +324,9 @@ public class ChatbotAgent {
                 return;
             }
 
-            // 2. 恢复会话槽位
+            // 2. 恢复会话槽位，并附加本次请求的生产页面高级关系扩展配置（不持久化）
             SessionScope scope = SessionScope.fromEntity(session);
+            scope.setRelationshipExpansion(relationshipExpansion);
             sessionScopeHolder.set(scope);
             collectedReferences.set(new ArrayList<>());
             toolCallRoundCounter.set(0);
@@ -588,6 +597,9 @@ public class ChatbotAgent {
         request.setQuery(query);
         request.setKnowledgeBaseIds(kbIds);
         request.setLimit(topK != null ? Math.min(topK, 20) : 8);
+        if (scope != null && scope.getRelationshipExpansion() != null) {
+            request.setRelationshipExpansion(scope.getRelationshipExpansion());
+        }
 
         // 敏感知识隔离
         applySensitivityFilter(request);
@@ -870,6 +882,8 @@ public class ChatbotAgent {
         private List<Long> kbIds;
         private String topic;
         private String searchType;
+        /** 生产页面本次请求开启的关系扩展高级选项（默认 null 关闭，不落库）。 */
+        private SearchRequest.RelationshipExpansion relationshipExpansion;
 
         public static SessionScope fromEntity(ChatSessionEntity session) {
             SessionScope scope = new SessionScope();
@@ -898,5 +912,7 @@ public class ChatbotAgent {
 
         public String getSearchType() { return searchType; }
         public void setSearchType(String searchType) { this.searchType = searchType; }
+        public SearchRequest.RelationshipExpansion getRelationshipExpansion() { return relationshipExpansion; }
+        public void setRelationshipExpansion(SearchRequest.RelationshipExpansion relationshipExpansion) { this.relationshipExpansion = relationshipExpansion; }
     }
 }

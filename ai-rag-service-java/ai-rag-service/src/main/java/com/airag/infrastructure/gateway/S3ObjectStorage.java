@@ -16,7 +16,11 @@ import io.minio.PutObjectArgs;
 import io.minio.RemoveObjectArgs;
 import io.minio.http.Method;
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
@@ -97,6 +101,59 @@ public class S3ObjectStorage implements ObjectStorage {
         }
         throw new RuntimeException("Object upload failed after " + properties.getMaxRetries()
             + " retries. backend=" + target.label() + ", objectKey=" + target.objectKey, lastEx);
+    }
+
+    @Override
+    public void putObject(String objectKey, InputStream stream, long size, String contentType) {
+        Target target = resolveTarget(objectKey);
+        ensureEnabled(target, objectKey);
+        Path spool = null;
+        try {
+            // 重试要求流可重复读，因此先流式落临时磁盘而非 JVM 堆；
+            // 每次重试重新打开临时文件，内存占用与文件大小无关。
+            spool = Files.createTempFile("airag-upload-", ".tmp");
+            try (InputStream input = stream) {
+                Files.copy(input, spool, StandardCopyOption.REPLACE_EXISTING);
+            }
+            long actualSize = Files.size(spool);
+            Exception lastEx = null;
+            for (int attempt = 1; attempt <= properties.getMaxRetries(); attempt++) {
+                try (InputStream in = Files.newInputStream(spool)) {
+                    MinioClient client = client(target);
+                    String bucket = target.bucket;
+                    ensureBucket(client, bucket);
+                    String mime = StrUtil.isBlank(contentType) ? "application/octet-stream" : contentType;
+                    client.putObject(PutObjectArgs.builder()
+                        .bucket(bucket)
+                        .object(target.objectKey)
+                        .stream(in, actualSize, -1)
+                        .contentType(mime)
+                        .build());
+                    LOGGER.info("Uploaded object (stream). backend={}, bucket={}, objectKey={}, size={}",
+                        target.label(), bucket, target.objectKey, actualSize);
+                    return;
+                } catch (Exception exception) {
+                    lastEx = exception;
+                    LOGGER.warn("Stream object upload attempt {}/{} failed. backend={}, objectKey={}, err={}",
+                        attempt, properties.getMaxRetries(), target.label(), target.objectKey, exception.getMessage());
+                    if (attempt < properties.getMaxRetries()) {
+                        backoff(attempt);
+                    }
+                }
+            }
+            throw new RuntimeException("Stream object upload failed after " + properties.getMaxRetries()
+                + " retries. backend=" + target.label() + ", objectKey=" + target.objectKey, lastEx);
+        } catch (IOException e) {
+            throw new RuntimeException("Spool upload stream failed. objectKey=" + objectKey, e);
+        } finally {
+            if (spool != null) {
+                try {
+                    Files.deleteIfExists(spool);
+                } catch (IOException ignored) {
+                    // 临时文件清理失败不影响主流程
+                }
+            }
+        }
     }
 
     @Override

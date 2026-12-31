@@ -94,6 +94,10 @@ class SyncOrchestrator:
                 unchanged_count += 1
             else:
                 updated_count += 1
+            # 文档级增量：内容未变且非全量/强制同步时，跳过 parse/chunk/embed/index 派生任务。
+            # 仍保留 persisted_items 计数口径，以便同步批次报告与历史一致。
+            if disposition == "unchanged" and not force and sync_scope != "full":
+                continue
             # 派生目标版本号；Java 在所有跟进任务成功后切换路由
             target_version = payload.get("targetVersion") or stored_item.get("effective_version", "")
             for followup_type in raw_item.get("followupTaskTypes", ["parse", "chunk", "embed", "index"]):
@@ -153,6 +157,109 @@ class SyncOrchestrator:
             "persistedItems": [self._result_item_reference(item) for item in persisted_items],
             "persistedFaqs": [self._result_faq_reference(item) for item in persisted_faqs],
             "followupTasks": followup_tasks,
+        }
+
+    async def run_acl_refresh(self, task: dict) -> dict:
+        """周期性 ACL 全量重拉：对该数据源已入库文档逐文档重新拉取源端 ACL，只更新 acl 快照。
+
+        与正文同步（run_sync）解耦：
+        - 不拉取/不重写正文、不派生 parse/chunk/embed/index 跟进任务，避免一次权限回灌触发整库重建；
+        - 只覆盖 kb_item.acl_json 快照；身份映射仍走现有 collect_identities 上报链路。
+
+        fail-closed（安全底线）：
+        - 单个文档 ACL 拉取失败（ConnectorAclError / 任意异常）时，保留该条目旧快照，
+          绝不把权限放宽为 inherit/public；旧快照若是 restricted，继续按旧受限名单过滤；
+        - 整批不因单条失败而放宽权限；失败条目计入 failed，下一个周期由调度器再次重拉。
+
+        任务 payload 与普通 SYNC 任务一致，额外以 aclOnly=true 标识为「仅 ACL 重拉」。
+        """
+        payload = task.get("payload", {})
+        source_type = payload.get("sourceType", "")
+        task_code = task.get("task_code", "")
+        logger.info(
+            "【ACL重拉】开始 | task_code=%s | source_type=%s", task_code, source_type,
+        )
+
+        registry = self._registry()
+        # 未注册类型 / 未声明 ACL 能力的源：不进入重拉，避免把无权限语义误写成 inherit。
+        if not registry.contains(source_type):
+            logger.info("【ACL重拉】未注册连接器，跳过 | source_type=%s", source_type)
+            return self._acl_refresh_summary(task_code, source_type, 0, 0, 0, 0, "unregistered")
+        connector = registry.get(source_type)
+        from app.worker.sync.base_connector import ACL, BaseConnector
+
+        if not isinstance(connector, BaseConnector) or not connector.has(ACL):
+            logger.info("【ACL重拉】连接器未声明 ACL 能力，跳过 | source_type=%s", source_type)
+            return self._acl_refresh_summary(task_code, source_type, 0, 0, 0, 0, "no_acl_capability")
+
+        source_config = self._load_source_config(payload, source_type)
+        config = dict(source_config)
+        for key in ("kbId", "sourceRef", "docId", "pageId", "url"):
+            if key in payload and payload[key] not in (None, ""):
+                config.setdefault(key, payload[key])
+        connector.config = config
+        kb_id = config.get("kbId") or payload.get("kbId")
+
+        items = await self._mysql_client.list_items_by_source(kb_id, source_type)
+        total = len(items)
+        refreshed = unchanged = failed = 0
+        refreshed_refs: list[str] = []
+        for item in items:
+            source_ref = item.get("source_ref") or ""
+            existing_acl = item.get("acl_json") or {}
+            try:
+                new_acl = await connector.fetch_acl_or_config(source_ref)
+            except Exception:  # noqa: BLE001 - 单条失败保留旧快照，不放宽、不阻断整批
+                logger.exception(
+                    "【ACL重拉】拉取失败，保留旧快照 | source_type=%s | source_ref=%s",
+                    source_type, source_ref,
+                )
+                failed += 1
+                continue
+
+            new_payload = new_acl.to_payload()
+            if not MySQLClient._acl_changed(existing_acl, new_payload):
+                unchanged += 1
+                continue
+            await self._mysql_client.update_item_acl(item["id"], new_payload)
+            refreshed += 1
+            refreshed_refs.append(source_ref)
+
+        # 身份映射随本次重拉一并刷新；失败只降级为无新身份，不影响 ACL 快照。
+        await self._report_identities(connector, [i.get("source_ref") or "" for i in items])
+
+        logger.info(
+            "【ACL重拉】完成 | task_code=%s | source_type=%s | total=%d | refreshed=%d | unchanged=%d | failed=%d",
+            task_code, source_type, total, refreshed, unchanged, failed,
+        )
+        return self._acl_refresh_summary(
+            task_code, source_type, total, refreshed, unchanged, failed, "completed",
+            refreshed_refs=refreshed_refs,
+        )
+
+    @staticmethod
+    def _acl_refresh_summary(
+        task_code: str,
+        source_type: str,
+        total: int,
+        refreshed: int,
+        unchanged: int,
+        failed: int,
+        phase: str,
+        refreshed_refs: list[str] | None = None,
+    ) -> dict:
+        return {
+            "taskCode": task_code,
+            "taskType": "sync",
+            "operation": "acl_refresh",
+            "schemaVersion": "v1",
+            "phase": phase,
+            "sourceType": source_type,
+            "totalItems": total,
+            "refreshedCount": refreshed,
+            "unchangedCount": unchanged,
+            "failedCount": failed,
+            "refreshedRefs": refreshed_refs or [],
         }
 
     @staticmethod

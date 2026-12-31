@@ -1,5 +1,6 @@
 package com.airag.domain.search.service;
 
+import com.airag.common.trace.TraceIdHolder;
 import com.airag.domain.model.service.ModelDomainService;
 import com.airag.domain.model.vo.ModelVO;
 import com.airag.domain.search.dto.SearchRequest;
@@ -30,8 +31,18 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -124,6 +135,104 @@ public class SearchDomainService {
     @Value("${rag.search.expert.timeout-ms:3000}")
     private long expertTimeoutMs;
 
+    // ── 多路召回并行执行（对应设计文档「并行优先」时延预算）──
+    /** 多路召回并行开关；关闭时退回串行执行，便于灰度回滚对照。 */
+    @Value("${rag.search.recall.parallel.enabled:true}")
+    private boolean parallelRecallEnabled = true;
+    /** 并行召回最大线程数；固定核心线程 + 不排队，耗尽时由调用线程执行，防止并发放大打爆后端。 */
+    @Value("${rag.search.recall.parallel.max-pool-size:32}")
+    private int recallMaxPoolSize = 32;
+    /** 单路召回超时（毫秒）；超时取消该路并降级为空结果。需小于下游客户端超时才有提前释放意义。 */
+    @Value("${rag.search.recall.parallel.timeout-ms:1500}")
+    private long recallTimeoutMs = 1500;
+    /** L2 子问题召回超时（毫秒）；子问题内部还会并行多路召回，需高于单路超时避免误杀。 */
+    @Value("${rag.search.recall.parallel.l2-timeout-ms:3000}")
+    private long l2RecallTimeoutMs = 3000;
+
+    /** 懒加载的有界召回线程池；单测直接 new 时也能工作，不依赖 Spring bean。 */
+    private volatile ThreadPoolExecutor recallExecutor;
+
+    /** 动态配置服务（可选）：页面可实时调整召回线程池大小，单测未注入时回退静态 @Value 配置。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.airag.application.system.DynamicConfigService dynamicConfigService;
+
+    /** 解析当前生效的召回线程池最大线程数：动态配置优先（范围 1~128），否则用静态配置。 */
+    private int resolveRecallMaxPoolSize() {
+        int configured = recallMaxPoolSize;
+        if (dynamicConfigService != null) {
+            int dynamic = dynamicConfigService.getIntSwitch(
+                com.airag.application.system.DynamicConfigCatalogService.SWITCH_SEARCH_RECALL_MAX_POOL_SIZE,
+                recallMaxPoolSize);
+            if (dynamic >= com.airag.application.system.DynamicConfigCatalogService.SEARCH_RECALL_MAX_POOL_SIZE_MIN
+                && dynamic <= com.airag.application.system.DynamicConfigCatalogService.SEARCH_RECALL_MAX_POOL_SIZE_MAX) {
+                configured = dynamic;
+            }
+        }
+        return Math.max(2, configured);
+    }
+
+    private ThreadPoolExecutor recallExecutor() {
+        int targetPoolSize = resolveRecallMaxPoolSize();
+        ThreadPoolExecutor executor = recallExecutor;
+        if (executor != null && !executor.isShutdown()) {
+            if (executor.getMaximumPoolSize() != targetPoolSize) {
+                resizeRecallExecutor(executor, targetPoolSize);
+            }
+            return executor;
+        }
+        synchronized (this) {
+            executor = recallExecutor;
+            if (executor == null || executor.isShutdown()) {
+                AtomicInteger seq = new AtomicInteger();
+                ThreadFactory factory = runnable -> {
+                    Thread thread = new Thread(runnable, "rag-recall-" + seq.incrementAndGet());
+                    thread.setDaemon(true);
+                    return thread;
+                };
+                // core=maxPoolSize 让每次提交都直接建线程（不走 SynchronousQueue.offer 时序分支）；
+                // allowCoreThreadTimeOut 保证空闲 60s 后回收，不会常驻线程。
+                executor = new ThreadPoolExecutor(targetPoolSize, targetPoolSize, 60L, TimeUnit.SECONDS,
+                    new SynchronousQueue<>(), factory,
+                    new ThreadPoolExecutor.CallerRunsPolicy());
+                executor.allowCoreThreadTimeOut(true);
+                recallExecutor = executor;
+            } else if (executor.getMaximumPoolSize() != targetPoolSize) {
+                resizeRecallExecutor(executor, targetPoolSize);
+            }
+        }
+        return executor;
+    }
+
+    /** 线程池动态扩缩容：保持 core == max，遵守 core<=max 约束（扩容先 max 后 core，缩容先 core 后 max）。 */
+    private void resizeRecallExecutor(ThreadPoolExecutor executor, int targetPoolSize) {
+        synchronized (executor) {
+            try {
+                if (executor.getMaximumPoolSize() == targetPoolSize && executor.getCorePoolSize() == targetPoolSize) {
+                    return;
+                }
+                if (targetPoolSize > executor.getMaximumPoolSize()) {
+                    executor.setMaximumPoolSize(targetPoolSize);
+                    executor.setCorePoolSize(targetPoolSize);
+                } else {
+                    executor.setCorePoolSize(targetPoolSize);
+                    executor.setMaximumPoolSize(targetPoolSize);
+                }
+                LOGGER.info("【Java多路召回】并行线程池已动态调整 | size={}", targetPoolSize);
+            } catch (IllegalArgumentException e) {
+                LOGGER.warn("【Java多路召回】并行线程池动态调整失败 | target={} err={}", targetPoolSize, e.getMessage());
+            }
+        }
+    }
+
+    @PreDestroy
+    public void shutdownRecallExecutor() {
+        ThreadPoolExecutor executor = recallExecutor;
+        if (executor != null) {
+            executor.shutdownNow();
+            recallExecutor = null;
+        }
+    }
+
     /** 无状态规则路由器；不注入 bean，避免破坏既有构造签名 */
     private final QueryRouteResolver queryRouteResolver = new QueryRouteResolver();
 
@@ -162,6 +271,10 @@ public class SearchDomainService {
     /** 知识维护信号出口（扩展点）：未注册实现时信号被忽略，检索行为不变。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.airag.domain.search.port.KnowledgeMaintenanceSink knowledgeMaintenanceSink;
+
+    /** LLM 明文配置解析（HyDE / route / multihop）；单测未注入时返回 null 由 Python 保守降级。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private LlmModelConfigResolver llmModelConfigResolver;
 
     /** G3 检索诊断节点：默认关闭，开启后把各阶段只读统计写到 rag.retrieval span。 */
     @org.springframework.beans.factory.annotation.Value("${rag.observability.diagnostics-enabled:false}")
@@ -218,6 +331,9 @@ public class SearchDomainService {
      * @return 检索响应
      */
     public SearchResponse search(SearchRequest request) {
+        if (request.getRelationshipExpansion() != null) {
+            request.getRelationshipExpansion().validate();
+        }
         QueryRouteResolver.Decision decision = resolveDecision(request);
         GenAiSpan span = observability.start("rag.retrieval", "INTERNAL", null)
             .attr("gen_ai.operation.name", "retrieval")
@@ -271,7 +387,8 @@ public class SearchDomainService {
         if (enableRouter) {
             long r0 = System.currentTimeMillis();
             try {
-                PythonServiceGateway.RouteResult route = pythonServiceGateway.routeQuery(request.getQuery());
+                PythonServiceGateway.RouteResult route = pythonServiceGateway.routeQuery(
+                        request.getQuery(), resolveLlmModelConfig(request.getKnowledgeBaseIds()));
                 if (route.isDirect()) {
                     LOGGER.info("【查询路由】direct 跳过检索 | query={} | reason={}",
                             request.getQuery(), route.getReason());
@@ -292,9 +409,10 @@ public class SearchDomainService {
         String embeddingQuery = resolveEmbeddingQuery(request, effectiveQuery);
         tRewrite = System.currentTimeMillis() - r1;
         // HyDE（可选开关）：LLM 生成假设文档替代 query 做向量检索，失败回退原 query
-        if (enableHyde) {
+        if (isHydeEnabled(request)) {
             long h0 = System.currentTimeMillis();
-            String hydeDoc = pythonServiceGateway.hyde(effectiveQuery);
+            Map<String, Object> llmConfig = resolveLlmModelConfig(request.getKnowledgeBaseIds());
+            String hydeDoc = pythonServiceGateway.hyde(effectiveQuery, llmConfig);
             if (hydeDoc != null && !hydeDoc.isBlank()) {
                 LOGGER.info("【HyDE】使用假设文档做向量检索 | len={}", hydeDoc.length());
                 embeddingQuery = hydeDoc;
@@ -387,7 +505,7 @@ public class SearchDomainService {
                 || (request.getExclude() != null && !request.getExclude().isEmpty());
         if (enableMultihop && !hasFiltersOrExclude && !hasItemScope && kbIds != null && !kbIds.isEmpty()
                 && isGraphEnabledForKbs(kbIds)
-                && pythonServiceGateway.isMultiHop(effectiveQuery)) {
+                && pythonServiceGateway.isMultiHop(effectiveQuery, resolveLlmModelConfig(kbIds))) {
             hits = appendSubgraphCandidates(hits, effectiveQuery, kbIds, topK);
         }
 
@@ -599,10 +717,10 @@ public class SearchDomainService {
     // ---- 阶段 1：查询分档增强 ----
 
     /**
-     * L2 agentic 多跳：把显式并列问句拆成 2-3 个子问题，逐轮召回后做 RRF 融合。
+     * L2 agentic 多跳：把显式并列问句拆成 2-3 个子问题，并行召回后按子问题顺序做 RRF 融合。
      *
-     * <p>硬约束：最多 {@code maxRoutingSubQueries} 轮；连续 2 轮没有带来新 chunk 即停；
-     * 任一轮失败则保留已融合证据并退出（fail-safe，不把多跳增强变成查询故障）。</p>
+     * <p>硬约束：最多 {@code maxRoutingSubQueries} 个子问题；每个子问题独立超时/异常隔离，
+     * 失败降级为空结果，不把多跳增强变成查询故障（fail-safe）。</p>
      */
     private List<SearchHitVO> expandByAgenticSubQueries(SearchRequest request,
                                                          List<SearchHitVO> baseline,
@@ -622,33 +740,34 @@ public class SearchDomainService {
         for (SearchHitVO hit : baseline) {
             seen.add(hitKey(hit));
         }
-        int staleRounds = 0;
         int budget = Math.min(Math.max(0, maxRoutingSubQueries), decision.subQueries().size());
+        List<RecallTask> tasks = new ArrayList<>(budget);
         for (int i = 0; i < budget; i++) {
             String subQuery = decision.subQueries().get(i);
-            try {
-                List<SearchHitVO> subHits = multiRecallInJava(subQuery, subQuery, kbIds,
-                        request.getItemIds(), searchMode, topK, request.getFilters(), request.getExclude(),
-                        intentPreset, wVector, wBm25, wTitle, wEntity, wTag, mhBonus, request.getFusionStrategy());
+            tasks.add(new RecallTask("sub-" + i, "L2子问题" + (i + 1), () ->
+                multiRecallInJava(subQuery, subQuery, kbIds,
+                    request.getItemIds(), searchMode, topK, request.getFilters(), request.getExclude(),
+                    intentPreset, wVector, wBm25, wTitle, wEntity, wTag, mhBonus, request.getFusionStrategy())));
+        }
+        if (budget > 0) {
+            // 所有子问题一次性提交，按声明顺序归位后与基线一起做 RRF 融合；
+            // 复用多路召回的有界线程池、单路超时与异常隔离，避免逐个子问题串行累加时延。
+            Map<String, List<SearchHitVO>> subResults = runRecallTasks(tasks, l2RecallTimeoutMs);
+            int totalAdded = 0;
+            for (int i = 0; i < budget; i++) {
+                List<SearchHitVO> subHits = subResults.getOrDefault("sub-" + i, Collections.emptyList());
                 int added = 0;
                 for (SearchHitVO hit : subHits) {
                     if (seen.add(hitKey(hit))) {
                         added++;
                     }
                 }
+                totalAdded += added;
                 rounds.add(subHits);
-                staleRounds = added == 0 ? staleRounds + 1 : 0;
                 LOGGER.info("【分档路由】L2 子问题召回 | round={}/{} | sub={} | hits={} | new={}",
-                        i + 1, budget, subQuery, subHits.size(), added);
-                if (staleRounds >= 2) {
-                    LOGGER.info("【分档路由】连续 2 轮无新证据，提前停止 | query={} | round={}",
-                            request.getQuery(), i + 1);
-                    break;
-                }
-            } catch (RuntimeException e) {
-                LOGGER.warn("【分档路由】L2 子问题召回失败，保留已融合证据 | sub={}", subQuery, e);
-                break;
+                        i + 1, budget, decision.subQueries().get(i), subHits.size(), added);
             }
+            LOGGER.info("【分档路由】L2 子问题并行召回完成 | rounds={} | new={}", budget, totalAdded);
         }
         return rrfMerge(rounds, Math.max(topK * 2, 12));
     }
@@ -1048,8 +1167,9 @@ public class SearchDomainService {
                 effectiveQuery, recheckedQuery, originalHits.size());
         // 延续 HyDE 语义：二次检索同样用假设文档做 embedding，避免召回质量倒退
         String recheckedEmbeddingQuery = recheckedQuery;
-        if (enableHyde) {
-            String hydeDoc = pythonServiceGateway.hyde(recheckedQuery);
+        if (isHydeEnabled(request)) {
+            Map<String, Object> llmConfig = resolveLlmModelConfig(kbIds);
+            String hydeDoc = pythonServiceGateway.hyde(recheckedQuery, llmConfig);
             if (hydeDoc != null && !hydeDoc.isBlank()) {
                 recheckedEmbeddingQuery = hydeDoc;
             }
@@ -1368,78 +1488,181 @@ public class SearchDomainService {
         List<SearchHitVO> entityHits = Collections.emptyList();
         List<SearchHitVO> tagHits = Collections.emptyList();
 
+        // 五路互不依赖：打包为独立任务并行执行，总耗时由最慢一路决定而非求和。
+        // 每路异常/超时均降级为空结果，不阻断其余路与融合；关闭并行开关时退回顺序执行。
+        List<RecallTask> tasks = new ArrayList<>(5);
+
         // 向量召回 (vector / hybrid) — 使用 enhanced_query 做 embedding 以提升召回覆盖面
         if ("vector".equalsIgnoreCase(searchMode) || "hybrid".equalsIgnoreCase(searchMode)) {
-            try {
+            tasks.add(new RecallTask("vector", "向量", () -> {
                 // 从知识库配置读取 embedding 模型（设计依据：ext_attrs.embeddingModel）
                 String kbEmbeddingModel = resolveEmbeddingModel(kbIds);
-                vectorHits = vectorStore.vectorSearch(embeddingQuery, kbIds, itemIds, vTopK, filters, exclude, kbEmbeddingModel);
-                LOGGER.info("【Java多路召回】向量召回完成 | embeddingQuery={} | 命中={}", embeddingQuery, vectorHits.size());
-            } catch (Exception e) {
-                LOGGER.warn("【Java多路召回】向量召回失败，跳过", e);
-            }
+                List<SearchHitVO> hits = vectorStore.vectorSearch(
+                    embeddingQuery, kbIds, itemIds, vTopK, filters, exclude, kbEmbeddingModel);
+                LOGGER.info("【Java多路召回】向量召回完成 | embeddingQuery={} | 命中={}", embeddingQuery, hits.size());
+                return hits;
+            }));
         }
 
         // BM25 召回 (keyword / hybrid)
         if ("keyword".equalsIgnoreCase(searchMode) || "hybrid".equalsIgnoreCase(searchMode)) {
-            try {
+            tasks.add(new RecallTask("bm25", "BM25", () -> {
                 // 词法检索走 LexicalStore 端口；此处为 keyword 单一快速路径的重载调用
-                bm25Hits = lexicalStore.searchByQuery(query, kbIds, itemIds, bTopK, opensearchFilter);
-                LOGGER.info("【Java多路召回】BM25召回完成 | 命中={}", bm25Hits.size());
-            } catch (Exception e) {
-                LOGGER.warn("【Java多路召回】BM25召回失败，跳过", e);
-            }
+                List<SearchHitVO> hits = lexicalStore.searchByQuery(query, kbIds, itemIds, bTopK, opensearchFilter);
+                LOGGER.info("【Java多路召回】BM25召回完成 | 命中={}", hits.size());
+                return hits;
+            }));
         }
 
         // 标题召回 (title_tag / hybrid)
         if ("title_tag".equalsIgnoreCase(searchMode) || "hybrid".equalsIgnoreCase(searchMode)) {
-            try {
-                titleHits = lexicalStore.searchByTitle(query, kbIds, itemIds, tTopK, opensearchFilter);
-                LOGGER.info("【Java多路召回】标题召回完成 | 命中={}", titleHits.size());
-            } catch (Exception e) {
-                LOGGER.warn("【Java多路召回】标题召回失败，跳过", e);
-            }
+            tasks.add(new RecallTask("title", "标题", () -> {
+                List<SearchHitVO> hits = lexicalStore.searchByTitle(query, kbIds, itemIds, tTopK, opensearchFilter);
+                LOGGER.info("【Java多路召回】标题召回完成 | 命中={}", hits.size());
+                return hits;
+            }));
         }
 
         // 实体锚定召回 (仅 hybrid 模式) — 通过 Neo4j 检索与 query 中实体关联的分块
         // 图谱关闭时短路：不调用 /graph/entity_search，避免无谓的实体抽取 LLM 与请求开销。
-        if ("hybrid".equalsIgnoreCase(searchMode) && isGraphEnabledForKbs(kbIds)) {
-            try {
+        // 存在 filters/exclude 时同样短路：Neo4j 实体检索接口不支持元数据过滤，
+        // 与多跳子图一致禁用该路，避免把本应被过滤的内容混入结果，同时省掉最慢一路的开销。
+        boolean hasFiltersOrExclude = (filters != null && !filters.isEmpty())
+                || (exclude != null && !exclude.isEmpty());
+        if ("hybrid".equalsIgnoreCase(searchMode) && !hasFiltersOrExclude && isGraphEnabledForKbs(kbIds)) {
+            tasks.add(new RecallTask("entity", "实体锚定", () -> {
                 List<String> kbStrIds = kbIds.stream().map(String::valueOf).collect(Collectors.toList());
                 List<String> entityNames = extractEntityNames(query);
-                if (!entityNames.isEmpty()) {
-                    entityHits = pythonServiceGateway.graphEntitySearch(kbStrIds, entityNames, eTopK);
-                    entityHits = filterByItemIds(entityHits, itemIds);
-                    LOGGER.info("【Java多路召回】实体锚定召回完成 | entities={} | 命中={}", entityNames, entityHits.size());
-                    if (entityHits.isEmpty()) {
-                        LOGGER.warn(
-                            "【Java多路召回】实体锚定召回 hits=0 | query={} | kbIds={} | entityCandidates={}",
-                            query, kbStrIds, entityNames
-                        );
-                    }
-                } else {
+                if (entityNames.isEmpty()) {
                     LOGGER.debug("【Java多路召回】实体锚定跳过（query 中未提取到实体候选词）| query={}", query);
+                    return Collections.<SearchHitVO>emptyList();
                 }
-            } catch (Exception e) {
-                LOGGER.warn("【Java多路召回】实体锚定召回失败，跳过", e);
-            }
+                List<SearchHitVO> hits = filterByItemIds(
+                    pythonServiceGateway.graphEntitySearch(kbStrIds, entityNames, eTopK), itemIds);
+                LOGGER.info("【Java多路召回】实体锚定召回完成 | entities={} | 命中={}", entityNames, hits.size());
+                if (hits.isEmpty()) {
+                    LOGGER.warn(
+                        "【Java多路召回】实体锚定召回 hits=0 | query={} | kbIds={} | entityCandidates={}",
+                        query, kbStrIds, entityNames
+                    );
+                }
+                return hits;
+            }));
         }
 
         // 标签召回 (title_tag / hybrid) — §3.9.6 独立标签召回管道
         if ("title_tag".equalsIgnoreCase(searchMode) || "hybrid".equalsIgnoreCase(searchMode)) {
-            try {
-                tagHits = lexicalStore.searchByTags(query, kbIds, itemIds, tagTopK, opensearchFilter);
-                LOGGER.info("【Java多路召回】标签召回完成 | 命中={}", tagHits.size());
-            } catch (Exception e) {
-                LOGGER.warn("【Java多路召回】标签召回失败，跳过", e);
-            }
+            tasks.add(new RecallTask("tag", "标签", () -> {
+                List<SearchHitVO> hits = lexicalStore.searchByTags(query, kbIds, itemIds, tagTopK, opensearchFilter);
+                LOGGER.info("【Java多路召回】标签召回完成 | 命中={}", hits.size());
+                return hits;
+            }));
         }
+
+        Map<String, List<SearchHitVO>> hitsByName = runRecallTasks(tasks);
+        vectorHits = hitsByName.getOrDefault("vector", Collections.emptyList());
+        bm25Hits = hitsByName.getOrDefault("bm25", Collections.emptyList());
+        titleHits = hitsByName.getOrDefault("title", Collections.emptyList());
+        entityHits = hitsByName.getOrDefault("entity", Collections.emptyList());
+        tagHits = hitsByName.getOrDefault("tag", Collections.emptyList());
 
         // 融合：默认归一化加权；显式 rrf 时按排名融合（免疫跨路分数尺度差异）
         if ("rrf".equalsIgnoreCase(fusionStrategy)) {
             return mergeByRrf(vectorHits, bm25Hits, titleHits, entityHits, tagHits, topK);
         }
         return mergeAndRank(vectorHits, bm25Hits, titleHits, entityHits, tagHits, topK, wVector, wBm25, wTitle, wEntity, wTag, mhBonus);
+    }
+
+    /** 单路召回任务：key 用于结果归位，label 用于日志。 */
+    record RecallTask(String key, String label, Supplier<List<SearchHitVO>> supplier) {}
+
+    /**
+     * 执行多路召回任务。并行时所有路同时提交，按固定顺序等待归位；
+     * 单路异常/超时降级为空结果，保证融合输入恒定且任一路故障不拖垮整次检索。
+     */
+    Map<String, List<SearchHitVO>> runRecallTasks(List<RecallTask> tasks) {
+        return runRecallTasks(tasks, recallTimeoutMs);
+    }
+
+    /** 与 {@link #runRecallTasks(List)} 相同，但允许调用方指定独立单路超时（如 L2 子问题）。 */
+    Map<String, List<SearchHitVO>> runRecallTasks(List<RecallTask> tasks, long timeoutMs) {
+        Map<String, List<SearchHitVO>> hitsByName = new LinkedHashMap<>();
+        if (tasks.isEmpty()) {
+            return hitsByName;
+        }
+        if (!parallelRecallEnabled) {
+            for (RecallTask task : tasks) {
+                hitsByName.put(task.key(), invokeRecallTask(task));
+            }
+            return hitsByName;
+        }
+        ThreadPoolExecutor executor = recallExecutor();
+        Thread caller = Thread.currentThread();
+        String traceId = TraceIdHolder.getOrCreate();
+        List<Map.Entry<RecallTask, Future<List<SearchHitVO>>>> pending = new ArrayList<>(tasks.size());
+        for (RecallTask task : tasks) {
+            Future<List<SearchHitVO>> future = executor.submit(() -> {
+                // CallerRunsPolicy 可能在调用线程直接执行，不能清掉调用方的 ThreadLocal
+                boolean workerThread = Thread.currentThread() != caller;
+                if (workerThread) {
+                    TraceIdHolder.set(traceId);
+                }
+                try {
+                    return invokeRecallTask(task);
+                } finally {
+                    if (workerThread) {
+                        TraceIdHolder.clear();
+                        // Future.cancel(true) 留下的中断标志不能带给池中的下一个任务
+                        Thread.interrupted();
+                    }
+                }
+            });
+            pending.add(Map.entry(task, future));
+        }
+        for (Map.Entry<RecallTask, Future<List<SearchHitVO>>> entry : pending) {
+            hitsByName.put(entry.getKey().key(), awaitRecallResult(entry.getKey(), entry.getValue(), timeoutMs));
+        }
+        return hitsByName;
+    }
+
+    List<SearchHitVO> invokeRecallTask(RecallTask task) {
+        try {
+            List<SearchHitVO> hits = task.supplier().get();
+            return hits == null ? Collections.emptyList() : hits;
+        } catch (Exception e) {
+            if (Thread.currentThread().isInterrupted()) {
+                LOGGER.debug("【Java多路召回】{}召回已取消（超时/中断）| traceId={}",
+                    task.label(), TraceIdHolder.getOrCreate());
+            } else {
+                LOGGER.warn("【Java多路召回】{}召回失败，跳过 | traceId={}",
+                    task.label(), TraceIdHolder.getOrCreate(), e);
+            }
+            return Collections.emptyList();
+        }
+    }
+
+    List<SearchHitVO> awaitRecallResult(RecallTask task, Future<List<SearchHitVO>> future) {
+        return awaitRecallResult(task, future, recallTimeoutMs);
+    }
+
+    List<SearchHitVO> awaitRecallResult(RecallTask task, Future<List<SearchHitVO>> future, long timeoutMs) {
+        try {
+            List<SearchHitVO> hits = future.get(timeoutMs, TimeUnit.MILLISECONDS);
+            return hits == null ? Collections.emptyList() : hits;
+        } catch (TimeoutException e) {
+            future.cancel(true);
+            LOGGER.warn("【Java多路召回】{}召回超时，降级跳过 | timeout={}ms | traceId={}",
+                task.label(), timeoutMs, TraceIdHolder.getOrCreate());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            future.cancel(true);
+            LOGGER.warn("【Java多路召回】{}召回被中断，降级跳过 | traceId={}",
+                task.label(), TraceIdHolder.getOrCreate());
+        } catch (ExecutionException e) {
+            LOGGER.warn("【Java多路召回】{}召回异常，降级跳过 | traceId={}",
+                task.label(), TraceIdHolder.getOrCreate(), e.getCause());
+        }
+        return Collections.emptyList();
     }
 
     /**
@@ -1766,6 +1989,17 @@ public class SearchDomainService {
         }
     }
 
+    /** HyDE 生效判定：请求级显式覆盖优先，未传时跟随全局配置（默认关闭）。 */
+    private boolean isHydeEnabled(SearchRequest request) {
+        return request != null && request.getEnableHyde() != null
+                ? request.getEnableHyde() : enableHyde;
+    }
+
+    /** 下发给 Python 增强接口的 LLM 配置；解析组件缺失或模型未配置时返回 null（保守降级）。 */
+    private Map<String, Object> resolveLlmModelConfig(List<Long> kbIds) {
+        return llmModelConfigResolver == null ? null : llmModelConfigResolver.resolve(kbIds);
+    }
+
     // ---- P1 新增：参数验证与转换 ----
 
     // ---- v1.3 新增：filters + exclude 合并翻译（OpenSearch 一路） ----
@@ -1933,6 +2167,16 @@ public class SearchDomainService {
                             }
                         }, isAsc);
                 continue;
+            } else if ("verified".equals(sortField) || "referenceCount".equals(sortField)) {
+                // ext_attrs 标准键排序：verified 布尔标记 / referenceCount 数值；缺失按 0
+                final String attrKey = sortField;
+                final boolean isFlag = "verified".equals(attrKey);
+                sorted = ExtAttrSortSupport.sortByExtAttr(sorted, this::loadExtAttrsSafely,
+                        json -> isFlag
+                                ? ExtAttrSortSupport.readFlag(json, attrKey)
+                                : ExtAttrSortSupport.readNumber(json, attrKey),
+                        isAsc);
+                continue;
             } else if ("createdAt".equals(sortField) || "updatedAt".equals(sortField)) {
                 // 暂不处理时间排序（需从数据库查询）
                 LOGGER.debug("【搜索排序】暂不支持时间字段排序");
@@ -1958,6 +2202,16 @@ public class SearchDomainService {
         }
 
         return sorted;
+    }
+
+    /** 读取 item 的 ext_attrs JSON，异常时返回 null（排序退化为按 0 处理）。 */
+    private String loadExtAttrsSafely(Long itemId) {
+        try {
+            return knowledgeItemRepository.findExtAttrs(itemId);
+        } catch (Exception e) {
+            LOGGER.debug("【搜索排序】读取 ext_attrs 失败 | itemId={} | err={}", itemId, e.getMessage());
+            return null;
+        }
     }
 
     /**
@@ -2497,8 +2751,14 @@ public class SearchDomainService {
                 Integer chunkNo = hit.getChunkNo();
                 if (itemId == null || chunkNo == null) continue;
 
+                // 上下文展开必须锁定命中块所属版本，避免同一文档多版本共存时把历史版本
+                // 的相邻/同节分片拼进当前答案（蓝绿切换期间同样保持版本内自洽）。
+                Integer versionNo = hit.getVersionNo();
                 // 取命中块自身，获取权威 sectionTitle（以 DB 为准，不依赖 VO 映射）
-                ItemChunkEntity hitChunk = knowledgeItemRepository.findChunkByItemIdAndChunkNo(itemId, chunkNo);
+                ItemChunkEntity hitChunk = knowledgeItemRepository.findChunkByItemIdAndChunkNo(itemId, chunkNo, versionNo);
+                if (versionNo == null && hitChunk != null) {
+                    versionNo = hitChunk.getVersionNo();
+                }
                 String sectionTitle = (hitChunk != null) ? hitChunk.getSectionTitle() : null;
 
                 List<ItemChunkEntity> windowChunks;
@@ -2507,7 +2767,7 @@ public class SearchDomainService {
                 if (sectionTitle != null && !sectionTitle.isBlank()) {
                     // v1.7.1: 同节展开 —— 取同一 sectionTitle 的全部 chunk（语义完整的小节）
                     List<ItemChunkEntity> sectionChunks =
-                            knowledgeItemRepository.listChunksByItemIdAndSectionTitle(itemId, sectionTitle);
+                            knowledgeItemRepository.listChunksByItemIdAndSectionTitle(itemId, sectionTitle, versionNo);
                     if (sectionChunks != null && !sectionChunks.isEmpty()
                             && sectionChunks.size() <= MAX_SECTION_CHUNKS) {
                         windowChunks = sectionChunks;
@@ -2526,7 +2786,7 @@ public class SearchDomainService {
                     int fromChunkNo = Math.max(1, chunkNo - window);
                     int toChunkNo = chunkNo + window;
                     windowChunks = knowledgeItemRepository
-                            .listChunksByItemIdAndChunkNoRange(itemId, fromChunkNo, toChunkNo);
+                            .listChunksByItemIdAndChunkNoRange(itemId, fromChunkNo, toChunkNo, versionNo);
                     expansionMode = "chunkNo";
                 }
 
@@ -2553,6 +2813,7 @@ public class SearchDomainService {
                 Map<String, Object> ctxInfo = new LinkedHashMap<>();
                 ctxInfo.put("contextWindow", window);
                 ctxInfo.put("expansionMode", expansionMode);
+                if (versionNo != null) ctxInfo.put("versionNo", versionNo);
                 if (sectionTitle != null) ctxInfo.put("sectionTitle", sectionTitle);
                 ctxInfo.put("returnedChunks", windowChunks.size());
                 ctxInfo.put("matchedChunkNo", chunkNo);

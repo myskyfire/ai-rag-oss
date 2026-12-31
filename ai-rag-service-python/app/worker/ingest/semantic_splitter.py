@@ -14,6 +14,8 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
+from app.worker.ingest.vision_ocr import normalize_chat_url
+
 logger = logging.getLogger(__name__)
 
 
@@ -44,9 +46,9 @@ class SemanticSplitter:
 
     使用方式::
 
-        splitter = SemanticSplitter(llm_endpoint="http://...", llm_model="claude-haiku-4-5")
-        boundaries = splitter.detect_boundaries(paragraphs)
-        # boundaries 是段落索引列表，在这些位置之后切分
+        splitter = SemanticSplitter(llm_endpoint="https://.../v1", llm_model="...")
+        result = await splitter.detect_boundaries(paragraphs)
+        # result.boundaries 是段落索引列表，在这些位置之后切分
     """
 
     # 合并超短段落的阈值（字符数）
@@ -82,7 +84,7 @@ class SemanticSplitter:
         """判断是否值得启用语义切分。"""
         return len(paragraphs) >= self._MIN_PARAGRAPHS_FOR_SEMANTIC
 
-    def detect_boundaries(self, paragraphs: list[str]) -> SemanticSplitResult:
+    async def detect_boundaries(self, paragraphs: list[str]) -> SemanticSplitResult:
         """检测段落间的语义边界。
 
         Args:
@@ -142,11 +144,9 @@ class SemanticSplitter:
         for batch_start in range(0, len(candidates), self.batch_size):
             batch = candidates[batch_start : batch_start + self.batch_size]
             try:
-                batch_decisions = asyncio.get_event_loop().run_until_complete(
-                    asyncio.wait_for(
-                        self._call_llm_batch(batch),
-                        timeout=self.timeout_ms / 1000.0,
-                    )
+                batch_decisions = await asyncio.wait_for(
+                    self._call_llm_batch(batch),
+                    timeout=self.timeout_ms / 1000.0,
                 )
                 all_decisions.extend(batch_decisions)
             except asyncio.TimeoutError:
@@ -286,7 +286,7 @@ class SemanticSplitter:
 
         使用 OpenAI 兼容的 chat completions API。
         """
-        import aiohttp
+        import httpx
 
         prompt = self._build_batch_prompt(candidates)
 
@@ -303,18 +303,15 @@ class SemanticSplitter:
             "temperature": 0.0,
         }
 
-        async with aiohttp.ClientSession() as session:
-            async with session.post(
-                self.llm_endpoint,
+        async with httpx.AsyncClient(timeout=self.timeout_ms / 1000.0) as client:
+            resp = await client.post(
+                normalize_chat_url(self.llm_endpoint),
                 headers=headers,
                 json=payload,
-                timeout=aiohttp.ClientTimeout(total=self.timeout_ms / 1000.0),
-            ) as resp:
-                if resp.status != 200:
-                    body = await resp.text()
-                    raise RuntimeError(f"LLM API error {resp.status}: {body[:500]}")
-
-                result = await resp.json()
+            )
+            if resp.status_code != 200:
+                raise RuntimeError(f"LLM API error {resp.status_code}: {resp.text[:500]}")
+            result = resp.json()
 
         # 解析 LLM 返回
         content = result.get("choices", [{}])[0].get("message", {}).get("content", "")

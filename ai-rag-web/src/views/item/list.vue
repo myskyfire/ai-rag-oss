@@ -1270,9 +1270,8 @@ async function openReupload(record) {
 }
 
 function onReuploadFile(file) {
-  const isLt20M = file.size / 1024 / 1024 < 20;
-  if (!isLt20M) {
-    message.error("文件大小不能超过 20MB");
+  if (file.size / 1024 / 1024 > 300) {
+    message.error("文件大小不能超过 300MB");
     return false;
   }
   reuploadFileList.value = [{

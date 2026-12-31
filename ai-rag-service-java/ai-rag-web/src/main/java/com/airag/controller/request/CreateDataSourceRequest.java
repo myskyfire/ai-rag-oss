@@ -24,6 +24,9 @@ public class CreateDataSourceRequest {
     /** 同步模式：manual / schedule */
     private String syncMode;
 
+    /** 定时同步间隔（秒），schedule 模式下必填，范围 60~2592000 */
+    private Integer refreshIntervalSec;
+
     /** JSON 格式的连接配置，如飞书 appId/spaceId 等 */
     private String configJson;
     /** 飞书 Docx 文档 token，或在 docUrl 中提供。 */
@@ -66,6 +69,9 @@ public class CreateDataSourceRequest {
     public void setSyncMode(String syncMode) {
         this.syncMode = syncMode;
     }
+
+    public Integer getRefreshIntervalSec() { return refreshIntervalSec; }
+    public void setRefreshIntervalSec(Integer refreshIntervalSec) { this.refreshIntervalSec = refreshIntervalSec; }
 
     public String getConfigJson() {
         return configJson;

@@ -261,4 +261,62 @@ class DataSourceUseCaseTest {
         assertEquals("api_push", vo.getSourceType());
         assertEquals("{}", vo.getConfigJson());
     }
+
+    @Test
+    void shouldPersistScheduledSyncPolicy() {
+        when(dataSourceRepository.save(any(DataSourceEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+        com.airag.domain.datasource.dto.CreateDataSourceCommand command =
+            new com.airag.domain.datasource.dto.CreateDataSourceCommand();
+        command.setSourceType("url_import");
+        command.setSourceName("定时同步源");
+        command.setKbId(101L);
+        command.setSyncMode("schedule");
+        command.setRefreshIntervalSec(300);
+        command.setDocUrl("https://example.com/docs");
+        command.setConfigJson("{}");
+
+        com.airag.domain.datasource.vo.DataSourceVO vo = service().create(command);
+
+        ArgumentCaptor<DataSourceEntity> captor = ArgumentCaptor.forClass(DataSourceEntity.class);
+        verify(dataSourceRepository).save(captor.capture());
+        assertEquals("schedule", captor.getValue().getSyncMode());
+        assertEquals(300, captor.getValue().getRefreshIntervalSec());
+        assertEquals("schedule", vo.getSyncMode());
+        assertEquals(300, vo.getRefreshIntervalSec());
+    }
+
+    @Test
+    void shouldRejectTooFrequentRefreshInterval() {
+        com.airag.domain.datasource.dto.CreateDataSourceCommand command =
+            new com.airag.domain.datasource.dto.CreateDataSourceCommand();
+        command.setSourceType("url_import");
+        command.setSourceName("过密同步源");
+        command.setKbId(101L);
+        command.setSyncMode("schedule");
+        command.setRefreshIntervalSec(10);
+
+        BizException ex = assertThrows(BizException.class, () -> service().create(command));
+
+        assertEquals(ErrorCodes.BAD_REQUEST, ex.getCode());
+        verify(dataSourceRepository, never()).save(any(DataSourceEntity.class));
+    }
+
+    @Test
+    void shouldClearIntervalWhenSwitchingBackToManual() {
+        DataSourceEntity existing = feishuSource("active");
+        existing.setSyncMode("schedule");
+        existing.setRefreshIntervalSec(600);
+        when(dataSourceRepository.findById(1L)).thenReturn(existing);
+        when(dataSourceRepository.update(eq(1L), any(DataSourceEntity.class)))
+            .thenAnswer(inv -> inv.getArgument(1));
+
+        com.airag.domain.datasource.dto.UpdateDataSourceCommand command =
+            new com.airag.domain.datasource.dto.UpdateDataSourceCommand();
+        command.setSyncMode("manual");
+
+        com.airag.domain.datasource.vo.DataSourceVO vo = service().update(1L, command);
+
+        assertEquals("manual", vo.getSyncMode());
+        assertNull(vo.getRefreshIntervalSec());
+    }
 }

@@ -119,6 +119,14 @@ public class SourceSyncRunRepository {
                 .set(SourceSyncRunEntity::getUpdatedAt, LocalDateTime.now()));
     }
 
+    /** 查询指定数据源最近一次同步批次，供定时调度判断到期与防重叠。 */
+    public SourceSyncRunEntity findLatestByDataSourceId(Long dataSourceId) {
+        return mapper.selectOne(new LambdaQueryWrapper<SourceSyncRunEntity>()
+                .eq(SourceSyncRunEntity::getDataSourceId, dataSourceId)
+                .orderByDesc(SourceSyncRunEntity::getId)
+                .last("limit 1"));
+    }
+
     public Page<SourceSyncRunEntity> selectPage(Long dataSourceId, int pageNo, int pageSize) {
         return mapper.selectPage(new Page<>(pageNo, pageSize), new LambdaQueryWrapper<SourceSyncRunEntity>()
                 .eq(SourceSyncRunEntity::getDataSourceId, dataSourceId)

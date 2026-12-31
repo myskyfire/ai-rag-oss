@@ -282,6 +282,25 @@ public class KnowledgeBaseRepository {
     }
 
     /**
+     * 从知识库 ext_attrs 中提取 LLM 模型名称。
+     *
+     * @param kbId 知识库 ID
+     * @return LLM 模型名称，未配置时返回 null
+     */
+    public String getLlmModel(Long kbId) {
+        String extAttrs = getConfigSnapshot(kbId);
+        if (extAttrs == null || extAttrs.isEmpty() || "{}".equals(extAttrs)) {
+            return null;
+        }
+        try {
+            JSONObject json = JSONUtil.parseObj(extAttrs);
+            return json.getStr("llmModel");
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    /**
      * 从知识库 {@code ext_attrs} 中读取保留期天数（能力 3）。
      *
      * <p><b>安全默认值</b>：未配置或配置非法时返回 {@code null}，调用方据此**跳过**该知识库。

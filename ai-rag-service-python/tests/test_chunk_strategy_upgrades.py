@@ -335,14 +335,14 @@ class TestSemanticSplitter:
 
     def test_detect_boundaries_too_few_paragraphs(self):
         splitter = SemanticSplitter(llm_endpoint="http://fake")
-        result = splitter.detect_boundaries(["short text"])
+        result = asyncio.run(splitter.detect_boundaries(["short text"]))
         assert result.degraded is True
         assert result.boundaries == []
         assert "too_few_paragraphs" in result.degrade_reason
 
     def test_detect_boundaries_empty_list(self):
         splitter = SemanticSplitter(llm_endpoint="http://fake")
-        result = splitter.detect_boundaries([])
+        result = asyncio.run(splitter.detect_boundaries([]))
         assert result.boundaries == []
 
     def test_merge_short_paragraphs(self):

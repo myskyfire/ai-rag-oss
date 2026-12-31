@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.airag.infrastructure.entity.DataSourceEntity;
 import com.airag.infrastructure.mapper.DataSourceMapper;
+import java.time.LocalDateTime;
 import java.util.List;
 import org.springframework.stereotype.Repository;
 
@@ -64,5 +65,38 @@ public class DataSourceRepository {
             new LambdaUpdateWrapper<DataSourceEntity>()
                 .eq(DataSourceEntity::getId, id)
                 .set(DataSourceEntity::getStatus, "deleted"));
+    }
+
+    /**
+     * 查询所有启用且配置了定时轮询间隔的数据源，供定时调度器扫描。
+     */
+    public List<DataSourceEntity> findActiveScheduledSources() {
+        return dataSourceMapper.selectList(new LambdaQueryWrapper<DataSourceEntity>()
+            .eq(DataSourceEntity::getStatus, "active")
+            .eq(DataSourceEntity::getSyncMode, "schedule")
+            .gt(DataSourceEntity::getRefreshIntervalSec, 0)
+            .orderByAsc(DataSourceEntity::getId));
+    }
+
+    /**
+     * 查询所有处于启用状态的数据源，供 ACL 周期重拉调度器扫描。
+     *
+     * <p>不限制 {@code syncMode}：ACL 快照需要周期性回灌，与正文是否走定时轮询无关；
+     * 无 ACL 能力的源（upload/manual_input 等）由调度器按连接器能力声明过滤。</p>
+     */
+    public List<DataSourceEntity> findActiveSources() {
+        return dataSourceMapper.selectList(new LambdaQueryWrapper<DataSourceEntity>()
+            .eq(DataSourceEntity::getStatus, "active")
+            .orderByAsc(DataSourceEntity::getId));
+    }
+
+    /**
+     * 记录最近一次同步受理时间，用于前端展示与运营核对。
+     */
+    public void updateLastSyncAt(Long id, LocalDateTime lastSyncAt) {
+        dataSourceMapper.update(null,
+            new LambdaUpdateWrapper<DataSourceEntity>()
+                .eq(DataSourceEntity::getId, id)
+                .set(DataSourceEntity::getLastSyncAt, lastSyncAt.toString()));
     }
 }

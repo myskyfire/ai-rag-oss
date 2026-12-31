@@ -92,6 +92,12 @@ public class TaskCompensationScheduler {
     @Value("${ai-rag.consistency.reconcile-enabled:true}")
     private boolean reconcileEnabled;
 
+    /**
+     * 一致性巡检的 id 游标：每轮从上次扫到的最后一条继续，扫到末尾后重置回头部。
+     * 仅内存态（重启从头部开始，可接受）；保证条目数超过单轮批量时尾部不被饿死。
+     */
+    private volatile Long reconcileCursor = null;
+
     public TaskCompensationScheduler(
         TaskRepository taskRepository,
         KnowledgeItemRepository itemRepository,
@@ -316,14 +322,17 @@ public class TaskCompensationScheduler {
         if (!reconcileEnabled) {
             return;
         }
-        // 1. 扫描 vector_status=success 但可能 ES/Qdrant 缺失的 items
+        // 1. 按 id 游标轮转扫描 vector_status=success 但可能 ES/Qdrant 缺失的 items
         List<KnowledgeItemEntity> items = findItemsToReconcile();
         if (items.isEmpty()) {
             return;
         }
-        LOGGER.info("Reconciliation check: scanning {} items for index consistency", items.size());
+        // 记录本轮扫到的最后一条 id：下一轮从其后继续，扫到末尾由 findItemsToReconcile 重置
+        reconcileCursor = items.get(items.size() - 1).getId();
+        LOGGER.info("Reconciliation check: scanning {} items for index consistency (afterId={})",
+            items.size(), items.get(0).getId());
 
-        // 2. 批量调 Python reconcile API
+        // 2. 批量调 Python reconcile API（计数 + chunk_id 集合级对比）
         List<Long> idsToFix = new ArrayList<>();
         int batchSize = RECONCILE_BATCH_SIZE;
         for (int i = 0; i < items.size(); i += batchSize) {
@@ -361,9 +370,19 @@ public class TaskCompensationScheduler {
 
     /**
      * 查找需要巡检的 items：既有 chunk 且 index_status/vector_status = success。
+     * 按 id 游标轮转；游标已到末尾（本轮无数据）时重置为空，下一轮从头开始。
      */
     private List<KnowledgeItemEntity> findItemsToReconcile() {
-        return itemRepository.findItemsNeedingReconcile(RECONCILE_BATCH_SIZE * 3);
+        List<KnowledgeItemEntity> items =
+            itemRepository.findItemsNeedingReconcileAfter(reconcileCursor, RECONCILE_BATCH_SIZE);
+        if (items == null || items.isEmpty()) {
+            if (reconcileCursor != null) {
+                LOGGER.info("Reconciliation: cursor reached end (afterId={}), reset to head next round", reconcileCursor);
+                reconcileCursor = null;
+            }
+            return List.of();
+        }
+        return items;
     }
 
     /**
@@ -384,8 +403,12 @@ public class TaskCompensationScheduler {
                     Long esDocs = toLong(result.get("opensearch_docs"));
                     Long qdrantPoints = toLong(result.get("qdrant_points"));
                     LOGGER.warn(
-                        "Reconciliation: itemId={} inconsistent: MySQL={}, ES={}, Qdrant={}",
-                        item.getId(), mysqlChunks, esDocs, qdrantPoints
+                        "Reconciliation: itemId={} inconsistent: MySQL={}, ES={}, Qdrant={}, " +
+                            "setLevelChecked={}, missingInEs={}, extraInEs={}, missingInVector={}, extraInVector={}",
+                        item.getId(), mysqlChunks, esDocs, qdrantPoints,
+                        result.get("set_level_checked"),
+                        result.get("missing_in_es"), result.get("extra_in_es"),
+                        result.get("missing_in_vector"), result.get("extra_in_vector")
                     );
                     inconsistentIds.add(item.getId());
                 }

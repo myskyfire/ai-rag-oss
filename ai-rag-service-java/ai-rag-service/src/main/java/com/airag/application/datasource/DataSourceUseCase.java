@@ -116,7 +116,7 @@ public class DataSourceUseCase {
         entity.setSourceName(command.getSourceName());
         entity.setConfigJson(configCodec.createConfig(sourceType, command.getConfigJson(),
             command.getDocId(), command.getDocUrl(), command.getAppId(), command.getAppSecret()));
-        entity.setSyncMode(command.getSyncMode() != null ? command.getSyncMode() : "manual");
+        applySyncPolicy(entity, command.getSyncMode(), command.getRefreshIntervalSec());
         entity.setStatus("active");
         DataSourceEntity saved = dataSourceRepository.save(entity);
         return toVO(saved);
@@ -134,8 +134,16 @@ public class DataSourceUseCase {
             existing.getSourceType() != null ? existing.getSourceType() : "",
             existing.getConfigJson(), command.getConfigJson(), command.getDocId(), command.getDocUrl(),
             command.getAppId(), command.getAppSecret()));
-        if (command.getSyncMode() != null) {
-            existing.setSyncMode(command.getSyncMode());
+        if (command.getSyncMode() != null || command.getRefreshIntervalSec() != null) {
+            String effectiveMode = command.getSyncMode();
+            if (effectiveMode == null && command.getRefreshIntervalSec() != null
+                && command.getRefreshIntervalSec() > 0 && "manual".equals(existing.getSyncMode())) {
+                effectiveMode = "schedule";
+            }
+            applySyncPolicy(existing,
+                effectiveMode != null ? effectiveMode : existing.getSyncMode(),
+                command.getRefreshIntervalSec() != null
+                    ? command.getRefreshIntervalSec() : existing.getRefreshIntervalSec());
         }
         if (command.getStatus() != null) {
             existing.setStatus(command.getStatus());
@@ -184,6 +192,7 @@ public class DataSourceUseCase {
         run.setCreatedAt(now);
         run.setUpdatedAt(now);
         sourceSyncRunRepository.insert(run);
+        dataSourceRepository.updateLastSyncAt(sourceId, now);
 
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("sourceSyncRunId", run.getId());
@@ -196,6 +205,59 @@ public class DataSourceUseCase {
         sourceSyncRunRepository.bindTaskCode(run.getId(), task.getTaskCode());
         run.setTaskCode(task.getTaskCode());
         return toRunVO(run, TaskConverter.toSummary(task));
+    }
+
+    /**
+     * 触发一次「仅 ACL 周期重拉」。
+     *
+     * <p>复用现有 SYNC 任务通道与 SourceSyncRun 记录，payload 置 {@code aclOnly=true}；
+     * Python 编排器只刷新文档级 ACL 快照，不拉取正文、不派生入库/重建跟进任务。
+     * 调度器侧已做进行中/重复判定，本方法不做 source 级幂等去重。</p>
+     *
+     * @param sourceId 数据源 ID
+     */
+    @org.springframework.transaction.annotation.Transactional
+    public void triggerAclRefresh(Long sourceId) {
+        DataSourceEntity source = dataSourceRepository.findById(sourceId);
+        if (source == null) {
+            throw new BizException(ErrorCodes.RESOURCE_NOT_FOUND, "DataSource not found");
+        }
+        if (!"active".equals(source.getStatus())) {
+            throw new BizException(ErrorCodes.UNPROCESSABLE, "DataSource is disabled");
+        }
+        String sourceType = source.getSourceType() != null ? source.getSourceType() : "manual";
+        configCodec.validateSyncable(sourceType, source.getConfigJson());
+        String traceId = TraceIdHolder.getOrCreate();
+        LocalDateTime now = LocalDateTime.now();
+        SourceSyncRunEntity run = new SourceSyncRunEntity();
+        run.setRunCode(UUID.randomUUID().toString());
+        run.setDataSourceId(sourceId);
+        run.setKbId(source.getKbId());
+        run.setTraceId(traceId);
+        run.setSourceType(sourceType);
+        run.setSyncScope("full");
+        run.setForce(false);
+        run.setStatus("accepted");
+        run.setSyncedCount(0);
+        run.setFollowupTaskCount(0);
+        run.setAcceptedAt(now);
+        run.setCreatedAt(now);
+        run.setUpdatedAt(now);
+        sourceSyncRunRepository.insert(run);
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("sourceSyncRunId", run.getId());
+        payload.put("sourceSyncRunCode", run.getRunCode());
+        payload.put("traceId", traceId);
+        payload.put("syncScope", "full");
+        payload.put("force", false);
+        payload.put("aclOnly", Boolean.TRUE);
+        payload.put("operation", "acl_refresh");
+        payload.put("sourceConfig", configCodec.toExecutionConfig(sourceType, source.getConfigJson()));
+        TaskEntity task = taskRepository.createSyncTask(sourceId, sourceType, source.getKbId(), payload);
+        sourceSyncRunRepository.bindTaskCode(run.getId(), task.getTaskCode());
+        LOGGER.info("ACL 周期重拉已受理: sourceId={}, sourceType={}, runCode={}, taskCode={}",
+            sourceId, sourceType, run.getRunCode(), task.getTaskCode());
     }
 
     public SourceSyncRunVO getSyncRun(Long sourceId, Long runId) {
@@ -283,6 +345,32 @@ public class DataSourceUseCase {
             source.getKbId(), sourceType, currentRefs);
     }
 
+    /** 定时同步间隔下限 60 秒、上限 30 天，防止误配过密导致上游限流。 */
+    public static final int MIN_REFRESH_INTERVAL_SEC = 60;
+    public static final int MAX_REFRESH_INTERVAL_SEC = 30 * 24 * 3600;
+
+    private static void applySyncPolicy(DataSourceEntity entity, String syncMode, Integer refreshIntervalSec) {
+        String mode = syncMode;
+        Integer interval = refreshIntervalSec;
+        if (mode == null) {
+            mode = (interval != null && interval > 0) ? "schedule" : "manual";
+        }
+        if (!"manual".equals(mode) && !"schedule".equals(mode)) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, "Unsupported sync mode: " + mode);
+        }
+        if ("schedule".equals(mode)) {
+            if (interval == null || interval < MIN_REFRESH_INTERVAL_SEC || interval > MAX_REFRESH_INTERVAL_SEC) {
+                throw new BizException(ErrorCodes.BAD_REQUEST,
+                    "refreshIntervalSec must be between " + MIN_REFRESH_INTERVAL_SEC
+                        + " and " + MAX_REFRESH_INTERVAL_SEC);
+            }
+        } else {
+            interval = null;
+        }
+        entity.setSyncMode(mode);
+        entity.setRefreshIntervalSec(interval);
+    }
+
     private static SourceSyncRunVO toRunVO(SourceSyncRunEntity entity, TaskSummaryVO task) {
         SourceSyncRunVO vo = new SourceSyncRunVO();
         vo.setId(entity.getId());
@@ -322,6 +410,7 @@ public class DataSourceUseCase {
             entity.getSourceType(),
             entity.getConfigJson()));
         vo.setSyncMode(entity.getSyncMode());
+        vo.setRefreshIntervalSec(entity.getRefreshIntervalSec());
         vo.setStatus(entity.getStatus());
         vo.setLastSyncAt(entity.getLastSyncAt());
         return vo;

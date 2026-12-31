@@ -45,6 +45,24 @@ async def test_dynamic_concurrency_falls_back_on_invalid(raw: str) -> None:
     assert await c._resolve_max_concurrent() == expected
 
 
+@pytest.mark.anyio
+async def test_pool_concurrency_light_auto_half_and_explicit_override() -> None:
+    # 未配置轻量池：自动取总并发度一半（至少 1）
+    c = _consumer_with(2, {"task.max-concurrent": "8"})
+    assert await c._resolve_pool_concurrency() == (8, 4)
+
+    # 显式配置轻量池并发度：按配置生效，且不超过总并发度
+    c2 = _consumer_with(2, {"task.max-concurrent": "8", "task.light-max-concurrent": "6"})
+    assert await c2._resolve_pool_concurrency() == (8, 6)
+
+    c3 = _consumer_with(2, {"task.max-concurrent": "8", "task.light-max-concurrent": "12"})
+    assert await c3._resolve_pool_concurrency() == (8, 8)
+
+    # 越界/非法值回退自动（0 表示自动）
+    c4 = _consumer_with(2, {"task.max-concurrent": "8", "task.light-max-concurrent": "99"})
+    assert await c4._resolve_pool_concurrency() == (8, 4)
+
+
 def test_task_pool_partition() -> None:
     def rec(task_type: TaskType) -> TaskRecord:
         return TaskRecord(task_code="t", task_type=task_type)

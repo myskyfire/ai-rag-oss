@@ -20,6 +20,7 @@ import com.airag.domain.search.service.SearchDomainService;
 import com.airag.domain.search.service.LlmCostProperties;
 import com.airag.domain.search.vo.AnswerCitationVO;
 import com.airag.domain.search.vo.AskResponse;
+import com.airag.domain.search.vo.EvidenceConflictVO;
 import com.airag.domain.search.vo.SearchHitVO;
 import com.airag.framework.auth.service.PermissionHelper;
 import com.airag.framework.config.ApiKeyResolver;
@@ -80,6 +81,22 @@ public class AskUseCase {
     @org.springframework.beans.factory.annotation.Value("${rag.answer.citations-enabled:false}")
     private boolean answerCitationsEnabled;
 
+    /** 问答链默认上下文窗口：1=同节展开（带小节标题）或相邻分块回退（无标题），0=关闭。 */
+    @org.springframework.beans.factory.annotation.Value("${rag.answer.context-window-default:1}")
+    private int defaultContextWindow = 1;
+
+    /** 送入 LLM 的上下文 token 预算（估算值，中文≈1 token/字），默认 6000。 */
+    @org.springframework.beans.factory.annotation.Value("${rag.answer.context-token-budget:6000}")
+    private int contextTokenBudget = 6000;
+
+    /** 单一文档在上下文中最多占几条，默认 3，避免长文档霸占证据位。 */
+    @org.springframework.beans.factory.annotation.Value("${rag.answer.context-max-per-item:3}")
+    private int contextMaxPerItem = 3;
+
+    /** 上下文窗口展开后的重叠片段去重开关，默认开启。 */
+    @org.springframework.beans.factory.annotation.Value("${rag.answer.context-overlap-dedup-enabled:true}")
+    private boolean contextOverlapDedupEnabled = true;
+
     @org.springframework.beans.factory.annotation.Value("${rag.prompt.lifecycle-enabled:false}")
     private boolean promptLifecycleEnabled;
 
@@ -138,6 +155,10 @@ public class AskUseCase {
     /** 答案级可信度评分：可选注入，缺失时跳过，保持向后兼容。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AnswerConfidenceScorer confidenceScorer;
+
+    /** 开放式证据冲突检测与标注：可选注入，缺失时跳过，保持向后兼容。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private EvidenceConflictDetector evidenceConflictDetector;
 
     /** 多轮上下文服务：可选注入，缺失时跳过，保持向后兼容。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -226,6 +247,7 @@ public class AskUseCase {
 
         // 2. Apply search overrides if provided (non-null fields only)
         applySearchOverrides(searchRequest, command.getSearchOverrides());
+        applyDefaultContextWindow(searchRequest, command);
 
         // 3. 知识库访问授权：收敛到当前用户可见范围（public + member + owned - sensitive）
         applyAuthorizationFilter(searchRequest);
@@ -296,12 +318,8 @@ public class AskUseCase {
             }
         }
 
-        // 6. 内容去重后取 contextLimit 条作为 LLM 上下文
-        int contextLimit = command.getContextLimit() != null ? command.getContextLimit() : 6;
-        List<SearchHitVO> contextHits = deduplicateByContent(hits, contextLimit);
-
-        // 6.5 FAQ 优先：命中 FAQ（标准问/相似问，反例问已剔除）时置于上下文最前
-        contextHits = applyFaqBoost(command.getQuery(), command.getKbIds(), contextHits, contextLimit);
+        // 6. 内容去重 + 上下文装配（重叠去重 / 按文档限流 / token 预算）+ FAQ 优先
+        List<SearchHitVO> contextHits = buildContextHits(hits, command);
 
         // 7. Resolve LLM model and generate answer (Java-side, no Python hop)
         String answer = "";
@@ -310,6 +328,7 @@ public class AskUseCase {
         String promptPrefixFp = null; // G4 缓存可观测：提示词前缀指纹（仅开启时可算）
         // v2.2: LLM 失败不再静默吞掉——记录原因随响应返回，前端必须提示用户。
         String llmError = null;
+        List<EvidenceConflictVO> detectedConflicts = Collections.emptyList();
         GenAiSpan llmSpan = observability.start("gen_ai.chat", "CLIENT", null);
         try {
             ResolvedChatModel resolved = resolveChatModel(command.getKbIds());
@@ -340,6 +359,11 @@ public class AskUseCase {
                     historyText = ""; // 归属不符：不注入，继续单轮（写入也会被服务拒绝）
                 }
                 String fallbackPrompt = buildAskPrompt(command.getQuery(), contextHits, graphText, historyText, chatMode);
+                // 可选精检层：独立轻量 LLM 复核证据矛盾；默认关闭、fail-open，不改变成本结构。
+                if (evidenceConflictDetector != null && !chatMode) {
+                    detectedConflicts = evidenceConflictDetector.detect(
+                            command.getQuery(), contextHits, chatModel, answerCitationsEnabled);
+                }
                 String prompt = fallbackPrompt;
                 if (promptLifecycleEnabled && command.getKbIds() != null && !command.getKbIds().isEmpty()) {
                     java.util.Map<String, String> variables = new java.util.LinkedHashMap<>();
@@ -360,6 +384,12 @@ public class AskUseCase {
                 }
                 ChatClient chatClient = ChatClient.builder(chatModel).build();
                 // P2-15: 图片提问——有图片且开启多模态时，构造带 media 的 user message（支持多图）
+                if (evidenceConflictDetector != null && !chatMode) {
+                    String conflictHint = evidenceConflictDetector.detectedConflictInstruction(detectedConflicts);
+                    if (conflictHint != null && !conflictHint.isEmpty()) {
+                        prompt = prompt + conflictHint;
+                    }
+                }
                 final List<Media> imageMedias = resolveImageMedias(command);
                 final Media[] imageMediaArray = imageMedias.toArray(new Media[0]);
                 final String finalPrompt = prompt;
@@ -434,6 +464,7 @@ public class AskUseCase {
         response.setLlmSuccess(llmError == null);
         response.setErrorMessage(llmError);
         applyConfidence(response, answer, contextHits);
+        applyConflictAnnotations(response, answer, detectedConflicts);
         // P1-5: 记录本轮问答到会话历史（仅开启多轮且传了 conversationId 时生效）
         appendHistory(command, command.getQuery(), answer);
         if (answerCitationsEnabled) {
@@ -537,6 +568,7 @@ public class AskUseCase {
             int topK = command.getTopK() != null ? command.getTopK() : 8;
             searchRequest.setLimit(Math.min(topK, 20));
             applySearchOverrides(searchRequest, command.getSearchOverrides());
+            applyDefaultContextWindow(searchRequest, command);
             applyAuthorizationFilter(searchRequest);
 
             // §12 意图路由（与 ask() 同口径）
@@ -592,11 +624,8 @@ public class AskUseCase {
                 }
             }
 
-            int contextLimit = command.getContextLimit() != null ? command.getContextLimit() : 6;
-            contextHits = deduplicateByContent(hits, contextLimit);
-
-            // 4.5 FAQ 优先（与 ask() 一致）
-            contextHits = applyFaqBoost(command.getQuery(), command.getKbIds(), contextHits, contextLimit);
+            // 4.4.1 上下文装配（与 ask() 同口径）
+            contextHits = buildContextHits(hits, command);
 
             // 5. 解析模型并构建 prompt（与 ask() 一致）
             ResolvedChatModel resolved = resolveChatModel(command.getKbIds());
@@ -785,6 +814,19 @@ public class AskUseCase {
                                 }
                             } catch (RuntimeException ignore) {
                                 // 评分失败不影响 done 事件
+                            }
+                        }
+                        // 开放式证据冲突标注：内置 Prompt 约束已生效，此处回传答案显式声明的冲突提示
+                        if (evidenceConflictDetector != null && evidenceConflictDetector.isActive()) {
+                            try {
+                                List<EvidenceConflictVO> conflicts =
+                                        evidenceConflictDetector.annotate(fullAnswer.toString(), java.util.List.of());
+                                if (!conflicts.isEmpty()) {
+                                    done.put("evidenceConflicts", conflicts);
+                                    done.put("conflictWarning", true);
+                                }
+                            } catch (RuntimeException ignore) {
+                                // 冲突标注失败不影响 done 事件
                             }
                         }
                         if (usage != null && usage.getTotalTokens() != null) {
@@ -1193,6 +1235,9 @@ public class AskUseCase {
             sb.append(" Cite every factual claim with one or more supplied markers such as [S1]. ")
                 .append("Never invent a marker; if the context is insufficient, say so clearly.");
         }
+        if (evidenceConflictDetector != null) {
+            sb.append(evidenceConflictDetector.promptInstruction(answerCitationsEnabled));
+        }
         sb.append("\n\n");
         for (int i = 0; i < contextHits.size(); i++) {
             SearchHitVO hit = contextHits.get(i);
@@ -1223,8 +1268,12 @@ public class AskUseCase {
         if (contextHits == null) return "";
         for (int i = 0; i < contextHits.size(); i++) {
             SearchHitVO hit = contextHits.get(i);
-            value.append(answerCitationsEnabled ? "[S" + (i + 1) + "] " : "[" + (i + 1) + "] ")
-                .append(hit.getTitle() == null ? "" : hit.getTitle()).append("\n")
+            value.append(answerCitationsEnabled ? "[S" + (i + 1) + "] " : "[" + (i + 1) + "] ");
+            String label = hit.getContextLabel();
+            if (label != null && !label.isBlank()) {
+                value.append(label).append("\n");
+            }
+            value.append(hit.getTitle() == null ? "" : hit.getTitle()).append("\n")
                 .append(hit.getSnippet() == null ? "" : hit.getSnippet()).append("\n\n");
         }
         return value.toString();
@@ -1457,6 +1506,22 @@ public class AskUseCase {
         }
     }
 
+    /** 证据冲突标注；组件缺失或全关时跳过，不改变既有响应。 */
+    private void applyConflictAnnotations(AskResponse response, String answer,
+                                          List<EvidenceConflictVO> detectedConflicts) {
+        if (evidenceConflictDetector == null || !evidenceConflictDetector.isActive()) {
+            return;
+        }
+        try {
+            List<EvidenceConflictVO> conflicts =
+                    evidenceConflictDetector.annotate(answer, detectedConflicts);
+            response.setEvidenceConflicts(conflicts);
+            response.setConflictWarning(!conflicts.isEmpty());
+        } catch (RuntimeException e) {
+            LOGGER.warn("【证据冲突标注】接入失败，跳过 | reason={}", e.getMessage());
+        }
+    }
+
     /** 资源级 ACL 过滤文档命中；随后叠加审批发布态（P1-7）与文档级密级（v2.2）过滤。过滤器缺失时原样返回。 */
     private List<SearchHitVO> applyItemAcl(List<SearchHitVO> hits) {
         if (hits == null || hits.isEmpty()) {
@@ -1585,6 +1650,35 @@ public class AskUseCase {
             LOGGER.warn("【FAQ优先】增强失败，跳过 | reason={}", e.getMessage());
             return contextHits;
         }
+    }
+
+    /** 问答链默认上下文窗口：未显式指定 overrides.contextWindow 时按配置展开同节/相邻分块。 */
+    private void applyDefaultContextWindow(SearchRequest request, AskCommand command) {
+        if (defaultContextWindow > 0
+                && (command.getSearchOverrides() == null || command.getSearchOverrides().getContextWindow() == null)) {
+            request.setContextWindow(defaultContextWindow);
+        }
+    }
+
+    /**
+     * 统一上下文装配入口（非流式 /ask 与流式 /ask/stream 共用）。
+     *
+     * <p>顺序：内容指纹去重 → FAQ 优先注入 → 重叠去重 / 按文档限流 / token 预算。
+     * 装配结果直接决定 [S1]..[Sn] 编号与引用溯源口径，因此两条链路必须一致。</p>
+     */
+    private List<SearchHitVO> buildContextHits(List<SearchHitVO> hits, AskCommand command) {
+        int contextLimit = command.getContextLimit() != null ? command.getContextLimit() : 6;
+        List<SearchHitVO> base = deduplicateByContent(hits, contextLimit);
+        base = applyFaqBoost(command.getQuery(), command.getKbIds(), base, contextLimit);
+        int maxCount = contextLimit + (faqMatchService != null ? Math.max(1, contextLimit / 2) : 0);
+        ContextAssemblyService.Result result = ContextAssemblyService.assemble(base, maxCount,
+                new ContextAssemblyService.Options(
+                        contextTokenBudget, contextMaxPerItem, contextOverlapDedupEnabled));
+        LOGGER.info("【上下文装配】候选={} | 保留={} | 单文档超限={} | 重叠剔除={} | 预算剔除={} | 估算tokens={} | 预算={}",
+                base.size(), result.hits().size(), result.droppedByItemCap(),
+                result.droppedByOverlap(), result.droppedByBudget(),
+                result.estimatedTokens(), contextTokenBudget);
+        return result.hits();
     }
 
     private List<SearchHitVO> deduplicateByContent(List<SearchHitVO> hits, int limit) {
@@ -1942,7 +2036,10 @@ public class AskUseCase {
         if (overrides.getSortBy() != null) {
             request.setSortBy(overrides.getSortBy());
         }
-        LOGGER.info("【问答】应用检索参数覆写 | searchMode={} | needRerank={} | wV={} wB={} wT={} wE={} wTag={} | vTopK={} bTopK={} tTopK={} eTopK={} tagTopK={} | rerankTopN={} | scoreThreshold={} | searchIntent={} | freshnessPreset={} | filters={} | exclude={}",
+        if (overrides.getRelationshipExpansion() != null) {
+            request.setRelationshipExpansion(overrides.getRelationshipExpansion());
+        }
+        LOGGER.info("【问答】应用检索参数覆写 | searchMode={} | needRerank={} | wV={} wB={} wT={} wE={} wTag={} | vTopK={} bTopK={} tTopK={} eTopK={} tagTopK={} | rerankTopN={} | scoreThreshold={} | searchIntent={} | freshnessPreset={} | filters={} | exclude={} | relationshipExpansion={}",
                 overrides.getSearchMode(), overrides.getNeedRerank(),
                 overrides.getVectorWeight(), overrides.getBm25Weight(), overrides.getTitleWeight(),
                 overrides.getEntityWeight(), overrides.getTagWeight(),
@@ -1951,6 +2048,8 @@ public class AskUseCase {
                 overrides.getRerankTopN(), overrides.getScoreThreshold(),
                 overrides.getSearchIntent(), overrides.getFreshnessPreset(),
                 overrides.getFilters() != null ? overrides.getFilters().keySet() : null,
-                overrides.getExclude() != null ? overrides.getExclude().keySet() : null);
+                overrides.getExclude() != null ? overrides.getExclude().keySet() : null,
+                overrides.getRelationshipExpansion() != null
+                        && Boolean.TRUE.equals(overrides.getRelationshipExpansion().getEnabled()));
     }
 }

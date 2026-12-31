@@ -12,6 +12,9 @@ import com.airag.application.qa.service.RagAgent;
 import com.airag.application.search.AskUseCase;
 import com.airag.application.search.SearchUseCase;
 import com.airag.application.tag.TagUseCase;
+import com.airag.application.task.DocumentProgressUseCase;
+import com.airag.common.constant.ErrorCodes;
+import com.airag.common.exception.BizException;
 import com.airag.common.response.PageVO;
 import com.airag.domain.graph.dto.GraphQueryCommand;
 import com.airag.domain.graph.vo.GraphQueryResponse;
@@ -32,6 +35,7 @@ import com.airag.domain.search.dto.SearchRequest;
 import com.airag.domain.search.dto.SearchRequest.SortByItem;
 import com.airag.domain.search.vo.AskResponse;
 import com.airag.domain.search.vo.SearchResponse;
+import com.airag.domain.task.vo.DocumentProgressVO;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -46,14 +50,15 @@ import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.stereotype.Service;
 
 /**
- * MCP 工具服务（Spring AI @Tool 注解，目前对外暴露 14 个工具）。
+ * MCP 工具服务（Spring AI @Tool 注解，目前对外暴露 15 个工具）。
  *
  * <p>设计依据：{@code RAG平台MCP接口文档（对外）.md} §5</p>
  * <p>通过 {@code spring-ai-starter-mcp-server-webmvc} + {@code protocol=STREAMABLE}
  * 自动暴露为 MCP Streamable HTTP 端点（{@code POST /ai-rag-service-java/mcp}），兼容 Codex CLI 等 2025 规范客户端。</p>
  *
- * <h3>对外暴露工具（13 个）</h3>
+ * <h3>对外暴露工具（15 个）</h3>
  * <ul>
+ *   <li>ragGetItemProgress — 查询已创建知识对象的入库进度（写入闭环确认，v2.2 新增）</li>
  *   <li>ragListTags — 发现知识库内可用标签及文档数（v2.1 新增，补齐标签闭环"发现"步骤）</li>
  *   <li>ragListModels — 查询可用模型列表（v2.0 新增）</li>
  *   <li>ragGetModel — 获取默认模型配置（v2.0 新增）</li>
@@ -86,6 +91,7 @@ public class RagMcpToolService {
     private final ModelDomainService modelDomainService;
     private final GraphQueryUseCase graphQueryUseCase;
     private final TagUseCase tagUseCase;
+    private final DocumentProgressUseCase documentProgressUseCase;
     private final UnifiedIdentityProvider identityProvider;
     private final ApiKeyCapabilityGuard capabilityGuard;
 
@@ -100,6 +106,7 @@ public class RagMcpToolService {
                              ModelDomainService modelDomainService,
                              GraphQueryUseCase graphQueryUseCase,
                              TagUseCase tagUseCase,
+                             DocumentProgressUseCase documentProgressUseCase,
                              UnifiedIdentityProvider identityProvider,
                              ApiKeyCapabilityGuard capabilityGuard) {
         this.searchUseCase = searchUseCase;
@@ -113,6 +120,7 @@ public class RagMcpToolService {
         this.modelDomainService = modelDomainService;
         this.graphQueryUseCase = graphQueryUseCase;
         this.tagUseCase = tagUseCase;
+        this.documentProgressUseCase = documentProgressUseCase;
         this.identityProvider = identityProvider;
         this.capabilityGuard = capabilityGuard;
     }
@@ -183,7 +191,11 @@ public class RagMcpToolService {
                     - quick_fact: 快速事实（vector, no-rerank, 向量权重 0.80, topK=3）—— 用户问"快速/简单/一句话"
                     - balanced: 平衡检索（hybrid, rerank, 默认权重，默认）—— 用户未明确意图
                     显式参数（searchMode/vectorWeight 等）优先级高于预设。""", required = false) String searchIntent,
-            @ToolParam(description = "分块上下文窗口大小（v1.7），返回匹配分块前后各 N 个相邻分块内容拼接在 snippet 中。默认 0（仅返回匹配分块），建议 1-3", required = false) Integer contextWindow) {
+            @ToolParam(description = "分块上下文窗口大小（v1.7），返回匹配分块前后各 N 个相邻分块内容拼接在 snippet 中。默认 0（仅返回匹配分块），建议 1-3", required = false) Integer contextWindow,
+            @ToolParam(description = """
+                    声明式关系扩展（高级可选，默认关闭）。开启需 enabled=true，且 sourceNamespace 与 anchorEntityIds 必填；
+                    maxHops 1-2（默认 1），neighborLimit/chunkLimit 1-200（默认 50），allowedRelations 可选白名单。
+                    会增加一次图检索开销；仅做关系边召回补充并对基线结果去重，不等同于 ragGraphQuery 的图谱分析/多跳推理。""", required = false) SearchRequest.RelationshipExpansion relationshipExpansion) {
 
         capabilityGuard.require(ApiKeyScope.CAP_RETRIEVE);
         SearchRequest req = new SearchRequest();
@@ -259,9 +271,11 @@ public class RagMcpToolService {
         // v1.7 检索意图预设 + 分块上下文窗口
         if (searchIntent != null) req.setSearchIntent(searchIntent);
         if (contextWindow != null) req.setContextWindow(contextWindow);
+        if (relationshipExpansion != null) req.setRelationshipExpansion(relationshipExpansion);
 
-        LOGGER.info("MCP ragSearch query={} kbCodes={} searchIntent={} freshnessPreset={} minFreshness={} contextWindow={} filters={} exclude={}",
-                query, kbCodes, searchIntent, freshnessPreset, minFreshness, contextWindow, filters != null ? filters.keySet() : null, exclude != null ? exclude.keySet() : null);
+        LOGGER.info("MCP ragSearch query={} kbCodes={} searchIntent={} freshnessPreset={} minFreshness={} contextWindow={} filters={} exclude={} relationshipEnabled={}",
+                query, kbCodes, searchIntent, freshnessPreset, minFreshness, contextWindow, filters != null ? filters.keySet() : null, exclude != null ? exclude.keySet() : null,
+                relationshipExpansion != null && Boolean.TRUE.equals(relationshipExpansion.getEnabled()));
         return searchUseCase.search(req);
     }
 
@@ -459,6 +473,35 @@ public class RagMcpToolService {
         return resp;
     }
 
+    @Tool(description = """
+            查询已创建知识对象的入库处理进度，用于在 ragCreateTextItem 之后确认解析、分片与索引是否完成。
+            入参为 ragCreateTextItem 返回的 itemId（Snowflake 19 位字符串）。
+            仅返回当前身份有权访问的知识对象进度，并受 API Key 知识库白名单约束；
+            不返回内部任务号、文件标识或完整任务载荷。""")
+    public Map<String, Object> ragGetItemProgress(
+            @ToolParam(description = "知识对象 ID（Snowflake 19 位字符串），即 ragCreateTextItem 返回的 itemId") String itemId) {
+        capabilityGuard.require(ApiKeyScope.CAP_INGEST);
+        Long id = parseLongSafe(itemId);
+        if (id == null) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, "itemId 不能为空");
+        }
+        UnifiedIdentity identity = identityProvider.getCurrentIdentity();
+        Set<Long> allowedKbIds = identity != null && identity.hasDeclaredKbScope()
+                ? new LinkedHashSet<>(identity.getAllowedKbIds()) : null;
+        DocumentProgressVO progress = documentProgressUseCase.getByItem(id, allowedKbIds);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("itemId", progress.getItemId());
+        result.put("taskStatus", progress.getTaskStatus());
+        result.put("progress", progress.getProgress());
+        result.put("currentStage", progress.getCurrentStage());
+        result.put("currentStageLabel", progress.getCurrentStageLabel());
+        result.put("stalled", progress.getStalled());
+        result.put("errorCode", progress.getErrorCode());
+        result.put("errorMessage", progress.getErrorMessage());
+        result.put("stages", progress.getStages());
+        return result;
+    }
+
     // @Tool(description = "查询单个知识库详情") // 内部管理接口，不对外暴露
     public Map<String, Object> ragGetKnowledgeBase(
             @ToolParam(description = "知识库 ID") Long kbId) {
@@ -556,7 +599,7 @@ public class RagMcpToolService {
             【回复内容（status=replied 时）】：
             - reply.summary: 回复摘要（1-2 句）
             - reply.detailedAnswer: 详细回复（Markdown 格式）
-            - reply.capabilityMatch: 能力匹配分析（level: full_match/partial_match/combinable/gap/not_applicable）
+            - reply.capabilityMatch: 能力匹配分析（level: full_match/partial_match/combinable/gap/not_applicable/rejected）
             - reply.actionItems: 后续行动项列表
             - reply.references: 引用的文档列表
             - reply.isFinal: 是否为最终回复
@@ -770,13 +813,13 @@ public class RagMcpToolService {
         return map;
     }
 
-    @Tool(description = "基于 RAG 知识库回答问题，先检索再调用 LLM 生成答案，可返回引用来源。searchOverrides 可覆盖检索参数（searchMode、needRerank、权重等）")
+    @Tool(description = "基于 RAG 知识库回答问题，先检索再调用 LLM 生成答案，可返回引用来源。searchOverrides 可覆盖检索参数（searchMode、needRerank、权重等；含可选 relationshipExpansion，默认关闭）")
     public AskResponse ragAnswer(
             @ToolParam(description = "用户问题") String query,
             @ToolParam(description = "限定知识库 ID 列表，为空则检索全部可见知识库", required = false) List<Long> kbIds,
             @ToolParam(description = "检索召回条数，默认 8", required = false) Integer topK,
             @ToolParam(description = "是否返回引用来源，默认 true", required = false) Boolean withReferences,
-            @ToolParam(description = "检索参数覆写（可选），非 null 字段覆盖默认值。包含 searchMode/needRerank/vectorWeight/bm25Weight/titleWeight/entityWeight/tagWeight/vectorTopK/bm25TopK/titleTopK/entityTopK/tagTopK/rerankTopN/scoreThreshold/searchIntent/freshnessPreset/contextWindow/filters/exclude/sortBy", required = false) SearchOverrides searchOverrides) {
+            @ToolParam(description = "检索参数覆写（可选），非 null 字段覆盖默认值。包含 searchMode/needRerank/vectorWeight/bm25Weight/titleWeight/entityWeight/tagWeight/vectorTopK/bm25TopK/titleTopK/entityTopK/tagTopK/rerankTopN/scoreThreshold/searchIntent/freshnessPreset/contextWindow/filters/exclude/sortBy/relationshipExpansion（高级，默认关闭）", required = false) SearchOverrides searchOverrides) {
         capabilityGuard.require(ApiKeyScope.CAP_CHAT);
         AskCommand req = new AskCommand();
         req.setQuery(query);

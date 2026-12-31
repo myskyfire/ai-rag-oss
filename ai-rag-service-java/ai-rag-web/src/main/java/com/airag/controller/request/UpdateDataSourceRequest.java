@@ -13,6 +13,9 @@ public class UpdateDataSourceRequest {
     /** 同步模式：manual / schedule */
     private String syncMode;
 
+    /** 定时同步间隔（秒），schedule 模式下必填，范围 60~2592000 */
+    private Integer refreshIntervalSec;
+
     /** JSON 格式的连接配置 */
     private String configJson;
 
@@ -38,6 +41,9 @@ public class UpdateDataSourceRequest {
     public void setSyncMode(String syncMode) {
         this.syncMode = syncMode;
     }
+
+    public Integer getRefreshIntervalSec() { return refreshIntervalSec; }
+    public void setRefreshIntervalSec(Integer refreshIntervalSec) { this.refreshIntervalSec = refreshIntervalSec; }
 
     public String getConfigJson() {
         return configJson;

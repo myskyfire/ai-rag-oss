@@ -182,7 +182,7 @@ RAG_PARSER_ENGINES={"pdf":{"url":"http://mineru:8000/api/v1/parse","api_key":"xx
 - Python 服务本身是 sidecar，Java 经 HTTP 调用（`HutoolPythonHttpInvoker`）；
 - LLM / Embedding / Rerank 走 OpenAI 兼容端点，模型注册表 DB 驱动，任意兼容服务可接入；
 - MinerU / OCR / ASR 等解析能力走外部 HTTP；
-- MCP Server（Spring AI，14 个工具，Streamable HTTP），外部 AI/Agent 可调本项目；
+- MCP Server（Spring AI，15 个工具，Streamable HTTP），外部 AI/Agent 可调本项目；
 - **MCP Client**（本次新增）：本项目作为 MCP client 经 Streamable HTTP 挂载外部 MCP server 的工具，聚合进 Chatbot Agent；
 - **出站 Webhook / 事件订阅**（本次新增）：把内部事件推给外部 HTTP 端点。
 

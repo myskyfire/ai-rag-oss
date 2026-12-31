@@ -167,16 +167,39 @@ public class KnowledgeItemTaskCallbackUseCase {
 
     private SourceSyncRunEntity successSummary(Map<String, Object> detail) {
         SourceSyncRunEntity summary = new SourceSyncRunEntity();
-        summary.setTotalItems(nonNegative(integerValue(value(detail, "totalItems"))));
-        summary.setSyncedCount(nonNegative(integerValue(value(detail, "syncedCount"))));
-        summary.setCreatedCount(nonNegative(integerValue(value(detail, "createdCount"))));
-        summary.setUpdatedCount(nonNegative(integerValue(value(detail, "updatedCount"))));
-        summary.setUnchangedCount(nonNegative(integerValue(value(detail, "unchangedCount"))));
-        summary.setDeletedCount(nonNegative(integerValue(value(detail, "deletedCount"))));
-        summary.setFailedCount(nonNegative(integerValue(value(detail, "failedCount"))));
-        summary.setFollowupTaskCount(collectionSize(value(detail, "followupTasks")));
+        boolean aclRefresh = isAclRefresh(detail);
+        if (aclRefresh) {
+            // ACL 周期重拉复用 SourceSyncRun 既有进度字段：
+            // updatedCount=ACL 快照被刷新数，syncedCount=刷新成功处理数(refreshed+unchanged)，
+            // created/deleted/followup 恒为 0；普通同步（operation 缺省）口径保持不变。
+            int refreshed = nonNegative(integerValue(value(detail, "refreshedCount")));
+            int unchanged = nonNegative(integerValue(value(detail, "unchangedCount")));
+            summary.setTotalItems(nonNegative(integerValue(value(detail, "totalItems"))));
+            summary.setSyncedCount(refreshed + unchanged);
+            summary.setCreatedCount(0);
+            summary.setUpdatedCount(refreshed);
+            summary.setUnchangedCount(unchanged);
+            summary.setDeletedCount(0);
+            summary.setFailedCount(nonNegative(integerValue(value(detail, "failedCount"))));
+            summary.setFollowupTaskCount(0);
+        } else {
+            summary.setTotalItems(nonNegative(integerValue(value(detail, "totalItems"))));
+            summary.setSyncedCount(nonNegative(integerValue(value(detail, "syncedCount"))));
+            summary.setCreatedCount(nonNegative(integerValue(value(detail, "createdCount"))));
+            summary.setUpdatedCount(nonNegative(integerValue(value(detail, "updatedCount"))));
+            summary.setUnchangedCount(nonNegative(integerValue(value(detail, "unchangedCount"))));
+            summary.setDeletedCount(nonNegative(integerValue(value(detail, "deletedCount"))));
+            summary.setFailedCount(nonNegative(integerValue(value(detail, "failedCount"))));
+            summary.setFollowupTaskCount(collectionSize(value(detail, "followupTasks")));
+        }
         summary.setResultSummaryJson(sanitizedResultSummary(detail));
         return summary;
+    }
+
+    private boolean isAclRefresh(Map<String, Object> detail) {
+        return detail != null
+                && ("acl_refresh".equals(stringValue(detail, "operation", null))
+                || detail.containsKey("refreshedCount"));
     }
 
     private Object value(Map<String, Object> detail, String key) {
@@ -208,17 +231,37 @@ public class KnowledgeItemTaskCallbackUseCase {
         if (detail == null || detail.isEmpty()) {
             return null;
         }
+        boolean aclRefresh = isAclRefresh(detail);
+        int totalItems = nonNegative(integerValue(value(detail, "totalItems")));
+        int refreshedCount = aclRefresh ? nonNegative(integerValue(value(detail, "refreshedCount"))) : 0;
+        int createdCount = aclRefresh ? 0 : nonNegative(integerValue(value(detail, "createdCount")));
+        int updatedCount = aclRefresh
+                ? refreshedCount : nonNegative(integerValue(value(detail, "updatedCount")));
+        int unchangedCount = nonNegative(integerValue(value(detail, "unchangedCount")));
+        int deletedCount = aclRefresh ? 0 : nonNegative(integerValue(value(detail, "deletedCount")));
+        int failedCount = nonNegative(integerValue(value(detail, "failedCount")));
+        int syncedCount = aclRefresh
+                ? updatedCount + unchangedCount
+                : nonNegative(integerValue(value(detail, "syncedCount")));
+        int followupTaskCount = aclRefresh ? 0 : collectionSize(value(detail, "followupTasks"));
+
         Map<String, Object> summary = new java.util.LinkedHashMap<>();
         summary.put("schemaVersion", stringValue(detail, "schemaVersion", "v1"));
+        if (aclRefresh) {
+            summary.put("operation", "acl_refresh");
+        }
         summary.put("phase", sourceSyncPhase(detail, null));
-        summary.put("totalItems", nonNegative(integerValue(value(detail, "totalItems"))));
-        summary.put("syncedCount", nonNegative(integerValue(value(detail, "syncedCount"))));
-        summary.put("createdCount", nonNegative(integerValue(value(detail, "createdCount"))));
-        summary.put("updatedCount", nonNegative(integerValue(value(detail, "updatedCount"))));
-        summary.put("unchangedCount", nonNegative(integerValue(value(detail, "unchangedCount"))));
-        summary.put("deletedCount", nonNegative(integerValue(value(detail, "deletedCount"))));
-        summary.put("failedCount", nonNegative(integerValue(value(detail, "failedCount"))));
-        summary.put("followupTaskCount", collectionSize(value(detail, "followupTasks")));
+        summary.put("totalItems", totalItems);
+        summary.put("syncedCount", syncedCount);
+        summary.put("createdCount", createdCount);
+        summary.put("updatedCount", updatedCount);
+        summary.put("unchangedCount", unchangedCount);
+        summary.put("deletedCount", deletedCount);
+        summary.put("failedCount", failedCount);
+        summary.put("followupTaskCount", followupTaskCount);
+        if (aclRefresh) {
+            summary.put("refreshedCount", refreshedCount);
+        }
         String errorCode = stringValue(detail, "errorCode", null);
         if (errorCode != null) {
             summary.put("errorCode", errorCode);

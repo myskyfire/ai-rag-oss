@@ -47,8 +47,9 @@ public class KnowledgeBaseDomainService {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(KnowledgeBaseDomainService.class);
 
-    /** 无可用 embedding 模型时的兜底维度；仅在模型注册表为空时使用。 */
-    private static final int FALLBACK_EMBEDDING_DIMENSION = 1024;
+    /** 向量维度合法范围（与模型管理页 defaultDimension 校验一致）。 */
+    private static final int MIN_EMBEDDING_DIMENSION = 1;
+    private static final int MAX_EMBEDDING_DIMENSION = 8192;
 
     private final KnowledgeBaseRepository knowledgeBaseRepository;
     private final KnowledgeItemRepository knowledgeItemRepository;
@@ -86,29 +87,60 @@ public class KnowledgeBaseDomainService {
     /**
      * 构造新建知识库的默认模型配置。
      *
-     * <p>不再硬编码具体模型名——硬编码的 {@code text-embedding-v4} 曾因模型注册表无对应记录，
-     * 导致新建知识库向量检索 100% 失效。改为从模型注册表动态取：优先默认 embedding 模型，
-     * 其次第一个启用的 embedding 模型。一个都没有时留空并告警，由调用方后续配置，
-     * 而不是写入一个注定失效的坏模型名。</p>
+     * <p>模型配置唯一来源为模型管理页（kb_model 表），不再有配置文件兜底或固定 1024 维度兜底：
+     * 优先默认 embedding 模型，其次第一个启用的 embedding 模型；无可用模型或模型未填写合法
+     * defaultDimension 时直接抛出清晰业务异常，避免创建出注定无法向量检索的坏知识库。</p>
      */
     private JSONObject buildDefaultExtAttrs() {
-        JSONObject extAttrs = new JSONObject();
         ModelEntity embedding = modelRepository.findDefaultByType("embedding");
         if (embedding == null) {
             List<ModelEntity> enabled = modelRepository.findByType("embedding");
             embedding = enabled.isEmpty() ? null : enabled.get(0);
         }
         if (embedding == null) {
-            LOGGER.warn("【知识库】无可用 embedding 模型，新建知识库暂不设置默认模型，请先到模型管理配置");
-            extAttrs.set("embeddingDimension", FALLBACK_EMBEDDING_DIMENSION);
-            return extAttrs;
+            throw new BizException(ErrorCodes.BAD_REQUEST,
+                    "尚未配置可用的 Embedding 模型，请先在「系统管理 → 模型管理」注册并启用 Embedding 模型（需填写向量维度）后再创建知识库");
         }
+        int dimension = requireEmbeddingDimension(embedding);
+        JSONObject extAttrs = new JSONObject();
         extAttrs.set("embeddingModel", embedding.getModelCode());
-        extAttrs.set("embeddingDimension",
-            embedding.getDefaultDimension() != null ? embedding.getDefaultDimension() : FALLBACK_EMBEDDING_DIMENSION);
-        LOGGER.info("【知识库】默认 embedding 模型 | model={} | dim={}",
-            embedding.getModelCode(), extAttrs.get("embeddingDimension"));
+        extAttrs.set("embeddingDimension", dimension);
+        LOGGER.info("【知识库】默认 embedding 模型 | model={} | dim={}", embedding.getModelCode(), dimension);
         return extAttrs;
+    }
+
+    /**
+     * 解析并校验 KB 所选的 Embedding 模型：必须存在、已启用、类型为 embedding 且填写了合法 defaultDimension。
+     */
+    private ModelEntity requireEnabledEmbeddingModel(String modelCode) {
+        if (modelCode == null || modelCode.isBlank()) {
+            throw new BizException(ErrorCodes.BAD_REQUEST,
+                    "知识库必须选择 Embedding 模型，请到模型管理页配置后重新选择");
+        }
+        ModelEntity model = modelRepository.findByCode(modelCode);
+        if (model == null) {
+            throw new BizException(ErrorCodes.BAD_REQUEST,
+                    "所选 Embedding 模型不存在: " + modelCode + "，请到模型管理页确认模型配置");
+        }
+        if (model.getIsEnabled() == null || model.getIsEnabled() != 1) {
+            throw new BizException(ErrorCodes.BAD_REQUEST,
+                    "所选 Embedding 模型已停用: " + modelCode + "，请先启用或在模型管理页选择其他模型");
+        }
+        if (!"embedding".equals(model.getModelType())) {
+            throw new BizException(ErrorCodes.BAD_REQUEST,
+                    "模型 " + modelCode + " 类型为 " + model.getModelType() + "，不能作为知识库 Embedding 模型");
+        }
+        return model;
+    }
+
+    private static int requireEmbeddingDimension(ModelEntity model) {
+        Integer dimension = model.getDefaultDimension();
+        if (dimension == null || dimension < MIN_EMBEDDING_DIMENSION || dimension > MAX_EMBEDDING_DIMENSION) {
+            throw new BizException(ErrorCodes.BAD_REQUEST,
+                    "Embedding 模型 " + model.getModelCode() + " 未配置合法的向量维度（defaultDimension，范围 "
+                            + MIN_EMBEDDING_DIMENSION + "~" + MAX_EMBEDDING_DIMENSION + "），请先到模型管理页补齐");
+        }
+        return dimension;
     }
 
     /**
@@ -363,6 +395,14 @@ public class KnowledgeBaseDomainService {
         // 检测配置是否变更（仅 KB 级模型参数影响索引重建）
         String oldExt = knowledgeBaseRepository.getConfigSnapshot(kbId);
         KbConfigVO oldConfig = parseConfig(oldExt);
+        // 向量维度 A 方案：维度只认模型管理页该 Embedding 模型的 defaultDimension。
+        // 无论页面传什么维度（或未传），保存前按最终选用的模型强制同步，切模型后提示/触发 reindex。
+        String targetEmbeddingModel = config.getEmbeddingModel() != null && !config.getEmbeddingModel().isBlank()
+                ? config.getEmbeddingModel() : oldConfig.getEmbeddingModel();
+        ModelEntity embeddingModel = requireEnabledEmbeddingModel(targetEmbeddingModel);
+        int syncedDimension = requireEmbeddingDimension(embeddingModel);
+        config.setEmbeddingModel(embeddingModel.getModelCode());
+        config.setEmbeddingDimension(syncedDimension);
         boolean needsReindex = detectReindexNeeded(oldConfig, config);
 
         // 合并模式：在旧 extAttrs 基础上只更新 KbConfigVO 中的字段，
@@ -574,6 +614,13 @@ public class KnowledgeBaseDomainService {
             config.setEmbeddingDimension(json.getInt("embeddingDimension"));
             config.setRerankerModel(json.getStr("rerankerModel"));
             config.setFileProcessingModel(json.getStr("fileProcessingModel"));
+            config.setEnableSemanticChunk(json.getBool("enableSemanticChunk"));
+            config.setEnableEmbeddedImageVlm(json.getBool("enableEmbeddedImageVlm"));
+            config.setEmbeddedImageVlmMode(json.getStr("embeddedImageVlmMode"));
+            config.setEmbeddedImageVlmMaxImages(json.getInt("embeddedImageVlmMaxImages"));
+            config.setEnableImageEmbedding(json.getBool("enableImageEmbedding"));
+            config.setAsrModel(json.getStr("asrModel"));
+            config.setEnableAsr(json.getBool("enableAsr"));
             config.setLlmModel(json.getStr("llmModel"));
             config.setMultimodalModel(json.getStr("multimodalModel"));
             config.setMultimodalEmbeddingModel(json.getStr("multimodalEmbeddingModel"));
@@ -639,6 +686,27 @@ public class KnowledgeBaseDomainService {
         if (config.getEmbeddingDimension() != null) json.set("embeddingDimension", config.getEmbeddingDimension());
         if (config.getRerankerModel() != null) json.set("rerankerModel", config.getRerankerModel());
         if (config.getFileProcessingModel() != null) json.set("fileProcessingModel", config.getFileProcessingModel());
+        // 语义分块与内嵌图片增强开关：非 null 时写回（null 表示不修改）
+        if (config.getEnableSemanticChunk() != null) {
+            json.set("enableSemanticChunk", config.getEnableSemanticChunk());
+        }
+        if (config.getEnableEmbeddedImageVlm() != null) {
+            json.set("enableEmbeddedImageVlm", config.getEnableEmbeddedImageVlm());
+        }
+        if (config.getEmbeddedImageVlmMode() != null) {
+            String mode = config.getEmbeddedImageVlmMode().trim().toLowerCase();
+            if ("describe".equals(mode) || "ocr".equals(mode)) {
+                json.set("embeddedImageVlmMode", mode);
+            }
+        }
+        if (config.getEmbeddedImageVlmMaxImages() != null) {
+            json.set("embeddedImageVlmMaxImages", Math.max(0, Math.min(100, config.getEmbeddedImageVlmMaxImages())));
+        }
+        if (config.getEnableImageEmbedding() != null) {
+            json.set("enableImageEmbedding", config.getEnableImageEmbedding());
+        }
+        if (config.getAsrModel() != null) json.set("asrModel", config.getAsrModel());
+        if (config.getEnableAsr() != null) json.set("enableAsr", config.getEnableAsr());
         if (config.getLlmModel() != null) json.set("llmModel", config.getLlmModel());
         if (config.getMultimodalModel() != null) json.set("multimodalModel", config.getMultimodalModel());
         if (config.getMultimodalEmbeddingModel() != null) json.set("multimodalEmbeddingModel", config.getMultimodalEmbeddingModel());
@@ -704,7 +772,9 @@ public class KnowledgeBaseDomainService {
      * <p>不需要重建索引的变更（仅影响检索/排序）：</p>
      * <ul>
      *   <li>rerankerModel — 仅影响 rerank 结果</li>
-     *   <li>fileProcessingModel — P2 预留，与索引无关</li>
+     *   <li>fileProcessingModel / enableSemanticChunk — 仅影响后续导入的分块方式，不触发历史索引重建</li>
+     *   <li>enableEmbeddedImageVlm / embeddedImageVlmMode / embeddedImageVlmMaxImages / enableImageEmbedding — 仅影响后续导入的图片增强与向量化，不触发历史索引重建</li>
+     *   <li>asrModel / enableAsr — 仅影响后续导入的音频转写，不触发历史索引重建</li>
      * </ul>
      */
     private boolean detectReindexNeeded(KbConfigVO oldConfig, KbConfigVO newConfig) {

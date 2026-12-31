@@ -79,7 +79,7 @@ Content-Type: application/json
 | POST | `{base}/rag/kbs/folders` | 创建平台级文件夹 |
 | GET | `{base}/rag/kbs/{kbId}/paths` | 知识库文件夹面包屑 |
 | GET | `{base}/rag/kbs/{kbId}/graph` | 知识图谱可视化数据 |
-| GET / POST | `{base}/rag/kbs/{kbId}/relationship-sources` | 声明式关系来源登记 / 查询 |
+| GET | `{base}/rag/kbs/{kbId}/relationship-sources` | 声明式关系来源登记 / 查询历史 |
 | POST | `{base}/rag/kbs/{kbId}/relationship-sources/validate` | 预校验关系 manifest（不写入） |
 | POST | `{base}/rag/kbs/{kbId}/relationship-sources/sync` | 同步关系 manifest（支持 dry-run） |
 | POST | `{base}/rag/kbs/{kbId}/relationship-sources/{sourceId}/rerun` | 按受控快照重放来源 |
@@ -100,7 +100,7 @@ Content-Type: application/json
 | POST | `{base}/rag/items/check-duplicate` | 上传前 MD5 重复预检 |
 | POST | `{base}/rag/items/import-url` | 导入公开 URL（服务端受控抓取） |
 | POST | `{base}/rag/import-previews/*` | 导入预览（file/text/url + commit） |
-| GET / PUT | `{base}/rag/items/{itemId}/versions` | 版本列表（GET）；其余版本操作见下 |
+| GET | `{base}/rag/items/{itemId}/versions` | 版本列表（其余版本操作见下） |
 | POST | `{base}/rag/items/{itemId}/versions/{versionNo}/cancel-schedule` | 取消未到点的定时生效排期（作者/管理员） |
 | POST | `{base}/rag/items/{itemId}/rollback` | 回滚到历史版本 |
 | POST | `{base}/rag/items/{itemId}/archive` / `restore` | 归档 / 恢复 |
@@ -124,7 +124,7 @@ Content-Type: application/json
 |---|---|---|---|
 | GET / POST | `{base}/rag/faqs` | FAQ 列表 / 新增 | [FAQ API](faq-api.md) |
 | GET / PUT / DELETE | `{base}/rag/faqs/{faqId}` | FAQ 详情 / 更新 / 删除 | [FAQ API](faq-api.md) |
-| POST | `{base}/rag/faqs/batch-import` | 批量导入 FAQ（Excel/CSV） | [FAQ API](faq-api.md) |
+| POST | `{base}/rag/faqs/batch-import` | 批量导入 FAQ（请求体为 FAQ 对象 JSON 数组） | [FAQ API](faq-api.md) |
 | POST | `{base}/rag/faqs/suggest-negatives` · `suggest-aliases` | 反例/别名建议 | [FAQ API](faq-api.md) |
 | GET | `{base}/rag/faq-generated-questions` | FAQ 生成问题列表 | [FAQ API](faq-api.md) |
 | POST | `{base}/rag/graph-query` | 通用图分析查询 | [HTTP API §2.1.3](http-api.md) |
@@ -136,7 +136,7 @@ Content-Type: application/json
 | GET | `{base}/rag/metadata/capabilities` | 平台能力声明（可配置字段、枚举等） |
 | GET | `{base}/rag/system/models` · `presets` · `search-stats` · `search-quality` | 模型/预设/检索统计 |
 | GET / POST | `{base}/rag/system/dynamic-config` | 动态配置读写 |
-| GET | `{base}/rag/system/quota-policy` · `quota-usage` · `retention-policy` | 配额 / 留存策略 |
+| GET | `{base}/rag/system/team-storage-quotas` · `quota-usage` · `retention-policy` | 存储配额 / 用量 / 留存策略 |
 | POST | `{base}/rag/system/retention-run` | 触发留存清理 |
 | GET | `{base}/rag/export` | 知识导出 |
 | GET | `{base}/rag/tasks/{taskCode}` · `/documents/{itemId}/progress` | 异步任务状态 / 文档处理进度 |

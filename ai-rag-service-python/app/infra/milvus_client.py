@@ -233,6 +233,30 @@ class MilvusClient:
         })
         return int(data.get("count", 0))
 
+    async def list_chunk_ids_by_item(self, item_id: str) -> list[str] | None:
+        """列出指定 item 在 Milvus 中的 chunk_id 集合，供集合级一致性巡检。
+
+        返回 None 表示不可列举（内存降级/接口失败/超过单次 query 上限）。
+        """
+        if self._memory_mode:
+            return None
+        limit = 16384
+        try:
+            data = await self._post("/v2/vectordb/entities/query", {
+                "collectionName": self.collection,
+                "filter": f'item_id == "{_esc(item_id)}"',
+                "outputFields": ["chunk_id"],
+                "limit": limit,
+            })
+            rows = data if isinstance(data, list) else (data.get("data") or [])
+            if len(rows) >= limit:
+                logger.warning("【Milvus】chunk_id 列举达到上限，跳过集合级对比 | item_id=%s | limit=%d", item_id, limit)
+                return None
+            return [str(row.get("chunk_id")) for row in rows if row and row.get("chunk_id")]
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("【Milvus】列举 chunk_id 失败，回退计数对比 | item_id=%s | reason=%s", item_id, exc)
+            return None
+
     async def set_effective_version(self, item_id: str, version_no: int) -> None:
         if self._memory_mode:
             return

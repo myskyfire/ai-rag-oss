@@ -8,6 +8,7 @@ public class DataSourceVO {
     private Long kbId;
     private String configJson;
     private String syncMode;
+    private Integer refreshIntervalSec;
     private String lastSyncAt;
     private String status;
 
@@ -25,6 +26,8 @@ public class DataSourceVO {
     public void setConfigJson(String configJson) { this.configJson = configJson; }
     public String getSyncMode() { return syncMode; }
     public void setSyncMode(String syncMode) { this.syncMode = syncMode; }
+    public Integer getRefreshIntervalSec() { return refreshIntervalSec; }
+    public void setRefreshIntervalSec(Integer refreshIntervalSec) { this.refreshIntervalSec = refreshIntervalSec; }
     public String getLastSyncAt() { return lastSyncAt; }
     public void setLastSyncAt(String lastSyncAt) { this.lastSyncAt = lastSyncAt; }
     public String getStatus() { return status; }

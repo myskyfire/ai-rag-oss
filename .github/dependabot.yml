@@ -1,54 +1,43 @@
-# 依赖更新（仅 GitHub Dependabot 生效；Gitee 仓库请忽略或接入等效服务）
+# 依赖安全更新（仅 GitHub Dependabot 生效；Gitee 仓库请忽略或接入等效服务）
 # 说明：本项目对版本升级较敏感（Spring Boot 4.x / Spring AI 2.x 的破坏性变更较多），
-#      升级一律人工跑全量编译与测试。为避免每周几十个零散 PR 堆在仓库里，改为：
-#      - 每月检查一次，每个生态只开 1 个聚合 PR（该生态全部更新合并到一起）
-#      - 主版本升级同样进入聚合 PR，由维护者逐个核对后再合并
+#      故采用每周检查、非自动合并，升级需人工跑全量编译与测试。
 version: 2
 updates:
   - package-ecosystem: maven
     directory: /ai-rag-service-java
     schedule:
-      interval: monthly
-    open-pull-requests-limit: 1
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
     labels: ["dependencies", "java"]
     commit-message:
       prefix: "chore(deps)"
-    groups:
-      maven-dependencies:
-        patterns: ["*"]
 
   - package-ecosystem: npm
     directory: /ai-rag-web
     schedule:
-      interval: monthly
-    open-pull-requests-limit: 1
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
     labels: ["dependencies", "frontend"]
     commit-message:
       prefix: "chore(deps)"
-    groups:
-      npm-dependencies:
-        patterns: ["*"]
 
   - package-ecosystem: pip
     directory: /ai-rag-service-python
     schedule:
-      interval: monthly
-    open-pull-requests-limit: 1
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
     labels: ["dependencies", "python"]
     commit-message:
       prefix: "chore(deps)"
-    groups:
-      pip-dependencies:
-        patterns: ["*"]
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: monthly
-    open-pull-requests-limit: 1
+      interval: weekly
+      day: monday
     labels: ["dependencies", "ci"]
     commit-message:
       prefix: "chore(deps)"
-    groups:
-      actions-dependencies:
-        patterns: ["*"]

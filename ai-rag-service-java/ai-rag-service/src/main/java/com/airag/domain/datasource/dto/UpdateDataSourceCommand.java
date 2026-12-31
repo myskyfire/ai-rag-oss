@@ -10,6 +10,8 @@ public class UpdateDataSourceCommand {
 
     private String sourceName;
     private String syncMode;
+    /** 定时同步间隔（秒），syncMode=schedule 时必填。 */
+    private Integer refreshIntervalSec;
     private String configJson;
     private String status;
     private String docId;
@@ -32,6 +34,9 @@ public class UpdateDataSourceCommand {
     public void setSyncMode(String syncMode) {
         this.syncMode = syncMode;
     }
+
+    public Integer getRefreshIntervalSec() { return refreshIntervalSec; }
+    public void setRefreshIntervalSec(Integer refreshIntervalSec) { this.refreshIntervalSec = refreshIntervalSec; }
 
     public String getConfigJson() {
         return configJson;

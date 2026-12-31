@@ -99,6 +99,7 @@ public class EvalController {
      */
     @PostMapping("/datasets")
     public ApiResponse<EvalDatasetVO> createDataset(@Valid @RequestBody CreateDatasetCommand command) {
+        requireAdmin();
         LOGGER.info("【评测】创建数据集请求 | datasetName={}", command.getDatasetName());
         Long userId = PermissionHelper.getCurrentUserId();
         return ApiResponse.success(evalDomainService.createDataset(command, userId), TraceIdHolder.getOrCreate());
@@ -112,6 +113,7 @@ public class EvalController {
         @RequestParam(value = "pageNo", required = false, defaultValue = "1") Integer pageNo,
         @RequestParam(value = "pageSize", required = false, defaultValue = "20") Integer pageSize
     ) {
+        requireAdmin();
         return ApiResponse.success(evalDomainService.listDatasets(pageNo, pageSize), TraceIdHolder.getOrCreate());
     }
 
@@ -120,6 +122,7 @@ public class EvalController {
      */
     @GetMapping("/datasets/{id}")
     public ApiResponse<EvalDatasetVO> getDatasetDetail(@PathVariable("id") Long id) {
+        requireAdmin();
         return ApiResponse.success(evalDomainService.getDatasetDetail(id), TraceIdHolder.getOrCreate());
     }
 
@@ -128,6 +131,7 @@ public class EvalController {
      */
     @DeleteMapping("/datasets/{id}")
     public ApiResponse<Void> deleteDataset(@PathVariable("id") Long id) {
+        requireAdmin();
         LOGGER.info("【评测】删除数据集请求 | datasetId={}", id);
         evalDomainService.deleteDataset(id);
         LOGGER.info("【评测】数据集已删除 | id={}", id);
@@ -139,6 +143,7 @@ public class EvalController {
      */
     @PostMapping("/datasets/import-gold")
     public ApiResponse<EvalDatasetVO> importGold(@Valid @RequestBody ImportGoldCommand command) {
+        requireAdmin();
         LOGGER.info("【评测】导入官方基准集请求 | datasetName={}", command.getDatasetName());
         Long userId = PermissionHelper.getCurrentUserId();
         return ApiResponse.success(evalDomainService.importGoldDataset(command, userId), TraceIdHolder.getOrCreate());
@@ -149,6 +154,7 @@ public class EvalController {
      */
     @PostMapping("/datasets/import-from-logs")
     public ApiResponse<Integer> importFromLogs(@RequestBody ImportFromLogsCommand command) {
+        requireAdmin();
         int discovered = evalCandidateUseCase.discoverFromLogs(command);
         LOGGER.info("【评测】从日志发现候选完成 | datasetId={} | count={}", command.getDatasetId(), discovered);
         return ApiResponse.success(discovered, TraceIdHolder.getOrCreate());
@@ -161,6 +167,7 @@ public class EvalController {
      */
     @GetMapping("/datasets/{id}/cases")
     public ApiResponse<List<EvalCaseVO>> listCases(@PathVariable("id") Long datasetId) {
+        requireAdmin();
         return ApiResponse.success(evalDomainService.listCases(datasetId), TraceIdHolder.getOrCreate());
     }
 
@@ -170,6 +177,7 @@ public class EvalController {
     @PostMapping("/datasets/{id}/cases")
     public ApiResponse<EvalCaseVO> addCase(@PathVariable("id") Long datasetId,
                                            @Valid @RequestBody AddCaseCommand command) {
+        requireAdmin();
         return ApiResponse.success(evalDomainService.addCase(datasetId, command), TraceIdHolder.getOrCreate());
     }
 
@@ -179,6 +187,7 @@ public class EvalController {
     @PostMapping("/cases/{id}/labels")
     public ApiResponse<Void> addLabel(@PathVariable("id") Long caseId,
                                       @RequestBody AddCaseCommand command) {
+        requireAdmin();
         evalDomainService.addLabel(caseId, command.getLabelName(), command.getLabelValue());
         return ApiResponse.success(null, TraceIdHolder.getOrCreate());
     }
@@ -190,6 +199,7 @@ public class EvalController {
      */
     @PostMapping("/tasks")
     public ApiResponse<EvalTaskVO> createTask(@Valid @RequestBody CreateTaskCommand command) {
+        requireAdmin();
         LOGGER.info("【评测】创建评测任务请求 | datasetId={}", command.getDatasetId());
         Long userId = PermissionHelper.getCurrentUserId();
         return ApiResponse.success(evalDomainService.createTask(command, userId), TraceIdHolder.getOrCreate());
@@ -203,6 +213,7 @@ public class EvalController {
         @RequestParam(value = "pageNo", required = false, defaultValue = "1") Integer pageNo,
         @RequestParam(value = "pageSize", required = false, defaultValue = "20") Integer pageSize
     ) {
+        requireAdmin();
         return ApiResponse.success(evalDomainService.listTasks(pageNo, pageSize), TraceIdHolder.getOrCreate());
     }
 
@@ -211,6 +222,7 @@ public class EvalController {
      */
     @GetMapping("/tasks/{id}")
     public ApiResponse<EvalTaskVO> getTaskDetail(@PathVariable("id") Long id) {
+        requireAdmin();
         return ApiResponse.success(evalDomainService.getTaskDetail(id), TraceIdHolder.getOrCreate());
     }
 
@@ -222,6 +234,7 @@ public class EvalController {
             @PathVariable("id") Long id,
             @RequestParam(value = "pageNo", required = false, defaultValue = "1") Integer pageNo,
             @RequestParam(value = "pageSize", required = false, defaultValue = "50") Integer pageSize) {
+        requireAdmin();
         return ApiResponse.success(evalDomainService.getTaskResults(id, pageNo, pageSize), TraceIdHolder.getOrCreate());
     }
 
@@ -230,6 +243,7 @@ public class EvalController {
      */
     @PostMapping("/tasks/{id}/cancel")
     public ApiResponse<Void> cancelTask(@PathVariable("id") Long id) {
+        requireAdmin();
         evalDomainService.cancelTask(id);
         return ApiResponse.success(null, TraceIdHolder.getOrCreate());
     }
@@ -240,6 +254,7 @@ public class EvalController {
     @PostMapping("/tasks/{id}/promote-baseline")
     public ApiResponse<?> promoteBaseline(@PathVariable("id") Long id,
                                           @RequestParam(value = "configScope", required = false) String configScope) {
+        requireAdmin();
         Long userId = PermissionHelper.getCurrentUserId();
         return ApiResponse.success(evalDomainService.promoteBaseline(id, configScope, userId), TraceIdHolder.getOrCreate());
     }
@@ -250,6 +265,7 @@ public class EvalController {
     @GetMapping("/tasks/{id}/compare-baseline")
     public ApiResponse<Map<String, Object>> compareBaseline(@PathVariable("id") Long id,
                                                             @RequestParam(value = "configScope", required = false) String configScope) {
+        requireAdmin();
         return ApiResponse.success(evalDomainService.compareToBaseline(id, configScope), TraceIdHolder.getOrCreate());
     }
 
@@ -258,6 +274,7 @@ public class EvalController {
      */
     @PostMapping("/gates")
     public ApiResponse<?> configureGate(@RequestBody GateCommand command) {
+        requireAdmin();
         if (command == null || command.getKbId() == null) {
             throw new BizException(ErrorCodes.BAD_REQUEST, "kbId 不能为空");
         }
@@ -272,6 +289,7 @@ public class EvalController {
      */
     @GetMapping("/gates")
     public ApiResponse<?> getGate(@RequestParam("kbId") Long kbId) {
+        requireAdmin();
         return ApiResponse.success(evalDomainService.getGate(kbId), TraceIdHolder.getOrCreate());
     }
 
@@ -285,6 +303,7 @@ public class EvalController {
      */
     @GetMapping("/tasks/{taskId}/gate-verdict")
     public ApiResponse<?> getGateVerdict(@PathVariable("taskId") Long taskId) {
+        requireAdmin();
         LOGGER.info("【评测】查询门禁判定 | taskId={}", taskId);
         return ApiResponse.success(
                 evalDomainService.getGateVerdict(taskId), TraceIdHolder.getOrCreate());

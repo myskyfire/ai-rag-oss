@@ -23,24 +23,17 @@ import org.springframework.stereotype.Component;
 /**
  * 长期记忆向量化客户端。
  *
- * <p>完全复用项目已有的 {@code rag.embedding.*} 配置（与 QdrantGateway 同一套），
- * 不新增模型配置项，也不新建向量库集合。调用失败返回 null，由调用方降级为关键词召回。</p>
+ * <p>模型、apiUrl、apiKey 唯一来源为模型管理页（kb_model）：优先默认 embedding 模型，
+ * 其次第一个启用的 embedding 模型；未配置时记录告警并返回 null，由调用方降级为关键词召回。
+ * 不再读取 {@code rag.embedding.*} 配置文件兜底。仅超时时间属于基础设施参数，可由
+ * {@code rag.memory.embedding-timeout-ms} 配置。</p>
  */
 @Component
 public class MemoryEmbeddingClient {
 
     private static final Logger log = LoggerFactory.getLogger(MemoryEmbeddingClient.class);
 
-    @Value("${rag.embedding.api-url:}")
-    private String apiUrl;
-
-    @Value("${rag.embedding.api-key:}")
-    private String apiKey;
-
-    @Value("${rag.embedding.model:}")
-    private String model;
-
-    @Value("${rag.embedding.timeout-ms:10000}")
+    @Value("${rag.memory.embedding-timeout-ms:10000}")
     private int timeoutMs;
 
     private final ModelDomainService modelDomainService;
@@ -53,29 +46,39 @@ public class MemoryEmbeddingClient {
         this.apiKeyResolver = apiKeyResolver;
     }
 
-    /** OpenAI 兼容 embeddings 接口；失败返回 null。 */
+    /** OpenAI 兼容 embeddings 接口；失败或无模型配置时返回 null。 */
     public List<Float> embed(String text) {
-        String resolvedModel = resolveModel();
-        String resolvedUrl = resolveApiUrl(resolvedModel);
-        String resolvedKey = resolveApiKey(resolvedModel);
-        if (text == null || text.isBlank() || resolvedUrl == null || resolvedUrl.isBlank()
-            || resolvedModel == null || resolvedModel.isBlank()) {
+        if (text == null || text.isBlank()) {
             return null;
         }
+        ModelVO embeddingModel = resolveEmbeddingModel();
+        if (embeddingModel == null) {
+            log.warn("【长期记忆】未配置可用的 Embedding 模型，跳过向量化并降级为关键词召回（请到模型管理页配置）");
+            return null;
+        }
+        String resolvedModel = embeddingModel.getModelCode();
+        String resolvedUrl = embeddingModel.getApiUrl();
+        if (resolvedUrl == null || resolvedUrl.isBlank()) {
+            log.warn("【长期记忆】Embedding 模型 {} 未配置 apiUrl，跳过向量化并降级为关键词召回", resolvedModel);
+            return null;
+        }
+        String resolvedKey = resolveApiKey(embeddingModel);
         try {
             Map<String, Object> body = new HashMap<>();
             body.put("model", resolvedModel);
             body.put("input", Collections.singletonList(text));
 
-            try (HttpResponse resp = HttpRequest.post(resolvedUrl)
+            HttpRequest request = HttpRequest.post(resolvedUrl)
                     .contentType(ContentType.JSON.toString())
-                    .header("Authorization", "Bearer " + (resolvedKey == null ? "" : resolvedKey))
                     .body(JSONUtil.toJsonStr(body))
-                    .timeout(timeoutMs)
-                    .execute()) {
+                    .timeout(timeoutMs);
+            if (resolvedKey != null && !resolvedKey.isBlank()) {
+                request.header("Authorization", "Bearer " + resolvedKey);
+            }
+            try (HttpResponse resp = request.execute()) {
                 if (resp.getStatus() < 200 || resp.getStatus() >= 300) {
-                    log.warn("【长期记忆】Embedding 非 2xx | status={} body={}",
-                        resp.getStatus(), resp.body());
+                    log.warn("【长期记忆】Embedding 非 2xx | model={} status={} body={}",
+                        resolvedModel, resp.getStatus(), resp.body());
                     return null;
                 }
                 JSONObject json = JSONUtil.parseObj(resp.body());
@@ -99,23 +102,25 @@ public class MemoryEmbeddingClient {
         }
     }
 
-    /** 与 QdrantGateway 一致：优先使用 kb_model 中用户配置的 embedding 模型。 */
-    private String resolveModel() {
-        ModelVO vo = findModel();
-        return vo != null && vo.getModelCode() != null && !vo.getModelCode().isBlank()
-            ? vo.getModelCode() : model;
-    }
-
-    private String resolveApiUrl(String modelCode) {
-        ModelVO vo = findModel();
-        if (vo != null && vo.getApiUrl() != null && !vo.getApiUrl().isBlank()) {
-            return vo.getApiUrl();
+    /** 从模型管理页（kb_model）解析 embedding 模型：默认模型优先，其次首个启用模型；无则 null。 */
+    private ModelVO resolveEmbeddingModel() {
+        if (modelDomainService == null) {
+            return null;
         }
-        return apiUrl;
+        try {
+            ModelVO defaultModel = modelDomainService.getDefaultByType("embedding");
+            if (defaultModel != null && defaultModel.getModelCode() != null && !defaultModel.getModelCode().isBlank()) {
+                return defaultModel;
+            }
+            List<ModelVO> enabled = modelDomainService.listByType("embedding");
+            return enabled == null || enabled.isEmpty() ? null : enabled.get(0);
+        } catch (Exception e) {
+            log.warn("【长期记忆】读取 kb_model embedding 模型失败: {}", e.getMessage());
+            return null;
+        }
     }
 
-    private String resolveApiKey(String modelCode) {
-        ModelVO vo = findModel();
+    private String resolveApiKey(ModelVO vo) {
         if (vo != null && apiKeyResolver != null && vo.getApiKeyRef() != null
             && !vo.getApiKeyRef().isBlank()) {
             String resolved = apiKeyResolver.resolve(vo.getApiKeyRef());
@@ -123,21 +128,6 @@ public class MemoryEmbeddingClient {
                 return resolved;
             }
         }
-        return apiKey;
-    }
-
-    private ModelVO findModel() {
-        if (modelDomainService == null || model == null || model.isBlank()) {
-            return null;
-        }
-        try {
-            return modelDomainService.listByType("embedding").stream()
-                .filter(m -> model.equals(m.getModelCode()))
-                .findFirst()
-                .orElse(null);
-        } catch (Exception e) {
-            log.debug("【长期记忆】读取 kb_model embedding 配置失败，回退全局配置", e);
-            return null;
-        }
+        return "";
     }
 }

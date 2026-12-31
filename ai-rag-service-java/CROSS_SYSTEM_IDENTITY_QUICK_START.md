@@ -4,14 +4,16 @@
 > 文档日期：2026-07-02  
 > 相关设计文档：[跨系统身份传递与权限隔离设计方案.md](./ai-rag-doc/跨系统身份传递与权限隔离设计方案.md)
 
+> **2026-12-29 现状校准（覆盖下文历史示例）**：跨系统 Bearer 凭证当前只接受两类——① `sk-rag-` 前缀团队级 API Key（查 `kb_api_key` 实时校验 active/未过期，能力/KB 白名单/teamId/userId 读 DB）；② HS256 JWT 服务 Token（验签 + systemId 白名单，声明 systemId/externalUserId/internalUserId）。旧三段式简单 Token（`systemId:externalUserId:internalUserId`，如 `system-b:user123:456`）的兼容代码、`legacy-simple-token-enabled` 配置项、`SsoSyncFilter` 旧跨系统分支已**彻底移除**；下文 Phase 1 记录中的简单串示例仅为历史原貌，不再是可用方案。
+
 ---
 
 ## 快速了解
 
 **核心功能：**
 - ✅ 内部用户可通过Session调用（Sa-Token）
-- ✅ 第三方系统可通过Bearer Token调用（同账户体系）
-- ✅ 系统准入白名单校验（`CrossSystemProperties`，配置文件管理）
+- ✅ 第三方系统可通过 Bearer 凭证调用（`sk-rag-` API Key / HS256 JWT）
+- ✅ 系统准入：JWT 走 `CrossSystemProperties`/DB 白名单；API Key 以 `kb_api_key` 表记录为准
 - ✅ 所有调用都通过统一的权限检查（基于internalUserId）
 - ✅ 完整的审计日志记录调用方身份
 
@@ -73,7 +75,7 @@ ai-rag-service-java/
 
 **Curl示例：**
 ```bash
-# 浏览器自动发送Cookie
+# 浏览器自动发送Cookie。端口口径：容器内 Java 8080 / Python 8000；本地裸跑 Java 与 Python 均为 80。
 curl -X POST http://localhost:8080/api/rag/search \
   -H "Content-Type: application/json" \
   -d '{"knowledgeBaseId": 123, "query": "test"}'
@@ -86,22 +88,23 @@ curl -X POST http://localhost:8080/api/rag/search \
 
 ---
 
-### 场景2：第三方系统调用（同账户体系）
+### 场景2：第三方系统调用
 
 **需求说明：**
-- 第三方系统system-b已有账户体系与RAG平台一致
-- system-b的user123对应RAG平台的internalUserId=456
-- system-b想调用RAG的搜索接口
+- 第三方系统通过团队级 API Key 或 HS256 JWT 接入
+- API Key 绑定 RAG 平台 userId/teamId；JWT 声明 externalUserId 并映射到 internalUserId
+- 系统调用 RAG 搜索接口
 
 **请求流程：**
 ```
-1. system-b准备Token → "system-b:user123:456"
-   格式：{systemId}:{externalUserId}:{internalUserId}
-2. system-b发起HTTPS请求 + Authorization header
-3. CrossSystemAuthInterceptor拦截 → 解析Bearer Token
-   → 系统准入校验：检查 systemId 是否在 CrossSystemProperties 白名单中
+1. system-b 准备凭证（二选一）：
+   ① sk-rag- 团队级 API Key（权限实时读 kb_api_key 表）
+   ② HS256 JWT，claim 含 systemId=system-b, externalUserId=user123, internalUserId=456
+2. system-b 发起 HTTPS 请求 + Authorization header
+3. CrossSystemAuthInterceptor 拦截 → 解析 Bearer 凭证
+   → API Key：查库校验 active/未过期，回写 last_used_at；JWT：验签 + systemId 白名单校验
    → 创建UnifiedIdentity：
-     - externalUserId="user123"
+     - externalUserId="user123"（JWT claim；API Key 取绑定用户）
      - externalSystemId="system-b"
      - internalUserId=456
      - isCrossSystem=true
@@ -113,9 +116,17 @@ curl -X POST http://localhost:8080/api/rag/search \
 
 **Curl示例：**
 ```bash
+# API Key
 curl -X POST https://rag.example.com/api/rag/search \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer system-b:user123:456" \
+  -H "Authorization: Bearer sk-rag-xxxxxxxx" \
+  -H "X-Trace-Id: trace-xyz" \
+  -d '{"knowledgeBaseId": 123, "query": "test"}'
+
+# 或 HS256 JWT
+curl -X POST https://rag.example.com/api/rag/search \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <HS256 JWT>" \
   -H "X-Trace-Id: trace-xyz" \
   -d '{"knowledgeBaseId": 123, "query": "test"}'
 ```
@@ -213,38 +224,43 @@ public class MyController {
 
 ---
 
-## Token格式说明（阶段1）
+## Bearer 凭证格式（现状）
 
-### Bearer Token格式
+跨系统仅接受两类标准凭证，旧三段式简单 Token 已彻底移除。
+
+### ① 团队级 API Key
 
 ```
-Authorization: Bearer system-b:user123:456
-              └─────┬──────┘ └─────┬─────┘ └─┬┘
-                    │          部分:      │   │
-                 前缀      外部系统ID     │   └─ 内部用户ID
-                      外部系统用户ID  └──┴─────── (英文冒号分隔)
+Authorization: Bearer sk-rag-xxxxxxxx
 ```
 
-**示例：**
+| 项 | 说明 |
+|------|------|
+| 前缀 | `sk-rag-` |
+| 存储 | `kb_api_key` 表仅存 SHA-256 哈希，明文只在创建时回传一次 |
+| 校验 | 每次调用实时查库：status=active、未过期、已绑定用户；回写 `last_used_at` |
+| 权限 | capabilities + KB 白名单 + teamId/userId 实时生效，吊销/过期立即切断 |
+
+### ② HS256 JWT 服务 Token
+
 ```
-Authorization: Bearer system-a:alice:100
-Authorization: Bearer system-b:bob:200
-Authorization: Bearer system-c:charlie:300
+Authorization: Bearer <HS256 JWT>
 ```
 
-### 组成规则
+| Claim | 含义 | 来源 |
+|------|------|------|
+| `systemId` | 调用方系统标识，须命中白名单 | 签发方 |
+| `externalUserId` | 调用方系统的用户ID | 签发方 |
+| `internalUserId` | RAG 平台的内部用户ID | 签发方/映射 |
+| `keyId`（可选） | 绑定的 API Key ID，吊销即切断 | 签发服务端写入 |
 
-| 字段 | 含义 | 示例 | 来源 |
-|------|------|------|------|
-| systemId | 调用方系统标识 | system-b | 事先协商 |
-| externalUserId | 调用方系统的用户ID | user123 | 调用方提供 |
-| internalUserId | RAG平台的用户ID | 456 | 事先映射（同账户体系） |
+验签密钥取 `rag.cross-system.systems[n].jwt-secret` 或全局 `rag.cross-system.jwt-secret`，并校验 exp/nbf/iat。
 
 ---
 
 ## 系统准入配置
 
-不同账户体系的第三方系统接入时，RAG 平台侧需要先在配置文件中注册其 `systemId`，否则请求会被拦截器拒绝。
+JWT 链路接入时，RAG 平台侧需先在配置/DB 中注册其 `systemId` 白名单，否则请求会被拦截器拒绝；API Key 链路以 `kb_api_key` 表记录为准（页面可维护），不读此项。
 
 ### 配置方式
 
@@ -287,19 +303,14 @@ WARN  CrossSystemAuthInterceptor - 未授权的系统调用：systemId=unknown-s
 
 ## 阶段2-4规划（未实现）
 
-### 阶段2：不同账户体系支持
+### 阶段2：不同账户体系支持（部分已落地）
 
-**设计思路：**
-- 建立AccountMapping表记录外部→内部用户映射
-- 使用JWT Token替代简单字符串Token
-- Token中包含签名和权限信息
+**已落地：**
+- JWT 签名/时效/白名单校验；API Key 哈希存储、过期与吊销
+- JWT `kb:<id>` scope 与 API Key capabilities/KB 白名单收窄
 
-**代码预留：**
-```java
-// 在CrossSystemAuthInterceptor中
-// TODO: 阶段2 - 从AccountMapping表查询internalUserId（如果不同账户体系）
-// TODO: 阶段2 - 添加JWT验证和签名
-```
+**仍未落地：**
+- AccountMapping 表记录外部→内部用户映射（当前 JWT 由签发方直接给 internalUserId）
 
 ### 阶段3：权限细化管理
 
@@ -401,16 +412,16 @@ public void testInternalUserSearch() {
 ```java
 @Test
 public void testCrossSystemSearch() {
-    // 构造Bearer Token
-    String token = "system-b:user123:456";
-    String header = "Bearer " + token;
-    
+    // 构造 Bearer 凭证（二选一：API Key 或 HS256 JWT）
+    String header = "Bearer sk-rag-xxxxxxxx";
+    // 或: String header = "Bearer <HS256 JWT>";
+
     // 执行API调用
     SearchRequest request = new SearchRequest();
     request.setKnowledgeBaseId(123);
-    
+
     ApiResponse response = searchControllerWithHeader(request, header);
-    
+
     // 验证：
     // - 返回200 OK
     // - 日志中显示：caller=system-b:User[user123->456], isCrossSystem=true
@@ -422,30 +433,21 @@ public void testCrossSystemSearch() {
 
 ## 常见问题
 
-### Q1: 如何生成Bearer Token？
+### Q1: 如何获取跨系统凭证？
 
-**A:** 在阶段1中，Token格式为 `{systemId}:{externalUserId}:{internalUserId}`
+**A:** 两类凭证二选一：
+- **API Key**：在平台「应用/API Key」管理页创建 `sk-rag-` 前缀 Key，绑定用户、团队、能力与 KB 白名单，明文只回传一次；
+- **JWT**：由受信服务端用 `ServiceTokenExchangeService` 签发 HS256 JWT，claim 含 `systemId/externalUserId/internalUserId`（可带 `keyId`、`kb:<id>` scopes）。
 
-示例：
-```python
-def generate_bearer_token(system_id, external_user_id, internal_user_id):
-    token = f"{system_id}:{external_user_id}:{internal_user_id}"
-    return f"Bearer {token}"
-
-# 使用
-token = generate_bearer_token("system-b", "user123", "456")
-# 结果: "Bearer system-b:user123:456"
-```
+旧三段式简单 Token（`{systemId}:{externalUserId}:{internalUserId}`）已移除，不要再生成。
 
 ### Q2: 跨系统用户能否创建知识库？
 
-**A:** 能，取决于权限设置。如果RAG平台的用户456有创建权限，那么调用者（映射到456）也可以创建。
+**A:** 能，取决于权限设置。如果绑定/映射到 RAG 平台用户 456 有创建权限，那么调用者也可以创建。
 
-### Q3: 第三方系统Token过期后怎么办？
+### Q3: 第三方凭证过期后怎么办？
 
-**A:** 当前（阶段1）没有Token过期机制。建议：
-- 每次调用都生成新Token（推荐）
-- 或阶段2迁移到JWT + Token失效机制
+**A:** API Key 设置 `expires_at`，过期或在页面吊销后立即切断（实时查库）；JWT 靠 exp 声明过期，绑定 `keyId` 时吊销对应 Key 即切断该系统全部 token。
 
 ### Q4: 如何追踪跨系统调用？
 

@@ -500,6 +500,34 @@ class GraphQueryUseCaseTest {
     }
 
     @Test
+    void shouldRejectKbOutsideApplicationScopeEvenWhenSingleKbAccessPasses() {
+        when(knowledgeBaseQueryUseCase.get(101L)).thenReturn(knowledgeBase(101L));
+        when(permissionFilterService.hasApplicationScope()).thenReturn(true);
+        when(permissionFilterService.buildSearchFilter()).thenReturn(adminFilter());
+        when(permissionFilterService.resolveAuthorizedKbIds(any(), eq(List.of(101L))))
+                .thenReturn(List.of(-1L));
+
+        BizException ex = assertThrows(BizException.class, () -> useCase().query(command("story-1")));
+
+        assertEquals("403", ex.getCode());
+        verify(pythonServiceGateway, never()).declaredGraphQuery(any());
+        verify(pythonServiceGateway, never()).inferredGraphQuery(any());
+    }
+
+    @Test
+    void shouldRejectEntityNamesOutsideApplicationScope() {
+        when(knowledgeBaseQueryUseCase.get(101L)).thenReturn(knowledgeBase(101L));
+        when(permissionFilterService.hasApplicationScope()).thenReturn(true);
+        when(permissionFilterService.buildSearchFilter()).thenReturn(adminFilter());
+        when(permissionFilterService.resolveAuthorizedKbIds(any(), eq(List.of(101L))))
+                .thenReturn(List.of(-1L));
+
+        assertThrows(BizException.class, () -> useCase().listEntityNames(101L, "story"));
+
+        verify(pythonServiceGateway, never()).graphEntityNames(any(), any());
+    }
+
+    @Test
     void shouldRejectMissingNamespaceAndLongRelationBeforeReadingKnowledgeBase() {
         GraphQueryCommand missingNamespace = command("story-1");
         missingNamespace.setSourceNamespace(" ");

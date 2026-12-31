@@ -108,8 +108,8 @@ class EmbeddingClient:
         self.timeout_ms = timeout_ms
         self.api_key = api_key
         self.default_dim = default_dim
-        # 单次 API 请求最大文本数，防止单次请求过大导致超时/限流
-        self.batch_size = min(batch_size, 10)
+        # 构造值仅作动态配置未启用/读取失败时的默认兜底；每次 embed 会读取页面动态配置 embedding.batch-size（1~256）
+        self.batch_size = max(1, min(int(batch_size or 16), 256))
         # 首次真实调用后自动检测模型实际维度
         self._detected_dim: int | None = None
         # 共享 httpx 连接池，复用 TCP/TLS 连接，避免每次请求重新握手
@@ -140,18 +140,28 @@ class EmbeddingClient:
         return self._detected_dim or self.default_dim or 1024
 
     async def embed(self, texts: list[str], knowledge_base_config: dict | None = None, trace_id: str | None = None) -> list[list[float]]:
-        active_model = (knowledge_base_config or {}).get("embedding_model", self.model)
-        # Embedding 端点/密钥优先取运行时配置（Java 从 kb_model 下发），回退构造值。
-        # 模型配置统一走页面，配置文件不再提供，因此运行时注入是主路径。
-        active_api_url = (knowledge_base_config or {}).get("embedding_api_url") or self.api_url
-        # 零向量降级维度：优先取知识库配置的 embedding_dimension，其次动态取自动检测/默认维度
-        cfg_dim = (knowledge_base_config or {}).get("embedding_dimension")
+        kb_cfg = knowledge_base_config or {}
+        active_model = kb_cfg.get("embedding_model") or self.model
+        # Embedding 端点/密钥只来自运行时配置（Java 从 kb_model 解析下发），回退构造值（默认空/占位，不再读配置文件）。
+        active_api_url = kb_cfg.get("embedding_api_url") or self.api_url
+        # 零向量降级维度（仅用于空文本或异常批次占位）：优先取知识库配置的 embedding_dimension，其次自动检测/默认维度
+        cfg_dim = kb_cfg.get("embedding_dimension")
 
         def _zero_dim() -> int:
             return int(cfg_dim) if cfg_dim else self._fallback_dim()
 
         if not texts:
             return []
+
+        if not active_model or str(active_model).startswith("placeholder-"):
+            raise ValueError(
+                "未配置 Embedding 模型：请先在「系统管理 → 模型管理」注册并启用 Embedding 模型，"
+                "再在知识库配置页选择 Embedding 模型后重试"
+            )
+        if not active_api_url:
+            raise ValueError(
+                f"Embedding 模型 {active_model} 未配置 API 地址（apiUrl），请到模型管理页补齐后重试"
+            )
 
         # 过滤空字符串/空白字符串，API 不允许空输入；保留索引以便回到原位
         non_empty_indices: list[int] = []
@@ -168,18 +178,13 @@ class EmbeddingClient:
             result = [[0.0] * _zero_dim() for _ in texts]
             _warn_zero_vectors(result, "所有文本为空", trace_id)
             return result
-        if not active_api_url or active_model.startswith("placeholder-"):
-            logger.info(
-                "【Embedding】未配置模型，使用零向量占位 | model=%s | 文本数=%d",
-                active_model, len(texts),
-                extra={"trace_id": trace_id},
-            )
-            result = [[0.0] * _zero_dim() for _ in texts]
-            _warn_zero_vectors(result, f"未配置模型(model={active_model})", trace_id)
-            return result
 
+        # 批大小走页面动态配置 embedding.batch-size（1~256），每次调用读取，改完无需重启
+        from app.core.runtime_config import resolve_embedding_batch_size
+
+        batch_size = await resolve_embedding_batch_size(self.batch_size)
         filtered_embeddings: list[list[float]] = []
-        api_key = (knowledge_base_config or {}).get("embedding_api_key") or self.api_key
+        api_key = kb_cfg.get("embedding_api_key") or self.api_key
 
         obs = get_observability()
         embed_span = obs.start("gen_ai.embeddings", "CLIENT", trace_id)
@@ -187,10 +192,10 @@ class EmbeddingClient:
             .attr("gen_ai.request.model", active_model) \
             .attr("rag.embedding.text_count", len(filtered_texts))
 
-        total_batches = (len(filtered_texts) + self.batch_size - 1) // self.batch_size
-        for i in range(0, len(filtered_texts), self.batch_size):
-            batch = filtered_texts[i : i + self.batch_size]
-            batch_no = i // self.batch_size + 1
+        total_batches = (len(filtered_texts) + batch_size - 1) // batch_size
+        for i in range(0, len(filtered_texts), batch_size):
+            batch = filtered_texts[i : i + batch_size]
+            batch_no = i // batch_size + 1
             logger.info(
                 "【Embedding】发送请求 | trace_id=%s | 批次=%d/%d | 文本数=%d | model=%s",
                 trace_id, batch_no, total_batches, len(batch), active_model,
@@ -366,11 +371,13 @@ class RerankClient:
 
 
 class LLMClient:
-    def __init__(self, api_url: str, model: str, timeout_ms: int, max_tokens: int) -> None:
+    def __init__(self, api_url: str, model: str, timeout_ms: int, max_tokens: int,
+                 api_key: str | None = None) -> None:
         self.api_url = api_url
         self.model = model
         self.timeout_ms = timeout_ms
         self.max_tokens = max_tokens
+        self.api_key = api_key
         self._client = httpx.AsyncClient(
             timeout=timeout_ms / 1000,
             limits=httpx.Limits(max_keepalive_connections=20, max_connections=100),
@@ -390,7 +397,7 @@ class LLMClient:
         kb_config = knowledge_base_config or {}
         active_model = kb_config.get("llm_model", self.model)
         active_api_url = kb_config.get("llm_api_url") or self.api_url
-        active_api_key = kb_config.get("llm_api_key") or None
+        active_api_key = kb_config.get("llm_api_key") or self.api_key or None
         active_max_tokens = kb_config.get("llm_max_tokens") or self.max_tokens
         # 从 ext_config 中提取 temperature / top_p 等额外参数
         ext_config = kb_config.get("llm_ext_config") or {}

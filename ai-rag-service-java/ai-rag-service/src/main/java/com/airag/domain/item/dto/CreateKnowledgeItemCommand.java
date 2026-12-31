@@ -1,7 +1,9 @@
 package com.airag.domain.item.dto;
 
+import java.io.InputStream;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * 创建知识对象命令。
@@ -20,6 +22,10 @@ public class CreateKnowledgeItemCommand {
     private String fileName;
     private String contentType;
     private byte[] fileBytes;
+    /** 大文件流式上传：每次 get() 返回一条新流，避免整份文件进入 JVM 堆。 */
+    private transient Supplier<InputStream> fileStreamSupplier;
+    /** 流式上传时的文件字节数（与 fileStreamSupplier 配套）。 */
+    private long fileSize;
 
     // ---- 文本录入/API推送模式字段 ----
     /** 文本内容（JSON/纯文本） */
@@ -96,6 +102,14 @@ public class CreateKnowledgeItemCommand {
 
     public byte[] getFileBytes() { return fileBytes; }
     public void setFileBytes(byte[] fileBytes) { this.fileBytes = fileBytes; }
+
+    public Supplier<InputStream> getFileStreamSupplier() { return fileStreamSupplier; }
+    public void setFileStreamSupplier(Supplier<InputStream> fileStreamSupplier) {
+        this.fileStreamSupplier = fileStreamSupplier;
+    }
+
+    public long getFileSize() { return fileSize; }
+    public void setFileSize(long fileSize) { this.fileSize = fileSize; }
 
     public String getContent() { return content; }
     public void setContent(String content) { this.content = content; }

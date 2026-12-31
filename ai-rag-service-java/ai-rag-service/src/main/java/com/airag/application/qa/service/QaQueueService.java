@@ -14,6 +14,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
@@ -277,6 +278,38 @@ public class QaQueueService {
             throw new BizException(ErrorCodes.SYSTEM_ERROR,
                     "归档问题失败: " + e.getMessage());
         }
+    }
+
+    /**
+     * 按 {@code rag.qa.question-ttl-days} 归档超过存活期的问题（pending 与 replied 均处理）。
+     *
+     * <p>幂等：已归档问题不再位于 pending/replied，重复调用不会重复处理；单个文件失败只记录日志，
+     * 不阻断其他问题，也不删除数据。</p>
+     *
+     * @return 本次成功归档的问题数
+     */
+    public int archiveExpiredQuestions() {
+        int ttlDays = properties.getQuestionTtlDays();
+        if (ttlDays <= 0) {
+            log.warn("QaQueueService: invalid questionTtlDays={}, skip TTL archive", ttlDays);
+            return 0;
+        }
+        Instant cutoff = Instant.now().minus(ttlDays, ChronoUnit.DAYS);
+        int archived = 0;
+        List<QuestionContext> candidates = new java.util.ArrayList<>(listReplied());
+        candidates.addAll(listPending());
+        for (QuestionContext ctx : candidates) {
+            if (ctx.getSubmittedAt() == null || !ctx.getSubmittedAt().isBefore(cutoff)) {
+                continue;
+            }
+            try {
+                archive(ctx.getQuestionId());
+                archived++;
+            } catch (Exception e) {
+                log.warn("QaQueueService: failed to archive expired question {}", ctx.getQuestionId(), e);
+            }
+        }
+        return archived;
     }
 
     // ==================== ID 生成 ====================

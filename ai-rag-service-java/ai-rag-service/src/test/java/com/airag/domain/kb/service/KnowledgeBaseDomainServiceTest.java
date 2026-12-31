@@ -329,8 +329,10 @@ class KnowledgeBaseDomainServiceTest {
 
     /** mock save 回填主键并回传实体，便于断言归属字段。 */
     private void 可保存(Long id) {
-        when(modelRepository.findDefaultByType("embedding")).thenReturn(null);
-        when(modelRepository.findByType("embedding")).thenReturn(java.util.Collections.emptyList());
+        ModelEntity embedding = new ModelEntity();
+        embedding.setModelCode("qwen3.7-text-embedding-flash");
+        embedding.setDefaultDimension(1024);
+        when(modelRepository.findDefaultByType("embedding")).thenReturn(embedding);
         when(knowledgeBaseRepository.save(any(KnowledgeBaseEntity.class))).thenAnswer(invocation -> {
             KnowledgeBaseEntity entity = invocation.getArgument(0);
             entity.setId(id);

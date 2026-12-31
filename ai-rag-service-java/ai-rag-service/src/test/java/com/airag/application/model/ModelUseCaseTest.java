@@ -85,4 +85,15 @@ class ModelUseCaseTest {
         assertEquals(2, modelUseCase.listEnabled().size());
         assertSame("e", modelUseCase.listByType("embedding").get(0).getModelCode());
     }
+
+    @Test
+    void list查询应按source透传domain结果() {
+        when(modelDomainService.listEnabled("team")).thenReturn(List.of(vo(1L, "team-only")));
+        when(modelDomainService.listByType("llm", "trial")).thenReturn(List.of(vo(2L, "trial-llm")));
+
+        assertSame("team-only", modelUseCase.listEnabled("team").get(0).getModelCode());
+        assertSame("trial-llm", modelUseCase.listByType("llm", "trial").get(0).getModelCode());
+        verify(modelDomainService).listEnabled("team");
+        verify(modelDomainService).listByType("llm", "trial");
+    }
 }

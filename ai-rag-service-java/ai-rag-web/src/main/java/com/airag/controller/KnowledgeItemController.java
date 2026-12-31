@@ -40,6 +40,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -79,8 +80,32 @@ public class KnowledgeItemController {
         this.retentionUseCase = retentionUseCase;
     }
 
-    /** 单文件最大大小：50 MB */
-    private static final long MAX_FILE_SIZE_BYTES = 50L * 1024 * 1024;
+    /** 单文件最大大小（MB，可配置；生产 PDF 一两百兆属常见规模）。 */
+    @Value("${rag.upload.max-file-size-mb:300}")
+    private long maxFileSizeMb = 300L;
+
+    /** MultipartFile.getInputStream() 声明受检异常，包装为可重复调用的流工厂。 */
+    private java.util.function.Supplier<java.io.InputStream> fileStreamSupplier(MultipartFile file) {
+        return () -> {
+            try {
+                return file.getInputStream();
+            } catch (IOException e) {
+                throw new BizException(ErrorCodes.SYSTEM_EXECUTION_ERROR, "Read upload file failed");
+            }
+        };
+    }
+
+    private void checkFileSize(MultipartFile file) {
+        if (file == null) {
+            return;
+        }
+        long limit = maxFileSizeMb * 1024L * 1024L;
+        if (file.getSize() > limit) {
+            throw new BizException(ErrorCodes.FILE_TOO_LARGE,
+                String.format("File size %d MB exceeds limit %d MB",
+                    file.getSize() / 1024 / 1024, maxFileSizeMb));
+        }
+    }
 
     /**
      * 上传前置重复预检（方案乙）：前端算文件 MD5 后调用，只传 hash 不传文件。
@@ -112,16 +137,10 @@ public class KnowledgeItemController {
                 file != null ? file.getOriginalFilename() : "null",
                 file != null ? file.getSize() : 0,
                 request.getKnowledgeType());
-        if (file != null && file.getSize() > MAX_FILE_SIZE_BYTES) {
-            throw new BizException(ErrorCodes.FILE_TOO_LARGE,
-                String.format("File size %d MB exceeds limit %d MB", file.getSize() / 1024 / 1024, MAX_FILE_SIZE_BYTES / 1024 / 1024));
-        }
+        checkFileSize(file);
         if (file != null && !file.isEmpty()) {
-            try {
-                fileSecurityValidator.validate(file.getOriginalFilename(), file.getContentType(), file.getBytes());
-            } catch (IOException e) {
-                throw new BizException(ErrorCodes.SYSTEM_EXECUTION_ERROR, "Read upload file failed");
-            }
+            fileSecurityValidator.validateHeader(
+                file.getOriginalFilename(), file.getContentType(), fileStreamSupplier(file), file.getSize());
         }
         resolveKbId(request);
         return ApiResponse.success(knowledgeItemWriteUseCase.createUploadedItem(toCommand(request, file)), TraceIdHolder.getOrCreate());
@@ -241,26 +260,17 @@ public class KnowledgeItemController {
         @RequestParam("file") MultipartFile file,
         @RequestParam(value = "effectiveAt", required = false) String effectiveAt
     ) {
-        if (file != null && file.getSize() > MAX_FILE_SIZE_BYTES) {
-            throw new BizException(ErrorCodes.FILE_TOO_LARGE,
-                String.format("File size %d MB exceeds limit %d MB", file.getSize() / 1024 / 1024, MAX_FILE_SIZE_BYTES / 1024 / 1024));
-        }
+        checkFileSize(file);
         if (file != null && !file.isEmpty()) {
-            try {
-                fileSecurityValidator.validate(file.getOriginalFilename(), file.getContentType(), file.getBytes());
-            } catch (IOException e) {
-                throw new BizException(ErrorCodes.SYSTEM_EXECUTION_ERROR, "Read upload file failed");
-            }
+            fileSecurityValidator.validateHeader(
+                file.getOriginalFilename(), file.getContentType(), fileStreamSupplier(file), file.getSize());
         }
         UpdateKnowledgeItemCommand cmd = new UpdateKnowledgeItemCommand();
         cmd.setFileName(file.getOriginalFilename());
         cmd.setContentType(file.getContentType());
         cmd.setEffectiveAt(effectiveAt);
-        try {
-            cmd.setFileBytes(file.getBytes());
-        } catch (IOException exception) {
-            throw new BizException(ErrorCodes.SYSTEM_EXECUTION_ERROR, "Read upload file failed");
-        }
+        cmd.setFileStreamSupplier(fileStreamSupplier(file));
+        cmd.setFileSize(file.getSize());
         return ApiResponse.success(knowledgeItemWriteUseCase.updateItem(itemId, cmd), TraceIdHolder.getOrCreate());
     }
 
@@ -573,11 +583,8 @@ public class KnowledgeItemController {
         command.setSourceRef(request.getSourceRef());
         command.setFileName(file.getOriginalFilename());
         command.setContentType(file.getContentType());
-        try {
-            command.setFileBytes(file.getBytes());
-        } catch (IOException exception) {
-            throw new BizException(ErrorCodes.SYSTEM_EXECUTION_ERROR, "Read upload file failed");
-        }
+        command.setFileStreamSupplier(fileStreamSupplier(file));
+        command.setFileSize(file.getSize());
         return command;
     }
 

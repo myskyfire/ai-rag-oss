@@ -306,9 +306,9 @@ class EvalRunner:
         """answer 模式：在检索指标之上，用真实 QA 链路生成答案并评答案质量。
 
         生成走 LlmWorker.ask()，与线上问答同一 prompt 模板，保证评的是真实系统；
-        判官走 generate_raw() + judge_config 覆盖。生成与判官的 LLM 配置均优先取
-        Java 随 eval_config 下发的 model_params（源自 Web 模型管理 kb_model），
-        未下发时回退进程内 ModelServiceSettings（.env，兼容旧部署）。
+        判官走 generate_raw() + judge_config 覆盖。生成与判官的 LLM 配置均取
+        Java 随 eval_config 下发的 model_params（源自 Web 模型管理 kb_model）；
+        判官未独立下发时回退到生成模型并标注自评偏差，不再读取 EVAL_JUDGE_* 环境变量。
         答案质量指标只写入 answer_metrics_json 与 metric_summary，不改门禁判定
         （Java EvalGate 默认不配置这些键 → report_only）。
         """
@@ -318,7 +318,7 @@ class EvalRunner:
         worker = MultiRecallWorker()
         qa_worker = LlmWorker()
 
-        # 生成模型配置：优先用 Java 下发的 llm_model_params；未下发走进程默认（.env）。
+        # 生成模型配置：优先用 Java 下发的 llm_model_params；未下发时使用占位模型（无 .env 兜底）。
         # 字段名与 LLMClient.generate 的 knowledge_base_config 契约一致。
         gen_params = self._as_dict(eval_config.get("llm_model_params"))
         if not gen_params:
@@ -332,7 +332,7 @@ class EvalRunner:
             or self._settings.model_services.llm_model
         )
 
-        # judge 配置：优先用 Java 下发的 judge_model_params；回退 .env 与生成模型。
+        # judge 配置：优先用 Java 下发的 judge_model_params；未下发回退生成模型并标注自评偏差。
         judge_override = self._as_dict(eval_config.get("judge_model_params"))
         judge_config, self_bias = build_judge_config(
             self._settings.model_services, gen_model, judge_override

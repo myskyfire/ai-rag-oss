@@ -118,7 +118,7 @@ class ChunkService:
         elif strategy == "whole_document":
             result = self._chunk_whole_document(source_text, doc_title, chunk_size)
         elif strategy == "semantic":
-            result = self._chunk_semantic(
+            result = await self._chunk_semantic(
                 source_text, doc_title, chunk_size, overlap_size,
                 llm_endpoint=llm_endpoint, llm_model=llm_model, llm_api_key=llm_api_key,
             )
@@ -986,7 +986,7 @@ class ChunkService:
     # ═══════════════════════════════════════════════════════════
 
     @staticmethod
-    def _chunk_semantic(
+    async def _chunk_semantic(
         text: str,
         doc_title: str,
         chunk_size: int,
@@ -1021,7 +1021,7 @@ class ChunkService:
                 llm_model=llm_model,
                 llm_api_key=llm_api_key,
             )
-            result = splitter.detect_boundaries(paragraphs)
+            result = await splitter.detect_boundaries(paragraphs)
         except Exception as e:
             logger.warning("【语义切分】SemanticSplitter 初始化/调用失败，降级为 paragraph | error=%s",
                            str(e)[:200])

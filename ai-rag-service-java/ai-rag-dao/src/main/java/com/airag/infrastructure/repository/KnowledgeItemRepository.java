@@ -887,15 +887,35 @@ public class KnowledgeItemRepository {
     // ---- v1.7 上下文窗口 ----
 
     /**
-     * 按 itemId + chunkNo 查询单个分块（用于取命中块的权威 sectionTitle）。
+     * 上下文展开的版本收窄：多版本分片在 kb_item_chunk 同表共存，靠 version_no / is_effective 区分。
+     * 命中块带版本号时锁定同一版本（避免蓝绿切换瞬间向量库与 MySQL 生效版本短暂不一致导致取不到块），
+     * 否则只取当前生效版本，禁止历史版本分片混入同节/相邻上下文。
+     */
+    private static LambdaQueryWrapper<ItemChunkEntity> applyContextVersionScope(
+            LambdaQueryWrapper<ItemChunkEntity> wrapper, Integer versionNo) {
+        if (versionNo != null) {
+            wrapper.eq(ItemChunkEntity::getVersionNo, versionNo);
+        } else {
+            wrapper.eq(ItemChunkEntity::getIsEffective, 1);
+        }
+        return wrapper;
+    }
+
+    /**
+     * 按 itemId + chunkNo 查询单个分块（用于取命中块的权威 sectionTitle）；不指定版本时仅取生效版本。
      */
     public ItemChunkEntity findChunkByItemIdAndChunkNo(Long itemId, int chunkNo) {
+        return findChunkByItemIdAndChunkNo(itemId, chunkNo, null);
+    }
+
+    public ItemChunkEntity findChunkByItemIdAndChunkNo(Long itemId, int chunkNo, Integer versionNo) {
         if (itemId == null) {
             return null;
         }
-        return itemChunkMapper.selectOne(new LambdaQueryWrapper<ItemChunkEntity>()
-                .eq(ItemChunkEntity::getItemId, itemId)
-                .eq(ItemChunkEntity::getChunkNo, chunkNo)
+        return itemChunkMapper.selectOne(applyContextVersionScope(
+                new LambdaQueryWrapper<ItemChunkEntity>()
+                        .eq(ItemChunkEntity::getItemId, itemId)
+                        .eq(ItemChunkEntity::getChunkNo, chunkNo), versionNo)
                 .last("limit 1"));
     }
 
@@ -903,13 +923,19 @@ public class KnowledgeItemRepository {
      * 按 itemId + sectionTitle 查询同一小节的全部分块（v1.7.1 同节展开）。
      */
     public List<ItemChunkEntity> listChunksByItemIdAndSectionTitle(Long itemId, String sectionTitle) {
+        return listChunksByItemIdAndSectionTitle(itemId, sectionTitle, null);
+    }
+
+    public List<ItemChunkEntity> listChunksByItemIdAndSectionTitle(Long itemId, String sectionTitle,
+                                                                  Integer versionNo) {
         if (itemId == null || sectionTitle == null || sectionTitle.isBlank()) {
             return new ArrayList<>();
         }
-        LambdaQueryWrapper<ItemChunkEntity> wrapper = new LambdaQueryWrapper<ItemChunkEntity>()
-                .eq(ItemChunkEntity::getItemId, itemId)
-                .eq(ItemChunkEntity::getSectionTitle, sectionTitle)
-                .ne(ItemChunkEntity::getChunkText, "")
+        LambdaQueryWrapper<ItemChunkEntity> wrapper = applyContextVersionScope(
+                new LambdaQueryWrapper<ItemChunkEntity>()
+                        .eq(ItemChunkEntity::getItemId, itemId)
+                        .eq(ItemChunkEntity::getSectionTitle, sectionTitle)
+                        .ne(ItemChunkEntity::getChunkText, ""), versionNo)
                 .orderByAsc(ItemChunkEntity::getChunkNo);
         return itemChunkMapper.selectList(wrapper);
     }
@@ -918,11 +944,17 @@ public class KnowledgeItemRepository {
      * 按 itemId 和 chunkNo 范围查询分块（上下文窗口扩展 / 同节展开兜底）。
      */
     public List<ItemChunkEntity> listChunksByItemIdAndChunkNoRange(Long itemId, int fromChunkNo, int toChunkNo) {
-        LambdaQueryWrapper<ItemChunkEntity> wrapper = new LambdaQueryWrapper<ItemChunkEntity>()
-                .eq(ItemChunkEntity::getItemId, itemId)
-                .ne(ItemChunkEntity::getChunkText, "")
-                .ge(ItemChunkEntity::getChunkNo, fromChunkNo)
-                .le(ItemChunkEntity::getChunkNo, toChunkNo)
+        return listChunksByItemIdAndChunkNoRange(itemId, fromChunkNo, toChunkNo, null);
+    }
+
+    public List<ItemChunkEntity> listChunksByItemIdAndChunkNoRange(Long itemId, int fromChunkNo, int toChunkNo,
+                                                                   Integer versionNo) {
+        LambdaQueryWrapper<ItemChunkEntity> wrapper = applyContextVersionScope(
+                new LambdaQueryWrapper<ItemChunkEntity>()
+                        .eq(ItemChunkEntity::getItemId, itemId)
+                        .ne(ItemChunkEntity::getChunkText, "")
+                        .ge(ItemChunkEntity::getChunkNo, fromChunkNo)
+                        .le(ItemChunkEntity::getChunkNo, toChunkNo), versionNo)
                 .orderByAsc(ItemChunkEntity::getChunkNo);
         return itemChunkMapper.selectList(wrapper);
     }
@@ -972,11 +1004,25 @@ public class KnowledgeItemRepository {
      * 查找需要一致性巡检的 items：有 chunk 记录且 index_status='success'。
      */
     public List<KnowledgeItemEntity> findItemsNeedingReconcile(int limit) {
-        return knowledgeItemMapper.selectList(
-            new LambdaQueryWrapper<KnowledgeItemEntity>()
-                .eq(KnowledgeItemEntity::getIndexStatus, "success")
-                .eq(KnowledgeItemEntity::getIsDeleted, 0)
-                .last("limit " + limit));
+        return findItemsNeedingReconcileAfter(null, limit);
+    }
+
+    /**
+     * 按 id 游标查找需要一致性巡检的 items（id > afterId，升序取 limit 条）。
+     *
+     * <p>相比固定取前 N 条的旧实现，游标轮转保证存量条目超过 {@code limit} 时
+     * 不会长期饿死尾部条目。{@code afterId == null} 表示从头部开始。</p>
+     */
+    public List<KnowledgeItemEntity> findItemsNeedingReconcileAfter(Long afterId, int limit) {
+        LambdaQueryWrapper<KnowledgeItemEntity> wrapper = new LambdaQueryWrapper<KnowledgeItemEntity>()
+            .eq(KnowledgeItemEntity::getIndexStatus, "success")
+            .eq(KnowledgeItemEntity::getIsDeleted, 0);
+        if (afterId != null) {
+            wrapper.gt(KnowledgeItemEntity::getId, afterId);
+        }
+        wrapper.orderByAsc(KnowledgeItemEntity::getId)
+            .last("limit " + limit);
+        return knowledgeItemMapper.selectList(wrapper);
     }
 
     /**

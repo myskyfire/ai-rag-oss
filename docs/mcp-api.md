@@ -9,6 +9,7 @@
 | 日期 | 2026-08-07 |
 | 适用范围 | 第三方 AI 客户端（Claude Desktop、Cursor、Codex CLI、自研 Agent 等）通过 MCP 协议调用 RAG 平台 |
 | 协议版本 | Model Context Protocol `2025-03-26` |
+| 代码校准日期 | 2026-12-29（工具清单、ResourceTemplate、能力位、参数与返回字段按当前工作区代码核对） |
 
 ---
 
@@ -43,7 +44,7 @@ MCP（Model Context Protocol）是 Anthropic 发布的开放协议，定义了 A
 
 #### 2.4.1 Token 传递
 
-MCP 端点为 `POST /ai-rag-service-java/mcp`。**推荐且当前生效的方式是 Bearer JWT（HS256 短效服务 Token）**，由 `CrossSystemAuthInterceptor` 验签解析；`systemId` 必须命中平台白名单。
+MCP 端点为 `POST /ai-rag-service-java/mcp`。跨系统 Bearer 凭证只接受两类：① `sk-rag-` 前缀团队级 API Key（在平台 API Key 管理页创建，能力范围与知识库白名单实时读取 `kb_api_key` 表）；② Bearer JWT（HS256 短效服务 Token），由 `CrossSystemAuthInterceptor` 验签解析，`systemId` 必须命中平台白名单。旧三段式简单 Token 已彻底移除。
 
 **获取 Token**：用 client 凭据调用 `POST /rag/auth/service-token/exchange`（默认关闭，需管理员启用），服务端根据外部身份映射权威解析 `internalUserId` 并签发短效 token（默认 5 分钟），调用方拿不到签名密钥。
 
@@ -76,9 +77,9 @@ Authorization: Bearer <JWT: systemId=cs-platform, externalUserId=zhangsan,
 
 内部登录用户走 Sa-Token 会话，身份来源 `login`，`externalUserId` 为空，问答隔离键为空——行为与存量一致，不受用户级隔离影响。
 
-> **兼容说明**：简单三段格式 `<systemId>:<externalUserId>:<internalUserId>` 已默认关闭（`rag.cross-system.legacy-simple-token-enabled=false`），且仅允许映射 admin(0)，不推荐新接入使用。旧文档示例中的 `internalUserId=2` 在该模式下会被拒绝。
+> **历史说明**：旧三段式简单 Token（`<systemId>:<externalUserId>:<internalUserId>`，如 `aiops:zhangsan:2`）及其 `legacySimpleTokenEnabled` 开关、兼容代码已彻底移除，平台不再接受该格式。
 
-> **鉴权强度（当前版本）**：`/mcp/**` 已启用 **fail-closed**（`rag.cross-system.mcp-auth-required=true`，默认开启）——无有效身份或 Token 解析失败时拦截器直接返回 **401**，不再依赖"数据过滤为空"兜底。合法身份来源为有效 Bearer JWT 或内部登录会话；OPTIONS 预检与 `/health` 不受影响。灰度回退可显式设 `mcp-auth-required=false`，但不符安全基线。
+> **鉴权强度（当前版本）**：`/mcp/**` 已启用 **fail-closed**（`rag.cross-system.mcp-auth-required=true`，默认开启）——无有效身份或凭证解析失败时拦截器直接返回 **401**，不再依赖"数据过滤为空"兜底。合法身份来源为有效 Bearer 凭证（`sk-rag-` API Key 或 HS256 JWT）或内部登录会话；OPTIONS 预检与 `/health` 不受影响。灰度回退可显式设 `mcp-auth-required=false`，但不符安全基线。
 
 > **actor 来源（防伪造）**：`actorType/actorId/delegationMode` 不接受调用方在换取 token 时传入，而是由平台侧 `rag.cross-system.systems[n].externalIdentities[m]` 对每个外部用户**权威声明**——即"哪个具体用户可以以哪个数字员工身份执行"由平台配置决定，调用方即便持有 client 凭据也无法自报 agent 身份。委托关系的服务端强校验（OBO token exchange）仍是后续版本能力。
 
@@ -121,7 +122,7 @@ RAG 平台基于 `internalUserId` 进行权限过滤，调用方只能检索到�
     "rag": {
       "url": "https://your-rag-platform.com/ai-rag-service-java/mcp",
       "headers": {
-        "Authorization": "Bearer <your-token>"
+        "Authorization": "Bearer sk-rag-xxxxxxxx"
       }
     }
   }
@@ -132,14 +133,16 @@ RAG 平台基于 `internalUserId` 进行权限过滤，调用方只能检索到�
 
 ```bash
 codex mcp add rag --url https://your-rag-platform.com/ai-rag-service-java/mcp \
-  --header "Authorization: Bearer <your-token>"
+  --header "Authorization: Bearer sk-rag-xxxxxxxx"
 ```
 
 ---
 
-### 2.5 MCP 能力边界
+### 2.7 MCP 能力边界
 
-MCP 仅暴露检索、问答和已注册的通用知识条目能力。`POST /rag/upstream/kbs/{kbCode}/structured-sources/publish` 是已登记跨系统的 HTTP 专用发布接口：它接收严格受限的 PRD JSON，持久化 `Idempotency-Key` 所有权，触发异步正文入库并同步声明图关系；初始 Chunk 尚未就绪时由内部 Java↔Python 补锚流程恢复锚点。`POST /rag/graph-query` 同样是 **HTTP 专用的只读图谱分析接口**，不是 MCP Tool 或 ResourceTemplate；因此 `tools/list`、`tools/call`、`resources/list` 和 `resources/read` 不会暴露 `sourceResults`、`referenceImpact`、图路径或 provenance 响应。HTTP 调用方应查阅 [HTTP API 参考](http-api.md) 的“通用图谱分析”章节。**不提供 MCP tool、MCP resource 或任何对外补锚接口**，第三方 AI 客户端不能调用。
+MCP 暴露检索、问答、通用知识条目和只读图谱分析能力，其中图谱分析通过 `ragGraphQuery` Tool 开放（需 `retrieve` 能力），与 HTTP 的 `POST /rag/graph-query` 共用同一套单知识库授权与敏感范围校验；响应分区与字段说明见 [HTTP API 参考](http-api.md) 的“通用图谱分析”章节。图谱分析不提供 MCP ResourceTemplate。
+
+`POST /rag/upstream/kbs/{kbCode}/structured-sources/publish` 是已登记跨系统的 HTTP 专用发布接口：它接收严格受限的 PRD JSON，持久化 `Idempotency-Key` 所有权，触发异步正文入库并同步声明图关系；初始 Chunk 尚未就绪时由内部 Java↔Python 补锚流程恢复锚点。该发布接口及补锚流程**不提供 MCP tool、MCP resource 或任何对外补锚接口**，第三方 AI 客户端不能调用。
 
 ---
 
@@ -342,7 +345,7 @@ Mcp-Session-Id: <sessionId>
   "result": {
     "protocolVersion": "2025-03-26",
     "capabilities": { "tools": {} },
-    "serverInfo": { "name": "RAG-MCP-Server", "version": "1.0" }
+    "serverInfo": { "name": "RAG-MCP-Server", "version": "0.1.0" }
   }
 }
 ```
@@ -365,12 +368,12 @@ Mcp-Session-Id: <sessionId>
     "tools": [
       {
         "name": "ragSearch",
-        "description": "在 RAG 知识库中执行语义检索，返回最相关的知识分块列表。支持 hybrid/vector/keyword/title_tag 四种检索模式，v1.6 新增 freshssPreset/minFreshness 知识新鲜度控制，v1.7 新增 searchIntent/contextWindow 搜索意图预设与上下文窗口",
+        "description": "在 RAG 知识库中执行语义检索，返回最相关的知识分块列表。支持 hybrid/vector/keyword/title_tag 四种检索模式，v1.6 新增 freshnessPreset/minFreshness 知识新鲜度控制，v1.7 新增 searchIntent/contextWindow 搜索意图预设与上下文窗口；支持可选 relationshipExpansion 声明式关系扩展（高级，默认关闭）",
         "inputSchema": { ... }
       },
       {
         "name": "ragAnswer",
-        "description": "基于 RAG 知识库回答问题，先检索再调用 LLM 生成答案，可返回引用来源",
+        "description": "基于 RAG 知识库回答问题，先检索再调用 LLM 生成答案，可返回引用来源；searchOverrides 支持 relationshipExpansion（高级，默认关闭）",
         "inputSchema": { ... }
       },
       {
@@ -415,12 +418,27 @@ Mcp-Session-Id: <sessionId>
       },
       {
         "name": "ragListModels",
-        "description": "查询 RAG 平台可用的模型列表，按类型（embedding/reranker/file_processing/llm/multimodal/multimodal_embedding）分组返回，包含模型编码、名称、提供商、默认维度、最大 Token 数、API 地址（脱敏）等信息。可选 modelType 参数筛选特定类型的模型",
+        "description": "查询 RAG 平台可用的模型列表，按类型（embedding/reranker/file_processing/llm）分组返回，包含模型编码、名称、提供商、默认维度、最大 Token 数、API 地址（脱敏）等信息。可选 modelType 参数筛选特定类型的模型",
         "inputSchema": { ... }
       },
       {
         "name": "ragGetModel",
         "description": "按类型获取 RAG 平台的默认模型配置，返回模型编码、名称、提供商、默认维度、最大 Token 数、API 地址（脱敏）、扩展配置等完整信息。用于调用方了解当前正在使用的模型参数",
+        "inputSchema": { ... }
+      },
+      {
+        "name": "ragListTags",
+        "description": "发现知识库内可用标签及文档数，用于按标签筛选前的标签枚举（需 read_items 能力）",
+        "inputSchema": { ... }
+      },
+      {
+        "name": "ragGetItemProgress",
+        "description": "查询知识对象的异步入库进度，配合 ragCreateTextItem 确认解析、分片与索引是否就绪（需 ingest 能力）",
+        "inputSchema": { ... }
+      },
+      {
+        "name": "ragGraphQuery",
+        "description": "基于知识图谱做只读分析查询，支持影响范围、依赖关系与证据片段（需 retrieve 能力）",
         "inputSchema": { ... }
       }
     ]
@@ -428,7 +446,7 @@ Mcp-Session-Id: <sessionId>
 }
 ```
 
-> **v1.9 更新**：新增 `ragListModels` 和 `ragGetModel` 两个模型管理查询工具，调用方可查询 RAG 平台已配置的模型列表和默认模型信息。**v2.0 更新**：开放 `ragAnswer` 问答工具（原二期预留），支持基于 RAG 知识库检索后调用 LLM 生成答案。当前共 14 个 MCP 工具（另加 6 个 `rag://` 资源模板）。
+> **v1.9 更新**：新增 `ragListModels` 和 `ragGetModel` 两个模型管理查询工具，调用方可查询 RAG 平台已配置的模型列表和默认模型信息。**v2.0 更新**：开放 `ragAnswer` 问答工具（原二期预留），支持基于 RAG 知识库检索后调用 LLM 生成答案。**v2.2 更新**：新增 `ragListTags`、`ragGetItemProgress` 与 `ragGraphQuery`。当前共 15 个 MCP 工具（另加 6 个 `rag://` 资源模板），按 API Key 能力位授权。
 
 ### 5.3 工具调用：tools/call
 
@@ -615,11 +633,17 @@ Mcp-Session-Id: <sessionId>
     "contextWindow": {
       "type": "integer",
       "description": "v1.7 新增 上下文窗口大小，0-20，默认 0。返回命中 chunk 前后的相邻 chunk 以提供更完整上下文。如传 1 返回前后各 1 个相邻 chunk。结果在 metadata.contextWindow 中记录实际扩展的 chunk 范围"
+    },
+    "relationshipExpansion": {
+      "type": "object",
+      "description": "声明式关系扩展（高级可选，默认关闭）。仅 enabled=true 且 sourceNamespace(1-64)+anchorEntityIds(1-20项,每项1-128) 必填时执行；maxHops 1-2(默认1)，neighborLimit/chunkLimit 1-200(默认50)，allowedRelations 0-100项。会增加一次图扩展查询开销，失败降级保留基线结果；仅做关系候选补充与去重，不等同于 ragGraphQuery 图谱分析。需要 CAP_RETRIEVE 能力位。"
     }
   },
   "required": ["query"]
 }
 ```
+
+> **关系扩展（`relationshipExpansion`，默认关闭）**：`ragSearch` 可直接传该对象，`ragAnswer` 通过 `searchOverrides.relationshipExpansion` 传入；默认不传/false 完全维持既有检索。启用后需要 `CAP_RETRIEVE`（`ragAnswer` 需 `CAP_CHAT`）能力位；参数非法返回参数错误。与 `ragGraphQuery` 的区别：后者用于显式图谱分析（实体/邻居/统计/图查询），关系扩展只是检索结果的补充召回并对基线结果去重、保留 `source=relationship` 关系解释（`resultView=structured`）。
 
 **调用示例**
 
@@ -708,7 +732,7 @@ Mcp-Session-Id: <sessionId>
 | `hits[].snippet` | String | 匹配的分块文本片段 |
 | `hits[].score` | Double | 相关性得分（归一化到 0-1） |
 | `hits[].rerankScore` | Double | ReRank 重排序得分（`needRerank=true` 时返回） |
-| `hits[].chunkType` | String | 分块类型：`text` / `table` / `code` / `faq` / `image` |
+| `hits[].chunkType` | String | 分块类型：`text` / `table` / `faq` / `title` / `image` / `code` / `semantic` / `policy_clause` |
 | `hits[].sectionTitle` | String | 所属章节标题 |
 | `hits[].sourceType` | String | 来源：`upload` / `manual_input` / `feishu` / `confluence` / `url_import` / `api_push` 及扩展连接器类型 |
 | `hits[].sourceUrl` | String | 原始文件 URL（如有） |
@@ -716,7 +740,7 @@ Mcp-Session-Id: <sessionId>
 | `hits[].sourcePage` | Integer | 源文件页码（PDF/Word） |
 | `hits[].chunkNo` | Integer | 分块在文档中的序号 |
 | `hits[].highlights` | Array | 命中关键词高亮列表 |
-| `hits[].knowledgeType` | String | 知识类型：`document` / `faq` / `guide` |
+| `hits[].knowledgeType` | String | 知识类型：`document` / `faq` / `folder` / `image`；API 推送另接受 `incident` / `case` / `ticket` |
 | `hits[].totalChunksInDoc` | Integer | 该文档总分块数 |
 | `hits[].snippetLength` | Integer | 片段文本长度 |
 | `hits[].typedAttributes` | Map | v1.3：类型化扩展属性。仅 `resultView=structured` 时返回。来源：`kb_item.ext_attrs`，按调用方声明的 `returnFields` 返回对应字段 |
@@ -777,7 +801,7 @@ Mcp-Session-Id: <sessionId>
     },
     "searchOverrides": {
       "type": "object",
-      "description": "检索参数覆写（可选）。仅非 null 字段覆盖默认值，null 字段保持服务端默认行为。包含 searchMode/needRerank/vectorWeight/bm25Weight/titleWeight/entityWeight/tagWeight/vectorTopK/bm25TopK/titleTopK/entityTopK/tagTopK/rerankTopN/scoreThreshold/searchIntent/freshnessPreset/contextWindow/filters/exclude/sortBy",
+      "description": "检索参数覆写（可选）。仅非 null 字段覆盖默认值，null 字段保持服务端默认行为。包含 searchMode/needRerank/vectorWeight/bm25Weight/titleWeight/entityWeight/tagWeight/vectorTopK/bm25TopK/titleTopK/entityTopK/tagTopK/rerankTopN/scoreThreshold/searchIntent/freshnessPreset/contextWindow/relationshipExpansion/filters/exclude/sortBy",
       "properties": {
         "searchMode": { "type": "string", "description": "召回模式: vector / keyword / title_tag / hybrid" },
         "needRerank": { "type": "boolean", "description": "是否启用 rerank 重排序" },
@@ -796,6 +820,7 @@ Mcp-Session-Id: <sessionId>
         "searchIntent": { "type": "string", "description": "检索意图预设: precise / overview / troubleshoot / quick_fact / balanced" },
         "freshnessPreset": { "type": "string", "description": "新鲜度预设: realtime / recent / standard / longterm / permanent" },
         "contextWindow": { "type": "integer", "description": "分块上下文窗口大小" },
+        "relationshipExpansion": { "type": "object", "description": "声明式关系扩展（高级，默认关闭）；结构/约束同 ragSearch 的 relationshipExpansion，开启后额外图扩展开销且失败降级基线结果" },
         "filters": { "type": "object", "description": "过滤条件（白名单字段 + extAttrs 扩展映射）" },
         "exclude": { "type": "object", "description": "排除/否定过滤条件" },
         "sortBy": { "type": "array", "description": "排序策略" }
@@ -1009,7 +1034,8 @@ Mcp-Session-Id: <sessionId>
     "detailedAnswer": "是的，RAG 平台 v1.3 起已支持标签过滤检索。具体用法：\n\n1. 在 ragSearch 的 filters 字段中传入 `tags` 数组\n2. 示例：`\"filters\": {\"tags\": [\"系统A\", \"故障排查\"]}`\n3. 同时支持多标签 AND 逻辑、与其他 filter 条件组合\n\n详细文档见 http-api.md §3.3。",
     "capabilityMatch": {
       "level": "full_match",
-      "detail": "该能力已在 v1.3 正式支持，通过 filters.tags 参数可直接使用。"
+      "matchedFeatures": ["标签过滤检索"],
+      "gapDescription": "该能力已在 v1.3 正式支持，通过 filters.tags 参数可直接使用。"
     },
     "actionItems": [
       "在 ragSearch 调用中添加 filters.tags 参数",
@@ -1032,13 +1058,14 @@ Mcp-Session-Id: <sessionId>
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `questionId` | string | 问题唯一标识 |
-| `status` | string | 问题状态：`pending` / `replied` |
+| `status` | string | 问题状态：`pending` / `processing` / `replied` / `not_found` |
 | `reply` | object | 回复对象（仅 `replied` 状态时存在） |
 | `reply.summary` | string | 回复摘要（一句话总结） |
 | `reply.detailedAnswer` | string | 详细回答（Markdown 格式） |
 | `reply.capabilityMatch` | object | 能力匹配度评估 |
-| `reply.capabilityMatch.level` | string | 匹配级别：`full_match`（完全匹配）、`partial_match`（部分匹配）、`gap_found`（存在缺口）、`not_applicable`（不适用） |
-| `reply.capabilityMatch.detail` | string | 匹配评估详细说明 |
+| `reply.capabilityMatch.level` | string | 匹配级别：`full_match`（完全匹配）、`partial_match`（部分匹配）、`combinable`（可组合）、`gap`（存在缺口）、`not_applicable`（不适用）、`rejected`（安全护栏拒绝，问题未进入队列） |
+| `reply.capabilityMatch.matchedFeatures` | array | 命中的能力特征列表 |
+| `reply.capabilityMatch.gapDescription` | string | 缺口/匹配评估详细说明 |
 | `reply.actionItems` | array | 建议的行动项列表 |
 | `reply.references` | array | 引用的参考文档列表 |
 | `reply.replyRound` | integer | 当前回复轮次（从 1 开始） |
@@ -1220,7 +1247,7 @@ Mcp-Session-Id: <sessionId>
     },
     "knowledgeType": {
       "type": "string",
-      "description": "知识类型过滤：document / faq / guide / folder，不传返回全部"
+      "description": "知识类型过滤：document / faq / folder / image，不传返回全部"
     },
     "pageNo": {
       "type": "integer",
@@ -1286,8 +1313,8 @@ Mcp-Session-Id: <sessionId>
     },
     "knowledgeType": {
       "type": "string",
-      "enum": ["document", "faq", "guide"],
-      "description": "知识类型"
+      "enum": ["document", "faq", "incident", "case", "ticket"],
+      "description": "知识类型：document / faq；API 推送另接受 incident / case / ticket"
     },
     "content": {
       "type": "string",
@@ -1343,7 +1370,7 @@ Mcp-Session-Id: <sessionId>
 }
 ```
 
-> 创建后异步执行解析→向量化→索引流程，可通过 `ragGetItem` 查询处理进度。
+> 创建后异步执行解析→向量化→索引流程，可通过 `ragGetItemProgress` 查询处理进度。
 
 ---
 	
@@ -1384,7 +1411,7 @@ Mcp-Session-Id: <sessionId>
 
 ### 6.11 ragListModels — 查询可用模型列表（v1.9 新增）
 
-查询 RAG 平台已配置的可用模型列表，按类型（embedding/reranker/file_processing/llm/multimodal/multimodal_embedding）分组返回。包含模型编码、名称、提供商、默认维度、最大 Token 数、API 地址（脱敏，不返回真实 API Key）等信息。
+查询 RAG 平台已配置的可用模型列表，按类型（embedding/reranker/file_processing/llm）分组返回。包含模型编码、名称、提供商、默认维度、最大 Token 数、API 地址（脱敏，不返回真实 API Key）等信息。
 
 **inputSchema**
 
@@ -1394,8 +1421,8 @@ Mcp-Session-Id: <sessionId>
   "properties": {
     "modelType": {
       "type": "string",
-      "enum": ["embedding", "reranker", "file_processing", "llm", "multimodal", "multimodal_embedding"],
-      "description": "模型类型过滤（可选）。不传则返回全部类型的模型。embedding: 向量嵌入模型 / reranker: 重排序模型 / file_processing: 文件处理模型 / llm: 大语言模型 / multimodal: 多模态问答模型 / multimodal_embedding: 多模态向量模型"
+      "enum": ["embedding", "reranker", "file_processing", "llm"],
+      "description": "模型类型过滤（可选）。不传则返回全部类型的模型。embedding: 向量嵌入模型 / reranker: 重排序模型 / file_processing: 文件处理模型 / llm: 大语言模型"
     }
   }
 }
@@ -1518,8 +1545,8 @@ Mcp-Session-Id: <sessionId>
   "properties": {
     "modelType": {
       "type": "string",
-      "enum": ["embedding", "reranker", "file_processing", "llm", "multimodal", "multimodal_embedding"],
-      "description": "模型类型（必填）。embedding: 向量嵌入模型 / reranker: 重排序模型 / file_processing: 文件处理模型 / llm: 大语言模型 / multimodal: 多模态问答模型 / multimodal_embedding: 多模态向量模型"
+      "enum": ["embedding", "reranker", "file_processing", "llm"],
+      "description": "模型类型（必填）。embedding: 向量嵌入模型 / reranker: 重排序模型 / file_processing: 文件处理模型 / llm: 大语言模型"
     }
   },
   "required": ["modelType"]
@@ -1596,21 +1623,133 @@ Mcp-Session-Id: <sessionId>
 | `model.description` | String | 模型描述 |
 | `model.sortOrder` | Integer | 排序序号 |
 | `model.apiUrl` | String | 模型 API 地址（脱敏：仅返回地址，不泄漏 API Key） |
-| `model.apiKeyRef` | String | API Key 引用名（不返回真实 Key） |
+| `model.apiKeyConfigured` | Boolean | 是否已配置 API Key（不返回真实 Key） |
 | `model.extConfig` | Object | 扩展配置（如 temperature、top_p 等） |
 | `message` | String | 错误提示信息（`found=false` 时存在） |
 
+### 6.13 ragListTags — 发现知识库标签（v2.1 新增）
+
+发现指定知识库内可用的标签及其文档数，用于在按标签检索（`ragSearch.tags`）或写入标签（`ragCreateTextItem.tags`）前确认合法标签名，避免猜测不存在的标签。能力位：`read_items`。
+
+**请求参数**
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---:|---|
+| `kbId` | String | 否 | 知识库 ID（Snowflake 19 位字符串） |
+| `kbCode` | String | 否 | 知识库编码（如 `sys_a_kb`）；与 `kbId` 同时传时 **code 优先** |
+| `keyword` | String | 否 | 标签名关键字过滤，大小写不敏感；不传返回全部标签 |
+
+> `kbId` 与 `kbCode` 至少传一个，两者都不传返回 `BAD_REQUEST`；知识库编码不存在返回 `RESOURCE_NOT_FOUND`。
+
+**返回结果**（`content[0].text` 反序列化后）
+
+```json
+{
+  "kbId": "1001",
+  "tags": [
+    { "name": "故障排查", "docCount": 12 },
+    { "name": "升级", "docCount": 5 }
+  ],
+  "total": 2
+}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `kbId` | String | 解析后的知识库 ID |
+| `tags` | Array<Object> | 标签列表 |
+| `tags[].name` | String | 标签名，可直接传给 `ragSearch.tags` / `ragCreateTextItem.tags` |
+| `tags[].docCount` | Integer | 使用该标签的文档数 |
+| `total` | Integer | 标签总数 |
+
+### 6.14 ragGetItemProgress — 查询知识对象入库进度（v2.2 新增）
+
+在 `ragCreateTextItem` 之后确认解析、分片与索引是否完成。能力位：`ingest`；受当前身份与 API Key 知识库白名单双重约束。
+
+**请求参数**
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---:|---|
+| `itemId` | String | 是 | 知识对象 ID（Snowflake 19 位字符串），即 `ragCreateTextItem` 返回的 `itemId` |
+
+**返回结果**（`content[0].text` 反序列化后）
+
+```json
+{
+  "itemId": "20001",
+  "taskStatus": "processing",
+  "progress": 60,
+  "currentStage": "embedding",
+  "currentStageLabel": "向量化",
+  "stalled": false,
+  "errorCode": null,
+  "errorMessage": null,
+  "stages": [
+    { "stage": "parse", "label": "解析", "status": "success" },
+    { "stage": "embedding", "label": "向量化", "status": "processing" }
+  ]
+}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `itemId` | Long/String | 知识对象 ID |
+| `taskStatus` | String | 任务状态（pending / processing / success / failed 等） |
+| `progress` | Integer | 进度百分比（0–100） |
+| `currentStage` | String | 当前阶段标识 |
+| `currentStageLabel` | String | 当前阶段中文标签 |
+| `stalled` | Boolean | 是否疑似卡住（阶段长时间无推进） |
+| `errorCode` | String | 错误码；无错误为 `null` |
+| `errorMessage` | String | 受控错误摘要；无错误为 `null` |
+| `stages` | Array<Object> | 各阶段进度明细（stage / label / status） |
+
+> 本工具只暴露用户可查看的最小安全切片，不返回内部任务号、文件标识或完整任务载荷。
+
+### 6.15 ragGraphQuery — 图谱分析查询（v2.2 新增）
+
+基于知识图谱（Neo4j）回答实体关系、影响面、依赖链路等结构化问题，返回分析答案、子图节点/边与证据片段三部分。能力位：`retrieve`。适用场景："X 系统升级会影响哪些模块"、"A 故障与 B 配置之间有什么关联"、检索式问答难以覆盖的多跳关系推理。
+
+**请求参数**
+
+| 参数 | 类型 | 必填 | 说明 |
+|---|---|---:|---|
+| `query` | String | 是 | 自然语言分析问题，如 "升级 ECP 会影响哪些组件" |
+| `kbId` | Long | 否 | 限定知识库 ID；不传则跨库分析 |
+| `sourceKind` | String | 否 | 图谱来源过滤：`inferred`（推断图谱）/ `declared`（声明式关系） |
+| `analysisGoal` | String | 否 | 分析目标（影响答案生成策略）：`impact_analysis` / `dependency` / `root_cause` / `overview` |
+| `maxHops` | Integer | 否 | 最大遍历跳数，默认 3，范围 1–5 |
+| `nodeLimit` | Integer | 否 | 返回节点数上限，默认 50 |
+| `needEvidence` | Boolean | 否 | 是否返回证据片段，默认 `true` |
+| `allowedRelations` | Array<String> | 否 | 关系类型白名单，如 `["depends_on", "relates_to"]` |
+
+**返回结果**（`GraphQueryResponse`，`content[0].text` 反序列化后）
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `plan` | Object | 查询规划：意图、来源、分析目标、候选实体、未识别术语与遍历上限（limits: maxHops/nodeLimit/edgeLimit/pathLimit/evidenceLimit） |
+| `graph` | Object | 子图：`nodes`、`edges`、`paths`、`graphText`、`truncated` |
+| `impactSummary` | Object | 影响面摘要：锚点实体、是否部分覆盖、直接/间接/上下文受影响项 |
+| `evidence` | Array<Object> | 图证据片段：来源、锚点、itemId/chunkId、标题、snippet、来源引用、版本、状态、路径实体 |
+| `searchResults` | Array<SearchHitVO> | 普通检索补充结果，与图关系严格隔离 |
+| `sourceResults` | Object | 分来源事实分区：`declared` / `inferred`，两者绝不合并 |
+| `ragSupplement` | Object | 正文检索补充（referenceOnly，不构成图谱关系或确认影响结论） |
+| `answer` | String | 分析答案文本 |
+| `answerStatus` | String | 答案状态（如 `not_requested` / 已生成） |
+| `warnings` | Array<String> | 告警提示 |
+
+> 图谱分析与 HTTP `POST /rag/graph-query` 共用同一套单知识库授权与敏感范围校验；声明式事实、推断事实与正文检索补充分区返回，弱证据不会被误读为确定影响。
+
 ---
 
-## 6.13 MCP Resource — Codex 兼容方案（v1.6 新增）
+## 6.16 MCP Resource — Codex 兼容方案（v1.6 新增）
 
 ### 背景
 
 部分 MCP 客户端（如 Codex agent）在调用 MCP 服务时走 MCP Resource API（`resources/list` + `resources/read`），而非 Tool API（`tools/list` + `tools/call`）。为兼容此类客户端，RAG 平台将 **6 个核心能力**以 ResourceTemplate 方式暴露，使得通过 `resources/read` 也能完成检索、取详情、列知识库、列文件夹、创建文本对象等操作。URI 模板中的 `{变量}` 在列表返回和实际调用时会被替换为具体值。
 
-> 资源模板覆盖的是核心子集（6 个），并非工具全量（14 个）。完整能力（问答 `ragAnswer`、需求对齐 `ragAsk`/`ragGetReply`、模型查询 `ragListModels`/`ragGetModel`、标签 `ragListTags`、图谱 `ragGraphQuery`、健康检查 `ragSystemHealth`）请使用 Tool API，或关注后续版本扩展。
+> 资源模板覆盖的是核心子集（6 个），并非工具全量（15 个）。完整能力（问答 `ragAnswer`、需求对齐 `ragAsk`/`ragGetReply`、模型查询 `ragListModels`/`ragGetModel`、标签 `ragListTags`、入库进度 `ragGetItemProgress`、图谱 `ragGraphQuery`、健康检查 `ragSystemHealth`）请使用 Tool API，或关注后续版本扩展。
 
-### 6.13.1 资源列表
+### 6.16.1 资源列表
 
 采用 MCP `resources/templates/list` 兼容方案，客户端通过 `resources/read` 调用时 URI 中的模板变量和查询参数均可正确匹配。
 
@@ -1671,7 +1810,7 @@ Mcp-Session-Id: <sessionId>
 }
 ```
 
-### 6.13.2 Resource 详细说明
+### 6.16.2 Resource 详细说明
 
 #### rag://search — 语义检索
 
@@ -1696,6 +1835,7 @@ URI 格式：`rag://search?query={检索问题}&kbIds={id1,id2}&kbCodes={code1,c
 | `minFreshness` | double | 否 | — | 最小新鲜度阈值 [0,1]（v1.6） |
 | `searchIntent` | string | 否 | `balanced` | 检索意图预设：`precise` / `overview` / `troubleshoot` / `quick_fact` / `balanced`（v1.7） |
 | `contextWindow` | int | 否 | 0 | 分块上下文窗口大小，返回命中分块前后 N 个相邻分块（v1.7） |
+| `relationshipExpansion` | object | 否 | 关闭 | 声明式关系扩展（高级，默认关闭；Tool 参数；启用需 enabled=true + sourceNamespace + anchorEntityIds，范围同 HTTP 文档；仅做关系候选补充与去重，不等同于 ragGraphQuery） |
 
 **示例**：`rag://search?query=如何配置网络&kbCodes=sys_a_kb&topK=5`
 
@@ -1749,7 +1889,7 @@ URI 格式：`rag://kbs/{kbId}/items?kbCode={编码}&parentId={父ID}&knowledgeT
 | `kbId` (路径) | string | **是** | — | Snowflake 19 位字符串 |
 | `kbCode` | string | 否 | — | 知识库编码，优先级高于路径 kbId |
 | `parentId` | string | 否 | 根目录 | 父文件夹 ID，`0`=根目录 |
-| `knowledgeType` | string | 否 | — | `document` / `faq` / `guide` / `folder` |
+| `knowledgeType` | string | 否 | — | `document` / `faq` / `folder` / `image` |
 | `pageNo` | int | 否 | 1 | 页码 |
 | `pageSize` | int | 否 | 20 | 每页条数 |
 
@@ -1767,7 +1907,7 @@ URI 格式：`rag://items/create?kbId={知识库ID}&itemTitle={标题}&knowledge
 |---|---|---|---|---|
 | `kbId` | string | **是** | — | 目标知识库 Snowflake 19 位 ID |
 | `itemTitle` | string | **是** | — | 知识对象标题 |
-| `knowledgeType` | string | **是** | — | `document` / `faq` / `guide` |
+| `knowledgeType` | string | **是** | — | `document` / `faq`；API 推送另接受 `incident` / `case` / `ticket` |
 | `content` | string | **是** | — | 文本内容 |
 | `kbCode` | string | 否 | — | 知识库编码，优先级高于 kbId |
 | `parentId` | string | 否 | 根目录 | 父文件夹 ID |
@@ -1779,7 +1919,7 @@ URI 格式：`rag://items/create?kbId={知识库ID}&itemTitle={标题}&knowledge
 
 返回：`{ "itemId": "...", "taskCode": "...", "status": "accepted" }`
 
-> 上述 6 个资源均受 API Key 能力守卫（`ApiKeyCapabilityGuard`）约束：`ragSearch`/`ragListKbs`/`ragGetItem`/`ragGetItemChunks`/`ragListFolderItems`/`ragCreateTextItem` 分别要求 `retrieve` / `list_kbs` / `read_items` / `ingest` 能力，受限 Key 越权时返回 403。这与 Tool API 的能力校验完全一致。
+> 上述 6 个资源均受 API Key 能力守卫（`ApiKeyCapabilityGuard`）约束：`ragSearch` 要求 `retrieve`，`ragListKbs` 要求 `list_kbs`，`ragGetItem`/`ragGetItemChunks`/`ragListFolderItems` 要求 `read_items`，`ragCreateTextItem` 要求 `ingest`，受限 Key 越权时返回 403。这与 Tool API 的能力校验完全一致。
 
 ---
 
@@ -1796,7 +1936,7 @@ URI 格式：`rag://items/create?kbId={知识库ID}&itemTitle={标题}&knowledge
     "rag": {
       "url": "https://your-rag-platform.com/ai-rag-service-java/mcp",
       "headers": {
-        "Authorization": "Bearer <your-token>"
+        "Authorization": "Bearer sk-rag-xxxxxxxx"
       }
     }
   }
@@ -1815,7 +1955,7 @@ URI 格式：`rag://items/create?kbId={知识库ID}&itemTitle={标题}&knowledge
     "rag": {
       "url": "https://your-rag-platform.com/ai-rag-service-java/mcp",
       "headers": {
-        "Authorization": "Bearer <your-token>"
+        "Authorization": "Bearer sk-rag-xxxxxxxx"
       }
     }
   }
@@ -1830,19 +1970,19 @@ URI 格式：`rag://items/create?kbId={知识库ID}&itemTitle={标题}&knowledge
 # 1. 握手
 curl -X POST https://your-rag-platform.com/ai-rag-service-java/mcp \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer <your-token>" \
+  -H "Authorization: Bearer sk-rag-xxxxxxxx" \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}},"clientInfo":{"name":"MyAgent","version":"1.0"}}}'
 
 # 2. 获取工具列表
 curl -X POST https://your-rag-platform.com/ai-rag-service-java/mcp \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer <your-token>" \
+  -H "Authorization: Bearer sk-rag-xxxxxxxx" \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
 
 # 3. 调用检索
 curl -X POST https://your-rag-platform.com/ai-rag-service-java/mcp \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer <your-token>" \
+  -H "Authorization: Bearer sk-rag-xxxxxxxx" \
   -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ragSearch","arguments":{"query":"交换机升级失败","topK":10}}}'
 ```
 
@@ -1854,7 +1994,7 @@ import requests
 BASE_URL = "https://your-rag-platform.com"
 HEADERS = {
     "Content-Type": "application/json",
-    "Authorization": "Bearer <your-token>"
+    "Authorization": "Bearer sk-rag-xxxxxxxx"
 }
 
 def mcp_call(method: str, params: dict = None) -> dict:
@@ -1882,20 +2022,23 @@ print(result["result"]["content"][0]["text"])
 
 | 工具名 | 功能 | 必填参数 | 可选参数 |
 |---|---|---|---|
-| `ragSearch` | 语义检索 | `query` | `kbIds`, `kbCodes`, `topK`, `searchMode`, `needRerank`, `vectorTopK`, `bm25TopK`, `titleTopK`, `vectorWeight`, `bm25Weight`, `titleWeight`, `rerankTopN`, `scoreThreshold`, `freshnessPreset`, `minFreshness`, `searchIntent`, `contextWindow`, `filters`, `exclude`, `sortBy`, `returnFields`, `resultView` |
-| `ragAnswer` | **v2.0 开放** 基于 RAG 知识库问答 | `query` | `kbIds`, `kbCodes`, `topK`, `withReferences`, `searchOverrides` |
+| `ragSearch` | 语义检索 | `query` | `kbIds`, `kbCodes`, `topK`, `searchMode`, `needRerank`, `vectorTopK`, `bm25TopK`, `titleTopK`, `vectorWeight`, `bm25Weight`, `titleWeight`, `rerankTopN`, `scoreThreshold`, `tags`, `freshnessPreset`, `minFreshness`, `searchIntent`, `contextWindow`, `relationshipExpansion`, `filters`, `exclude`, `sortBy`, `returnFields`, `resultView` |
+| `ragAnswer` | **v2.0 开放** 基于 RAG 知识库问答 | `query` | `kbIds`, `topK`, `withReferences`, `searchOverrides` |
 | `ragGetItem` | 获取知识对象详情 | `itemId` | — |
 | `ragGetItemChunks` | 获取知识对象分块列表 | `itemId` | — |
-| `ragListTags` | 查询标签集合 | — | `kbId`, `kbCode`, `keyword` |
+| `ragListTags` | **v2.1 新增** 发现知识库内标签及文档数 | — | `kbId`, `kbCode`, `keyword` |
 | `ragListKbs` | **v1.4 新增** 查询知识库列表 | — | `status`, `keyword`, `pageNo`, `pageSize` |
 | `ragListFolderItems` | **v1.4 新增** 查询文件夹下子对象 | `kbId` | `kbCode`, `parentId`, `knowledgeType`, `pageNo`, `pageSize` |
-| `ragCreateTextItem` | **v1.4 新增** 创建文本知识对象 | `kbId`, `itemTitle`, `knowledgeType`, `content` | `kbCode`, `parentId`, `tags`, `contentType`, `description` |
+| `ragCreateTextItem` | **v1.4 新增** 创建文本知识对象 | `kbId`, `itemTitle`, `knowledgeType`, `content` | `kbCode`, `parentId`, `tags`, `contentType`, `description`, `decayModel`, `decayHalfLifeDays`, `initialConfidence`, `staleThreshold` |
+| `ragGetItemProgress` | **v2.2 新增** 查询知识对象入库进度（需 `ingest` 能力） | `itemId` | — |
 | `ragAsk` | **v1.8 新增** AI-to-AI 需求对齐（提交问题） | `question`, `questionType`, `callerSystem` | `priority`, `relatedDocuments`, `context`, `followUpTo` |
 | `ragGetReply` | **v1.8 新增** AI-to-AI 需求对齐（查询回复） | `questionId` | — |
 | `ragSystemHealth` | **v1.8 新增** 系统健康检查 | — | — |
 | `ragListModels` | **v1.9 新增** 查询可用模型列表 | — | `modelType` |
 | `ragGetModel` | **v1.9 新增** 获取默认模型配置 | `modelType` | — |
-| `ragGraphQuery` | 知识图谱自然语言分析 | `query` | `kbId`, `sourceKind`, `analysisGoal`, `maxHops`, `nodeLimit`, `needEvidence`, `allowedRelations` |
+| `ragGraphQuery` | 知识图谱自然语言分析（需 `retrieve` 能力） | `query` | `kbId`, `sourceKind`, `analysisGoal`, `maxHops`, `nodeLimit`, `needEvidence`, `allowedRelations` |
+
+> 工具按 API Key 能力位授权；`ragCreateTextItem` 与 `ragGetItemProgress` 同属 `ingest` 能力，且后者受知识库白名单与文档归属双重约束。
 
 ---
 
@@ -1919,9 +2062,12 @@ print(result["result"]["content"][0]["text"])
 |---|---|
 | `text` | 文本 |
 | `table` | 表格 |
-| `code` | 代码 |
 | `faq` | 问答对 |
+| `title` | 标题 |
 | `image` | 图片 |
+| `code` | 代码 |
+| `semantic` | 语义块 |
+| `policy_clause` | 政策条款 |
 
 ### A.3 检索模式（searchMode）
 

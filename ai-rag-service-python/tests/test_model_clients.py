@@ -38,14 +38,14 @@ async def test_embedding_keeps_blank_positions_and_uses_kb_api_key() -> None:
 
 
 @pytest.mark.anyio
-async def test_embedding_placeholder_configuration_returns_zero_vectors_without_http() -> None:
+async def test_embedding_placeholder_configuration_raises_clear_error_without_http() -> None:
+    """无页面模型配置时不得静默返回零向量，必须明确报错提示先配置模型并在知识库选择。"""
     client = EmbeddingClient("", "placeholder-embedding", 20, 1000, default_dim=4)
     try:
-        embeddings = await client.embed(["usable text", ""])
+        with pytest.raises(ValueError, match="未配置 Embedding 模型"):
+            await client.embed(["usable text", ""])
     finally:
         await client.close()
-
-    assert embeddings == [[0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]]
 
 
 @pytest.mark.anyio

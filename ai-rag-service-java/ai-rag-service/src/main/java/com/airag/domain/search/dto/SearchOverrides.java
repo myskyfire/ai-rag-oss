@@ -1,5 +1,6 @@
 package com.airag.domain.search.dto;
 
+import jakarta.validation.Valid;
 import java.util.List;
 import java.util.Map;
 
@@ -79,6 +80,13 @@ public class SearchOverrides {
     /** §12 统一意图档位：chat / kb / web，显式指定优先于自动判定。 */
     private String intent;
 
+    /**
+     * 声明式关系扩展（高级，默认关闭）。非 null 时透传到检索请求；
+     * 仅 enabled=true 且提供 sourceNamespace + anchorEntityIds 时生效，失败降级保留基线结果。
+     */
+    @Valid
+    private SearchRequest.RelationshipExpansion relationshipExpansion;
+
     // ---- getters & setters ----
 
     public String getSearchMode() { return searchMode; }
@@ -146,4 +154,7 @@ public class SearchOverrides {
 
     public String getIntent() { return intent; }
     public void setIntent(String intent) { this.intent = intent; }
+
+    public SearchRequest.RelationshipExpansion getRelationshipExpansion() { return relationshipExpansion; }
+    public void setRelationshipExpansion(SearchRequest.RelationshipExpansion relationshipExpansion) { this.relationshipExpansion = relationshipExpansion; }
 }

@@ -194,6 +194,12 @@ class HttpEngineParser(BaseParser):
         if callable(fn):
             fn(multimodal_config)
 
+    def apply_asr_overrides(self, asr_config: dict | None) -> None:
+        """转发给内置解析器，保证外挂降级后的音频解析仍能用任务级 ASR 配置。"""
+        fn = getattr(self._fallback, "apply_asr_overrides", None)
+        if callable(fn):
+            fn(asr_config)
+
     async def _call_engine(self, raw_bytes: bytes, filename: str) -> dict:
         try:
             import httpx

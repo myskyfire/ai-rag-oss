@@ -4,7 +4,8 @@
 ASR 以独立 HTTP 服务提供，Python 侧只做客户端；走 OpenAI whisper 兼容的
 `/audio/transcriptions` 接口，对接 whisper.cpp / faster-whisper server / 云端兼容网关均可。
 
-启用条件：PipelineSettings.enable_asr=True 且配置了 asr_api_url。
+启用条件：仅知识库页面「音频转写」开关 + ASR 模型（模型/端点/密钥由 Java 从 kb_model 解析后
+经任务 payload.asrConfig 下发）。不再读取 ENABLE_ASR / ASR_API_URL / ASR_MODEL / ASR_API_KEY 等环境变量。
 默认关闭；未配置时 AudioAsrParser 返回明确的"未启用"提示，不崩溃、不误当文本处理。
 """
 
@@ -40,7 +41,7 @@ class AsrClient:
             AsrUnavailableError: 服务未配置、不可达、超时或返回格式异常。
         """
         if not self.enabled:
-            raise AsrUnavailableError("ASR_API_URL 未配置")
+            raise AsrUnavailableError("ASR API 地址未配置")
 
         try:
             import httpx
@@ -50,13 +51,15 @@ class AsrClient:
                 headers["Authorization"] = f"Bearer {self.api_key}"
 
             # OpenAI 兼容：POST /audio/transcriptions，multipart file + model。
-            # 补全 base_url：兼容用户填 /v1 或只填到根路径。
-            base = self.api_url
-            if not base.endswith("/v1"):
-                base = base + "/v1"
+            # 兼容用户填根路径、/v1 或完整 /v1/audio/transcriptions 端点。
+            endpoint = self.api_url
+            if not endpoint.endswith("/audio/transcriptions"):
+                if not endpoint.endswith("/v1"):
+                    endpoint = endpoint + "/v1"
+                endpoint = endpoint + "/audio/transcriptions"
             async with httpx.AsyncClient(timeout=self.timeout) as client:
                 resp = await client.post(
-                    f"{base}/audio/transcriptions",
+                    endpoint,
                     files={"file": (filename or "audio.mp3", raw_bytes)},
                     data={"model": self.model},
                     headers=headers,

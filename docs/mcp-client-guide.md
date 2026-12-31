@@ -2,11 +2,13 @@
 
 **版本**: V2.0 | **日期**: 2026-08-07 | **配套文档**: [MCP API 参考](mcp-api.md)
 
+> 代码校准日期：2026-12-29（工具清单、ResourceTemplate、能力位、参数与返回字段按当前工作区代码核对）。
+
 ---
 
 ## 1. 概述
 
-RAG 平台通过 MCP 协议对外暴露 14 个工具，支持 Streamable HTTP 传输。接入方根据自己的 JDK 版本和框架选择合适的方案：
+RAG 平台通过 MCP 协议对外暴露 15 个工具，支持 Streamable HTTP 传输。接入方根据自己的 JDK 版本和框架选择合适的方案：
 
 | 接入方条件 | 推荐方案 | 章节 | 需要写代码 |
 |-----------|---------|------|-----------|
@@ -23,17 +25,21 @@ RAG 平台支持两种身份场景，**所有接入方式通用**。
 
 调用方与 RAG 平台共用用户库，无需额外传递身份，平台通过 Sa-Token 自动识别。
 
-**场景二：不同用户体系（跨系统 Token）**
+**场景二：不同用户体系（跨系统 Bearer 凭证）**
 
-在 HTTP Header 中传递 Token：`Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>`
+在 HTTP Header 中传递 Bearer 凭证，二选一：
 
-| 字段 | 说明 | 示例 |
-|------|------|------|
-| `systemId` | 平台分配的系统标识，需在 RAG 侧白名单中 | `aiops` |
-| `externalUserId` | 调用方系统中的用户 ID | `zhangsan` |
-| `internalUserId` | RAG 平台内部用户 ID（权限过滤依据） | `2` |
+```
+Authorization: Bearer sk-rag-xxxxxxxx   # 团队级 API Key（推荐）
+Authorization: Bearer <HS256 JWT>        # 或短效服务 JWT
+```
 
-> 若检索命中为 0，可能是用户无权限或 systemId 未准入。
+| 凭证类型 | 说明 |
+|---|---|
+| `sk-rag-` API Key | 平台 API Key 管理页创建，绑定用户/团队/能力范围/知识库白名单，明文只回传一次 |
+| HS256 JWT | 含 `systemId` / `externalUserId` / `internalUserId` 声明，`systemId` 命中白名单，服务端验签并校验时效 |
+
+> 旧三段式简单 Token（`systemId:externalUserId:internalUserId`，如 `aiops:zhangsan:2`）及其兼容代码已彻底移除，不再接受。若检索命中为 0，可能是身份无权限或 systemId 未准入。
 
 ### 1.1a 必填请求头
 
@@ -49,8 +55,8 @@ RAG 平台支持两种身份场景，**所有接入方式通用**。
 
 | 工具名 | 功能 | 必填参数 | 可选参数 |
 |--------|------|---------|---------|
-| `ragSearch` | 语义检索 | `query` | `kbIds`, `kbCodes`, `topK`, `searchMode`, `needRerank`, `vectorTopK`, `bm25TopK`, `titleTopK`, `vectorWeight`, `bm25Weight`, `titleWeight`, `rerankTopN`, `scoreThreshold`, `freshnessPreset`, `minFreshness`, `searchIntent`, `contextWindow`, `filters`, `exclude`, `sortBy`, `returnFields`, `resultView`, `tags` |
-| `ragAnswer` | **v2.0 开放** 基于 RAG 知识库问答 | `query` | `kbIds`, `topK`, `withReferences`, `searchOverrides` |
+| `ragSearch` | 语义检索 | `query` | `kbIds`, `kbCodes`, `topK`, `searchMode`, `needRerank`, `vectorTopK`, `bm25TopK`, `titleTopK`, `vectorWeight`, `bm25Weight`, `titleWeight`, `rerankTopN`, `scoreThreshold`, `freshnessPreset`, `minFreshness`, `searchIntent`, `contextWindow`, `relationshipExpansion`, `filters`, `exclude`, `sortBy`, `returnFields`, `resultView`, `tags` |
+| `ragAnswer` | **v2.0 开放** 基于 RAG 知识库问答 | `query` | `kbIds`, `topK`, `withReferences`, `searchOverrides`（可含 `relationshipExpansion`，默认关闭） |
 | `ragGetItem` | 获取知识对象详情 | `itemId` | — |
 | `ragGetItemChunks` | 获取知识对象分块列表 | `itemId` | — |
 | `ragListKbs` | **v1.4 新增** 查询知识库列表 | — | `status`, `keyword`, `pageNo`, `pageSize` |
@@ -61,6 +67,9 @@ RAG 平台支持两种身份场景，**所有接入方式通用**。
 | `ragSystemHealth` | **v1.8 新增** 系统健康检查 | — | — |
 | `ragListModels` | **v1.9 新增** 查询可用模型列表 | — | `modelType` |
 | `ragGetModel` | **v1.9 新增** 获取默认模型配置 | `modelType` | — |
+| `ragListTags` | **v2.1 新增** 发现知识库内标签及文档数 | — | `kbId`, `kbCode`, `keyword` |
+| `ragGetItemProgress` | **v2.2 新增** 查询知识对象入库进度 | `itemId` | — |
+| `ragGraphQuery` | 图谱分析查询（只读） | `query` | `kbId`, `sourceKind`, `analysisGoal`, `maxHops`, `nodeLimit`, `needEvidence`, `allowedRelations` |
 
 ---
 
@@ -118,7 +127,7 @@ spring:
           rag:
             url: https://your-rag-platform.com/ai-rag-service-java/mcp
             headers:
-              Authorization: "Bearer aiops:zhangsan:2"
+              Authorization: "Bearer sk-rag-xxxxxxxx"
 ```
 
 ### 2.3 ChatClient 自动调用
@@ -219,6 +228,9 @@ public CommandLineRunner checkMcpTools(List<ToolCallback> tools) {
   - ragSystemHealth: RAG 系统健康检查...
   - ragListModels: 查询 RAG 平台可用的模型列表...
   - ragGetModel: 获取指定类型的默认模型配置...
+  - ragListTags: 发现知识库内可用标签及文档数...
+  - ragGetItemProgress: 查询知识对象的异步入库进度...
+  - ragGraphQuery: 基于知识图谱做只读分析查询...
 ```
 
 **查看协议层日志**：
@@ -347,7 +359,7 @@ public class RagMcpClient {
 
 ```java
 RagMcpClient client = new RagMcpClient(
-        "https://your-rag-platform.com/ai-rag-service-java/mcp", "aiops:zhangsan:2");
+        "https://your-rag-platform.com/ai-rag-service-java/mcp", "sk-rag-xxxxxxxx");
 ```
 
 ### 3.2 HTTP 直调（备选）
@@ -538,7 +550,7 @@ req.header("Authorization", "Bearer " + token);
     "rag": {
       "url": "https://your-rag-platform.com/ai-rag-service-java/mcp",
       "headers": {
-        "Authorization": "Bearer aiops:zhangsan:2"
+        "Authorization": "Bearer sk-rag-xxxxxxxx"
       }
     }
   }
@@ -561,7 +573,7 @@ req.header("Authorization", "Bearer " + token);
 ```
 
 ```bash
-export RAG_CROSS_SYSTEM_TOKEN="aiops:zhangsan:2"
+export RAG_CROSS_SYSTEM_TOKEN="sk-rag-xxxxxxxx"
 ```
 
 **TOML 格式（Codex CLI）**：
@@ -571,7 +583,7 @@ export RAG_CROSS_SYSTEM_TOKEN="aiops:zhangsan:2"
 url = "https://your-rag-platform.com/ai-rag-service-java/mcp"
 
 [mcp_servers.rag.http_headers]
-Authorization = "Bearer aiops:zhangsan:2"
+Authorization = "Bearer sk-rag-xxxxxxxx"
 ```
 
 > 也可用 `codex mcp add rag --url https://your-rag-platform.com/ai-rag-service-java/mcp` 一行命令完成。
@@ -670,7 +682,7 @@ public class RagMcpTools {
             @ToolParam(description = "知识库 ID（Snowflake 19 位字符串）") String kbId,
             @ToolParam(description = "知识库编码（优先于 kbId）", required = false) String kbCode,
             @ToolParam(description = "父文件夹 ID，0 或空表示根目录", required = false) String parentId,
-            @ToolParam(description = "知识类型：document/faq/guide/folder", required = false) String knowledgeType,
+            @ToolParam(description = "知识类型：document/faq/folder/image", required = false) String knowledgeType,
             @ToolParam(description = "页码，默认 1", required = false) Integer pageNo,
             @ToolParam(description = "每页条数，默认 20", required = false) Integer pageSize) {
         return client.listFolderItems(kbId, kbCode, parentId, knowledgeType,
@@ -682,7 +694,7 @@ public class RagMcpTools {
             @ToolParam(description = "目标知识库 ID（Snowflake 19 位字符串）") String kbId,
             @ToolParam(description = "知识库编码（优先于 kbId）", required = false) String kbCode,
             @ToolParam(description = "知识对象标题") String itemTitle,
-            @ToolParam(description = "知识类型：document/faq/guide") String knowledgeType,
+            @ToolParam(description = "知识类型：document/faq；API 推送另接受 incident/case/ticket") String knowledgeType,
             @ToolParam(description = "文本内容") String content,
             @ToolParam(description = "标签列表", required = false) List<String> tags,
             @ToolParam(description = "内容类型：text/plain 或 text/markdown", required = false) String contentType) {
@@ -761,7 +773,7 @@ import dev.langchain4j.memory.chat.MessageWindowChatMemory;
 import dev.langchain4j.model.openai.OpenAiChatModel;
 import dev.langchain4j.service.AiServices;
 
-RagMcpClient ragClient = new RagMcpClient("https://your-rag-platform.com/ai-rag-service-java/mcp", "aiops:zhangsan:2");
+RagMcpClient ragClient = new RagMcpClient("https://your-rag-platform.com/ai-rag-service-java/mcp", "sk-rag-xxxxxxxx");
 RagTools ragTools = new RagTools(ragClient);
 
 Assistant assistant = AiServices.builder(Assistant.class)

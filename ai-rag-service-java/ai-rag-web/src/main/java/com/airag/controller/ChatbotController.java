@@ -2,8 +2,11 @@ package com.airag.controller;
 
 import com.airag.application.chatbot.ChatbotAgent;
 import com.airag.application.chatbot.UserMemoryService;
+import com.airag.common.constant.ErrorCodes;
+import com.airag.common.exception.BizException;
 import com.airag.common.response.ApiResponse;
 import com.airag.common.trace.TraceIdHolder;
+import com.airag.domain.search.dto.SearchRequest;
 import com.airag.framework.auth.service.PermissionHelper;
 import com.airag.infrastructure.entity.ChatMessageEntity;
 import com.airag.infrastructure.entity.ChatSessionEntity;
@@ -85,8 +88,10 @@ public class ChatbotController {
     public SseEmitter stream(
         @RequestParam("sessionId") String sessionId,
         @RequestParam("message") String message,
-        @RequestParam(value = "modelCode", required = false) String modelCode) {
+        @RequestParam(value = "modelCode", required = false) String modelCode,
+        @RequestParam(value = "relationshipExpansion", required = false) String relationshipExpansionJson) {
 
+        SearchRequest.RelationshipExpansion relationshipExpansion = parseRelationshipExpansion(relationshipExpansionJson);
         Long userId = PermissionHelper.getCurrentUserId();
         if (userId == null) {
             throw new RuntimeException("用户未登录");
@@ -102,7 +107,7 @@ public class ChatbotController {
 
         // 在独立线程中执行流式推理（ChatClient.stream() 是 Reactor 异步调用）
         streamExecutor.execute(() -> {
-            chatbotAgent.executeStream(sessionId, message, String.valueOf(userId), teamId, modelCode, emitter);
+            chatbotAgent.executeStream(sessionId, message, String.valueOf(userId), teamId, modelCode, emitter, relationshipExpansion);
         });
 
         // 客户端断开连接时的清理回调
@@ -110,6 +115,25 @@ public class ChatbotController {
         emitter.onError(e -> log.warn("SSE emitter error: sessionId={}", sessionId, e));
 
         return emitter;
+    }
+
+    private SearchRequest.RelationshipExpansion parseRelationshipExpansion(String json) {
+        if (json == null || json.isBlank()) {
+            return null;
+        }
+        try {
+            SearchRequest.RelationshipExpansion expansion = new tools.jackson.databind.ObjectMapper()
+                    .readValue(json, SearchRequest.RelationshipExpansion.class);
+            if (expansion != null) {
+                expansion.validate();
+            }
+            return expansion;
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BizException(ErrorCodes.BAD_REQUEST,
+                    "relationshipExpansion 参数格式错误: " + e.getMessage());
+        }
     }
 
     // ── 会话 CRUD ──

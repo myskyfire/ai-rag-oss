@@ -6,11 +6,15 @@
 """
 
 import logging
+from pathlib import Path
 
 from app.core.config import load_settings
 from app.worker.ingest.parser_registry import ParserRegistry
 
 logger = logging.getLogger(__name__)
+
+# 音频必须走二进制下载：此前只注册了解析器却不在集合里，会被 load_text 读成乱码
+AUDIO_MODES = frozenset({"mp3", "wav", "m4a", "flac", "ogg", "aac"})
 
 _BINARY_MODES = frozenset({
     "pdf", "pptx", "ppt", "pptm", "docx", "doc", "docm", "xlsx", "xls", "xlsm",
@@ -18,9 +22,7 @@ _BINARY_MODES = frozenset({
     "ocr", "mixed",
     # WeKnora 对齐：扩展格式（zip 文本 / 结构化表格 / 富文本）
     "xmind", "csv", "epub", "odt", "ods", "odp", "rtf",
-    # 音频必须走二进制下载：此前只注册了解析器却不在集合里，会被 load_text 读成乱码
-    "mp3", "wav", "m4a", "flac", "ogg", "aac",
-})
+}) | AUDIO_MODES
 
 # 常见文件扩展名 → parse_mode。预览链路与正式入库链路共用同一份映射，
 # 避免两条链路对同一文件得出不同解析结论（曾导致预览一律 EMPTY_CONTENT 被误阻断）。
@@ -105,9 +107,38 @@ class ParserService:
             text = raw_bytes.decode("utf-8", errors="replace")
             return await parser.parse(text)
 
+    async def parse_source(self, source, parse_mode: str = "pdf", filename: str = "") -> dict:
+        """解析字节或本地临时文件路径；支持 parse_source 的解析器（如 PDF）直接按路径读，不整份入内存。"""
+        parser = self._registry.get_parser(parse_mode)
+        if hasattr(parser, "parse_source"):
+            logger.info(
+                "【解析】文件源模式 | 格式=%s | 文件名=%s | 路径=%s",
+                parse_mode, filename, isinstance(source, (str, Path)),
+            )
+            try:
+                result = await parser.parse_source(source, filename=filename)
+                logger.info(
+                    "【解析】完成 | 标题=%s | 原文长度=%d | 文件=%s",
+                    result.get("title", "无标题"), len(result.get("raw_text", "")), filename,
+                )
+                return result
+            except NotImplementedError:
+                pass
+        if isinstance(source, (str, Path)):
+            source = Path(source).read_bytes()
+        return await self.parse_bytes(source, parse_mode=parse_mode, filename=filename)
+
     @staticmethod
     def is_binary_mode(parse_mode: str) -> bool:
         return parse_mode.lower() in _BINARY_MODES
+
+    @staticmethod
+    def is_audio_mode(parse_mode: str) -> bool:
+        return parse_mode.lower() in AUDIO_MODES
+
+    def apply_asr_overrides(self, asr_config: dict | None) -> None:
+        """注入任务级 ASR 配置（来自 Java 端已解析的 KB 模型与凭据）。"""
+        self._registry.apply_asr_overrides(asr_config)
 
     @staticmethod
     def fix_parse_mode(parse_mode: str, file_name: str | None) -> str:

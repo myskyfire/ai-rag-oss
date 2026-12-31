@@ -94,13 +94,14 @@ public class ModelController {
         return ApiResponse.success(modelUseCase.getById(id), TraceIdHolder.getOrCreate());
     }
 
-    /** 查询模型列表（可选按类型或启用状态过滤） */
+    /** 查询模型列表（可选按类型、来源过滤；不传 source 时保持既有全量可见行为） */
     @GetMapping
-    public ApiResponse<List<ModelVO>> list(@RequestParam(required = false) String modelType) {
+    public ApiResponse<List<ModelVO>> list(@RequestParam(required = false) String modelType,
+                                           @RequestParam(required = false) String source) {
         if (modelType != null && !modelType.isBlank()) {
-            return ApiResponse.success(modelUseCase.listByType(modelType), TraceIdHolder.getOrCreate());
+            return ApiResponse.success(modelUseCase.listByType(modelType, source), TraceIdHolder.getOrCreate());
         }
-        return ApiResponse.success(modelUseCase.listEnabled(), TraceIdHolder.getOrCreate());
+        return ApiResponse.success(modelUseCase.listEnabled(source), TraceIdHolder.getOrCreate());
     }
 
     /** 测试模型连通性 */

@@ -183,4 +183,44 @@ public class SearchHitVO {
 
     public String getContextLabel() { return contextLabel; }
     public void setContextLabel(String contextLabel) { this.contextLabel = contextLabel; }
+
+    /** 浅拷贝：上下文装配裁剪 snippet 时保留原始检索证据对象不被修改。 */
+    public SearchHitVO copy() {
+        SearchHitVO c = new SearchHitVO();
+        c.itemId = this.itemId;
+        c.kbId = this.kbId;
+        c.chunkId = this.chunkId;
+        c.title = this.title;
+        c.itemTitle = this.itemTitle;
+        c.snippet = this.snippet;
+        c.score = this.score;
+        c.chunkType = this.chunkType;
+        c.sectionTitle = this.sectionTitle;
+        c.sourceType = this.sourceType;
+        c.sourceUrl = this.sourceUrl;
+        c.sourceRef = this.sourceRef;
+        c.sourcePage = this.sourcePage;
+        c.chunkNo = this.chunkNo;
+        c.highlights = this.highlights;
+        c.knowledgeType = this.knowledgeType;
+        c.totalChunksInDoc = this.totalChunksInDoc;
+        c.snippetLength = this.snippetLength;
+        c.typedAttributes = this.typedAttributes;
+        c.metadata = this.metadata;
+        c.rerankScore = this.rerankScore;
+        c.freshness = this.freshness;
+        c.staleness = this.staleness;
+        c.stalenessWarning = this.stalenessWarning;
+        c.staleThreshold = this.staleThreshold;
+        c.decayModel = this.decayModel;
+        c.decayHalfLifeDays = this.decayHalfLifeDays;
+        c.initialConfidence = this.initialConfidence;
+        c.createdAt = this.createdAt;
+        c.ageDays = this.ageDays;
+        c.imageUrl = this.imageUrl;
+        c.imageObjectKey = this.imageObjectKey;
+        c.versionNo = this.versionNo;
+        c.contextLabel = this.contextLabel;
+        return c;
+    }
 }

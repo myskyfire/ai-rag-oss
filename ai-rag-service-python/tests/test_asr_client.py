@@ -39,17 +39,17 @@ class TestAudioAsrParser:
 
     @pytest.mark.anyio
     async def test_transcribe_result_becomes_document(self, monkeypatch):
-        cfg = SimpleNamespace(pipeline=SimpleNamespace(
-            enable_asr=True, asr_api_url="http://asr:9000", asr_api_key=None,
-            asr_model="whisper-1", asr_timeout=1.0,
-        ))
+        cfg = SimpleNamespace(pipeline=SimpleNamespace(asr_timeout=1.0))
         parser = AudioAsrParser(config=cfg)
-        assert parser._client is not None
+        parser.apply_asr_overrides({
+            "enabled": True, "apiUrl": "http://asr:9000",
+            "apiKey": None, "model": "whisper-1",
+        })
 
-        async def fake_transcribe(raw, filename):
+        async def fake_transcribe(self, raw, filename):
             return "今天会议讨论了三个议题。"
 
-        monkeypatch.setattr(parser._client, "transcribe", fake_transcribe)
+        monkeypatch.setattr(AsrClient, "transcribe", fake_transcribe)
         doc = await parser.parse_bytes(b"audio", "meeting.mp3")
         assert doc["raw_text"] == "今天会议讨论了三个议题。"
         assert doc["title"] == "meeting"
@@ -58,16 +58,17 @@ class TestAudioAsrParser:
 
     @pytest.mark.anyio
     async def test_empty_transcription_raises(self, monkeypatch):
-        cfg = SimpleNamespace(pipeline=SimpleNamespace(
-            enable_asr=True, asr_api_url="http://asr:9000", asr_api_key=None,
-            asr_model="whisper-1", asr_timeout=1.0,
-        ))
+        cfg = SimpleNamespace(pipeline=SimpleNamespace(asr_timeout=1.0))
         parser = AudioAsrParser(config=cfg)
+        parser.apply_asr_overrides({
+            "enabled": True, "apiUrl": "http://asr:9000",
+            "apiKey": None, "model": "whisper-1",
+        })
 
-        async def fake_transcribe(raw, filename):
+        async def fake_transcribe(self, raw, filename):
             return ""
 
-        monkeypatch.setattr(parser._client, "transcribe", fake_transcribe)
+        monkeypatch.setattr(AsrClient, "transcribe", fake_transcribe)
         with pytest.raises(RuntimeError, match="为空"):
             await parser.parse_bytes(b"audio", "silent.mp3")
 

@@ -36,7 +36,6 @@ import com.airag.framework.config.ApiKeyResolver;
 import com.airag.infrastructure.entity.TaskEntity;
 import com.airag.domain.item.port.ObjectStorage;
 import com.airag.infrastructure.gateway.PythonServiceGateway;
-import com.airag.infrastructure.gateway.config.PythonServiceProperties;
 import com.airag.domain.permission.service.AclVersionService;
 import com.airag.domain.quota.QuotaCheckResult;
 import com.airag.domain.quota.QuotaService;
@@ -88,7 +87,6 @@ public class KnowledgeItemDomainService {
     private final PythonServiceGateway pythonServiceGateway;
     private final ObjectStorage objectStorage;
     private final PresetRegistry presetRegistry;
-    private final PythonServiceProperties pythonServiceProperties;
     private final ApiKeyResolver apiKeyResolver;
     private final ModelRepository modelRepository;
     private final AclVersionService aclVersionService;
@@ -126,7 +124,6 @@ public class KnowledgeItemDomainService {
         PythonServiceGateway pythonServiceGateway,
         ObjectStorage objectStorage,
         PresetRegistry presetRegistry,
-        PythonServiceProperties pythonServiceProperties,
         ApiKeyResolver apiKeyResolver,
         ModelRepository modelRepository,
         AclVersionService aclVersionService,
@@ -141,7 +138,6 @@ public class KnowledgeItemDomainService {
         this.pythonServiceGateway = pythonServiceGateway;
         this.objectStorage = objectStorage;
         this.presetRegistry = presetRegistry;
-        this.pythonServiceProperties = pythonServiceProperties;
         this.apiKeyResolver = apiKeyResolver;
         this.modelRepository = modelRepository;
         this.aclVersionService = aclVersionService;
@@ -158,8 +154,43 @@ public class KnowledgeItemDomainService {
      *
      * @param command 创建命令
      */
+    /** 打开上传流并执行动作，统一处理 close() 的 IOException。 */
+    private static <T> T withUploadStream(java.util.function.Supplier<java.io.InputStream> supplier,
+                                          java.util.function.Function<java.io.InputStream, T> action) {
+        try (java.io.InputStream in = supplier.get()) {
+            return action.apply(in);
+        } catch (java.io.IOException e) {
+            throw new BizException(ErrorCodes.SYSTEM_EXECUTION_ERROR, "Read upload file failed");
+        }
+    }
+
+    /** 流式 MD5：8KB 缓冲逐块计算，内存占用与文件大小无关。 */
+    private static String md5Hex(java.io.InputStream input) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("MD5");
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                md.update(buffer, 0, read);
+            }
+            StringBuilder sb = new StringBuilder(32);
+            for (byte b : md.digest()) {
+                sb.append(Character.forDigit((b >>> 4) & 0xF, 16));
+                sb.append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            throw new BizException(ErrorCodes.SYSTEM_EXECUTION_ERROR, "Compute file hash failed");
+        }
+    }
+
+    /** 上传文件大小（流式上传优先取 command.fileSize）。 */
+    private static long uploadFileSize(byte[] bytes, long streamSize) {
+        return bytes != null ? bytes.length : streamSize;
+    }
+
     private void enforceQuota(CreateKnowledgeItemCommand command) {
-        long fileBytes = command.getFileBytes() == null ? 0L : command.getFileBytes().length;
+        long fileBytes = uploadFileSize(command.getFileBytes(), command.getFileSize());
         Long teamId = null;
         try {
             com.airag.infrastructure.entity.KnowledgeBaseEntity kb =
@@ -222,7 +253,10 @@ public class KnowledgeItemDomainService {
         //   - sourceRef = 服务端生成的 docKey，内容变了仍是同一份文档的旧身份（页面上传视为新文档）；
         //   - content_hash = 文件字节指纹，仅用于「同一 KB 内字节完全相同」的防重。
         // 旧实现拿 MD5 当 sourceRef，导致同一文件无法在其他 KB 上传，且同名/改名判断混乱。
-        String fileHash = DigestUtil.md5Hex(command.getFileBytes());
+        boolean streaming = command.getFileStreamSupplier() != null;
+        String fileHash = streaming
+            ? withUploadStream(command.getFileStreamSupplier(), KnowledgeItemDomainService::md5Hex)
+            : DigestUtil.md5Hex(command.getFileBytes());
         String uploadSourceType = command.getSourceType() == null ? "upload" : command.getSourceType();
         KnowledgeItemEntity existingItem = knowledgeItemRepository.findByKbIdAndContentHash(
             command.getKbId(), fileHash);
@@ -251,7 +285,10 @@ public class KnowledgeItemDomainService {
         ScanVerdict scanVerdict = ScanVerdict.CLEAN;
         DocumentPreScanService.ScanResult scanResult = null;
         if (preScanService != null) {
-            scanResult = preScanService.scan(command.getItemTitle(), command.getFileBytes(), command.getKbId());
+            // 流式大文件不做全文文本预审：二进制 PDF 转 UTF-8 既无意义又会放大内存，
+            // 仅保留标题版本比对与后续 Python 侧内容安全检查。
+            scanResult = preScanService.scan(command.getItemTitle(),
+                streaming ? null : command.getFileBytes(), command.getKbId());
             scanVerdict = scanResult.verdict();
             if (scanVerdict.isBlocked()) {
                 LOGGER.warn("【预审扫描】文档未通过预审，拒绝上传 | kbId={} | title={} | findings={}",
@@ -267,7 +304,14 @@ public class KnowledgeItemDomainService {
 
         // 1. 上传文件到对象存储，获取 objectKey
         String objectKey = "raw/" + command.getKbId() + "/" + fileHash + "_" + command.getFileName();
-        objectStorage.putObject(objectKey, command.getFileBytes(), command.getContentType());
+        if (streaming) {
+            withUploadStream(command.getFileStreamSupplier(), in -> {
+                objectStorage.putObject(objectKey, in, command.getFileSize(), command.getContentType());
+                return null;
+            });
+        } else {
+            objectStorage.putObject(objectKey, command.getFileBytes(), command.getContentType());
+        }
 
         // 2. 构造记录，先 save → save() 会填充 itemId / fileId
         // docKey 是页面上传的稳定身份；内容 hash 只做防重，绝不再当身份用。
@@ -284,7 +328,7 @@ public class KnowledgeItemDomainService {
         record.put("contentType", command.getContentType());
         record.put("objectKey", objectKey);
         record.put("fileHash", fileHash);
-        record.put("fileSize", Long.valueOf(command.getFileBytes().length));
+        record.put("fileSize", Long.valueOf(uploadFileSize(command.getFileBytes(), command.getFileSize())));
         record.put("parseMode", deriveParseMode(objectKey));
         record.put("itemStatus", "draft");
         record.put("parseStatus", "pending");
@@ -850,10 +894,20 @@ public class KnowledgeItemDomainService {
         if (existing == null) {
             throw new BizException(ErrorCodes.BAD_REQUEST, "Knowledge item not found");
         }
-        if (command.getFileBytes() != null && command.getFileBytes().length > 0) {
-            String fileHash = DigestUtil.md5Hex(command.getFileBytes());
+        long incomingSize = uploadFileSize(command.getFileBytes(), command.getFileSize());
+        if (incomingSize > 0) {
+            String fileHash = command.getFileStreamSupplier() != null
+                ? withUploadStream(command.getFileStreamSupplier(), KnowledgeItemDomainService::md5Hex)
+                : DigestUtil.md5Hex(command.getFileBytes());
             String objectKey = "raw/" + existing.getKbId() + "/" + fileHash + "_" + command.getFileName();
-            objectStorage.putObject(objectKey, command.getFileBytes(), command.getContentType());
+            if (command.getFileStreamSupplier() != null) {
+                withUploadStream(command.getFileStreamSupplier(), in -> {
+                    objectStorage.putObject(objectKey, in, incomingSize, command.getContentType());
+                    return null;
+                });
+            } else {
+                objectStorage.putObject(objectKey, command.getFileBytes(), command.getContentType());
+            }
             int newVersion = (existing.getCurrentVersion() != null ? existing.getCurrentVersion() : 0) + 1;
             int oldEffectiveVersion = existing.getEffectiveVersion() != null ? existing.getEffectiveVersion() : 1;
             // 定时生效排期（选项 A）：仅管理员/作者可设置；currentVersion 前进，effectiveVersion 保持旧值。
@@ -1394,6 +1448,18 @@ public class KnowledgeItemDomainService {
         }
         payload.set("multimodalConfig", buildMultimodalConfig(configJson));
         payload.set("multimodalEmbeddingConfig", buildMultimodalEmbeddingConfig(configJson));
+        // 语义分块：KB 级开关 + 文件处理模型（kb_model）解析后随任务下发
+        JSONObject semanticChunkConfig = resolveSemanticChunkConfig(configJson);
+        if (semanticChunkConfig != null && !semanticChunkConfig.isEmpty()) {
+            payload.set("semanticChunkConfig", semanticChunkConfig);
+        }
+        // 内嵌图片 VLM/OCR 增强：仅认 KB 级配置，未配置时不写入（Python 不会回退环境变量）
+        appendEmbeddedImageVlmOptions(payload, configJson);
+        // 音频 ASR：KB 级开关 + asr 模型（kb_model）解析后随任务下发
+        JSONObject asrConfig = resolveAsrConfig(configJson);
+        if (asrConfig != null && !asrConfig.isEmpty()) {
+            payload.set("asrConfig", asrConfig);
+        }
         // 文本 Embedding 模型统一由页面(kb_model)配置：从 KB ext_attrs.embeddingModel 查表解析
         // model/apiUrl/apiKey 随任务下发给 Python 入库链路，不再依赖 Python 配置文件。
         JSONObject embeddingConfig = buildEmbeddingConfig(configJson);
@@ -1458,9 +1524,121 @@ public class KnowledgeItemDomainService {
     }
 
     /**
+     * 构造语义分块配置（KB 级开关 + file_processing 模型）。
+     *
+     * <p>仅在 KB ext_attrs.enableSemanticChunk=true 且已配置启用的 file_processing 模型时返回配置；
+     * 其余情况返回 null，由 Python 侧自动降级为段落分块，不影响正常入库。</p>
+     *
+     * @param configJson KB 配置快照 JSON（ext_attrs），可为 null
+     * @return semanticChunkConfig JSON，未启用或模型不可用时返回 null
+     */
+    public JSONObject resolveSemanticChunkConfig(String configJson) {
+        if (configJson == null || configJson.isBlank()) return null;
+        try {
+            JSONObject configSnapshot = JSONUtil.parseObj(configJson);
+            if (!Boolean.TRUE.equals(configSnapshot.getBool("enableSemanticChunk"))) return null;
+            String modelCode = configSnapshot.getStr("fileProcessingModel");
+            if (modelCode == null || modelCode.isBlank()) return null;
+            ModelEntity modelEntity = modelRepository.findByCode(modelCode);
+            if (modelEntity == null || modelEntity.getIsEnabled() != 1
+                || !"file_processing".equals(modelEntity.getModelType())) {
+                LOGGER.warn("Semantic chunk model not available: modelCode={}", modelCode);
+                return null;
+            }
+            var result = JSONUtil.createObj();
+            result.set("enabled", true);
+            result.set("model", modelEntity.getModelCode());
+            if (modelEntity.getApiUrl() != null && !modelEntity.getApiUrl().isBlank()) {
+                result.set("apiUrl", modelEntity.getApiUrl());
+            }
+            if (modelEntity.getApiKeyRef() != null && !modelEntity.getApiKeyRef().isBlank()) {
+                String resolvedKey = apiKeyResolver.resolve(modelEntity.getApiKeyRef());
+                if (resolvedKey != null && !resolvedKey.isBlank()) {
+                    result.set("apiKey", resolvedKey);
+                }
+            }
+            LOGGER.info("Resolved semantic chunk config from kb_model: modelCode={}", modelEntity.getModelCode());
+            return result;
+        } catch (Exception e) {
+            LOGGER.warn("Failed to resolve semantic chunk config from KB config", e);
+            return null;
+        }
+    }
+
+    /**
+     * 构造音频 ASR 配置（KB 级开关 + asr 模型）。
+     *
+     * <p>未配置 {@code enableAsr} 时返回 null，由 Python 回退部署级 env 默认值；
+     * 显式关闭或开关打开但模型不可用时返回 {@code enabled=false}，避免误用全局配置。</p>
+     *
+     * @param configJson KB 配置快照 JSON（ext_attrs），可为 null
+     * @return asrConfig JSON，未配置时返回 null
+     */
+    public JSONObject resolveAsrConfig(String configJson) {
+        if (configJson == null || configJson.isBlank()) return null;
+        try {
+            JSONObject configSnapshot = JSONUtil.parseObj(configJson);
+            Boolean enable = configSnapshot.getBool("enableAsr");
+            if (enable == null) return null;
+            if (!enable) {
+                return JSONUtil.createObj().set("enabled", false);
+            }
+            String modelCode = configSnapshot.getStr("asrModel");
+            if (modelCode != null && !modelCode.isBlank()) {
+                ModelEntity modelEntity = modelRepository.findByCode(modelCode);
+                if (modelEntity != null && modelEntity.getIsEnabled() == 1
+                    && "asr".equals(modelEntity.getModelType())) {
+                    var result = JSONUtil.createObj();
+                    result.set("enabled", true);
+                    result.set("model", modelEntity.getModelCode());
+                    if (modelEntity.getApiUrl() != null && !modelEntity.getApiUrl().isBlank()) {
+                        result.set("apiUrl", modelEntity.getApiUrl());
+                    }
+                    if (modelEntity.getApiKeyRef() != null && !modelEntity.getApiKeyRef().isBlank()) {
+                        String resolvedKey = apiKeyResolver.resolve(modelEntity.getApiKeyRef());
+                        if (resolvedKey != null && !resolvedKey.isBlank()) {
+                            result.set("apiKey", resolvedKey);
+                        }
+                    }
+                    LOGGER.info("Resolved ASR config from kb_model: modelCode={}", modelEntity.getModelCode());
+                    return result;
+                }
+                LOGGER.warn("ASR model not available: modelCode={}", modelCode);
+            } else {
+                LOGGER.warn("ASR enabled but no asrModel configured in KB ext_attrs");
+            }
+            return JSONUtil.createObj().set("enabled", false);
+        } catch (Exception e) {
+            LOGGER.warn("Failed to resolve ASR config from KB config", e);
+            return null;
+        }
+    }
+
+    /** 将 KB 级内嵌图片 VLM/OCR 选项写入任务 payload（未配置时不写入；Python 侧只认任务/知识库配置，不再回退环境变量）。 */
+    private void appendEmbeddedImageVlmOptions(JSONObject payload, String configJson) {
+        if (configJson == null || configJson.isBlank()) return;
+        try {
+            JSONObject configSnapshot = JSONUtil.parseObj(configJson);
+            Boolean enable = configSnapshot.getBool("enableEmbeddedImageVlm");
+            if (enable != null) payload.set("enableEmbeddedImageVlm", enable);
+            String mode = configSnapshot.getStr("embeddedImageVlmMode");
+            if (mode != null && ("describe".equals(mode) || "ocr".equals(mode))) {
+                payload.set("embeddedImageVlmMode", mode);
+            }
+            Integer maxImages = configSnapshot.getInt("embeddedImageVlmMaxImages");
+            if (maxImages != null) {
+                payload.set("embeddedImageVlmMaxImages", Math.max(0, Math.min(100, maxImages)));
+            }
+        } catch (Exception e) {
+            LOGGER.warn("Failed to resolve embedded image VLM options from KB config", e);
+        }
+    }
+
+    /**
      * 构造多模态 LLM 配置。
      *
-     * <p>优先级：KB ext_attrs.multimodalModel → kb_model 查表 → yml 兜底 → 禁用。</p>
+     * <p>优先级：KB ext_attrs.multimodalModel → kb_model 查表；未配置或模型不可用时返回 enabled=false。
+     * 不再回退 yml/配置文件兜底（模型配置唯一来源为模型管理页）。</p>
      *
      * @param configJson KB 配置快照 JSON（ext_attrs），可为 null
      * @return multimodalConfig JSON
@@ -1492,35 +1670,24 @@ public class KnowledgeItemDomainService {
                     }
                 }
             } catch (Exception e) {
-                LOGGER.warn("Failed to resolve multimodal model from KB config, falling back to yml", e);
+                LOGGER.warn("Failed to resolve multimodal model from KB config", e);
             }
         }
 
-        // 2. 回退到 yml 配置（已标记 @Deprecated，过渡期兜底）
-        PythonServiceProperties.MultimodalConfig cfg = pythonServiceProperties.getMultimodal();
+        // 2. 未配置或模型不可用：明确关闭（无配置文件兜底）
         var result = JSONUtil.createObj();
-        result.set("enabled", cfg.isEnabled());
-        if (cfg.getModel() != null && !cfg.getModel().isBlank()) {
-            result.set("model", cfg.getModel());
-        }
-        if (cfg.getApiUrl() != null && !cfg.getApiUrl().isBlank()) {
-            result.set("apiUrl", cfg.getApiUrl());
-        }
-        if (cfg.getApiKeyRef() != null && !cfg.getApiKeyRef().isBlank()) {
-            String resolvedKey = apiKeyResolver.resolve(cfg.getApiKeyRef());
-            if (resolvedKey != null && !resolvedKey.isBlank()) {
-                result.set("apiKey", resolvedKey);
-            }
-        }
+        result.set("enabled", false);
         return result;
     }
 
     /**
      * 构造多模态 Embedding 配置（图片向量化）。
      *
-     * <p>优先级：KB ext_attrs.multimodalEmbeddingModel → kb_model 查表
+     * <p>KB ext_attrs.enableImageEmbedding 显式为 false 时直接禁用（默认关）；
+     * 存量配置缺该字段时维持既有行为以兼容。开启后优先级：
+     * ext_attrs.multimodalEmbeddingModel → kb_model 查表
      * → ext_attrs.multimodalModel（同模型做 description + embedding）
-     * → yml 兜底 → 禁用。</p>
+     * → 禁用（不再回退 yml/配置文件兜底）。</p>
      *
      * @param configJson KB 配置快照 JSON（ext_attrs），可为 null
      * @return multimodalEmbeddingConfig JSON
@@ -1530,6 +1697,9 @@ public class KnowledgeItemDomainService {
         if (configJson != null && !configJson.isBlank()) {
             try {
                 JSONObject configSnapshot = JSONUtil.parseObj(configJson);
+                if (Boolean.FALSE.equals(configSnapshot.getBool("enableImageEmbedding"))) {
+                    return JSONUtil.createObj().set("enabled", false);
+                }
                 String embeddingModelCode = configSnapshot.getStr("multimodalEmbeddingModel");
                 if (embeddingModelCode != null && !embeddingModelCode.isBlank()) {
                     ModelEntity modelEntity = modelRepository.findByCode(embeddingModelCode);
@@ -1577,26 +1747,13 @@ public class KnowledgeItemDomainService {
                     }
                 }
             } catch (Exception e) {
-                LOGGER.warn("Failed to resolve multimodal embedding model from KB config, falling back to yml", e);
+                LOGGER.warn("Failed to resolve multimodal embedding model from KB config", e);
             }
         }
 
-        // 3. 回退到 yml 配置（已标记 @Deprecated，过渡期兜底）
-        PythonServiceProperties.MultimodalEmbeddingConfig cfg = pythonServiceProperties.getMultimodalEmbedding();
+        // 3. 未配置或模型不可用：明确关闭（无配置文件兜底）
         var result = JSONUtil.createObj();
-        result.set("enabled", cfg.isEnabled());
-        if (cfg.getModel() != null && !cfg.getModel().isBlank()) {
-            result.set("model", cfg.getModel());
-        }
-        if (cfg.getApiUrl() != null && !cfg.getApiUrl().isBlank()) {
-            result.set("apiUrl", cfg.getApiUrl());
-        }
-        if (cfg.getApiKeyRef() != null && !cfg.getApiKeyRef().isBlank()) {
-            String resolvedKey = apiKeyResolver.resolve(cfg.getApiKeyRef());
-            if (resolvedKey != null && !resolvedKey.isBlank()) {
-                result.set("apiKey", resolvedKey);
-            }
-        }
+        result.set("enabled", false);
         return result;
     }
 

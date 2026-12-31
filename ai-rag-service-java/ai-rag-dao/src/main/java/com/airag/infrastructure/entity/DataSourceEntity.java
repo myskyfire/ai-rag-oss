@@ -19,6 +19,8 @@ public class DataSourceEntity {
     private Long kbId;
     private String configJson;
     private String syncMode;
+    /** 定时同步间隔（秒）；NULL 表示仅手动触发。 */
+    private Integer refreshIntervalSec;
     private String lastSyncAt;
     private String status;
 
@@ -38,6 +40,8 @@ public class DataSourceEntity {
     public void setConfigJson(String configJson) { this.configJson = configJson; }
     public String getSyncMode() { return syncMode; }
     public void setSyncMode(String syncMode) { this.syncMode = syncMode; }
+    public Integer getRefreshIntervalSec() { return refreshIntervalSec; }
+    public void setRefreshIntervalSec(Integer refreshIntervalSec) { this.refreshIntervalSec = refreshIntervalSec; }
     public String getLastSyncAt() { return lastSyncAt; }
     public void setLastSyncAt(String lastSyncAt) { this.lastSyncAt = lastSyncAt; }
     public String getStatus() { return status; }

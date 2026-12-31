@@ -15,7 +15,24 @@ def stub_java_callback(monkeypatch):
     async def report_task_result(*_args, **_kwargs):
         return {"callbackDelivered": True}
 
+    async def report_stage(*_args, **_kwargs):
+        return True
+
     monkeypatch.setattr(JavaGateway, "report_task_result", report_task_result)
+    # 阶段上报是 best-effort 的 HTTP 调用；不打桩会按 3 次重试真实连接 Java 网关，
+    # 慢环境下累计耗时可超过 20s 心跳间隔，触发消费端「执行权丢失」保护，
+    # 使心跳缺口用例变成与机器速度相关的偶发失败。
+    monkeypatch.setattr(JavaGateway, "report_stage", report_stage)
+
+
+@pytest.fixture(autouse=True)
+def stub_embedding_for_placeholder_tasks(monkeypatch):
+    """状态机用例聚焦任务生命周期，构造的最小 payload 不含模型配置；用零向量桩替代真实 Embedding 调用。"""
+    async def fake_embed(self, texts, knowledge_base_config=None, trace_id=None):
+        dim = int((knowledge_base_config or {}).get("embedding_dimension") or 8)
+        return [[0.0] * dim for _ in texts]
+
+    monkeypatch.setattr("app.infra.model_clients.EmbeddingClient.embed", fake_embed)
 
 
 def test_task_state_machine_happy_path() -> None:

@@ -82,7 +82,45 @@ class KnowledgeItemTaskCallbackUseCaseTest {
                 argThat(summary -> summary.getTotalItems() == 4
                         && summary.getSyncedCount() == 3
                         && summary.getCreatedCount() == 1
+                        && summary.getUpdatedCount() == 1
+                        && summary.getUnchangedCount() == 1
+                        && summary.getDeletedCount() == 0
+                        && summary.getFailedCount() == 1
                         && summary.getFollowupTaskCount() == 2
+                        && !summary.getResultSummaryJson().contains("acl_refresh")
+                        && !summary.getResultSummaryJson().contains("credentialCipher")),
+                org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void shouldMapAclRefreshCountsToExistingSourceSyncRunProgressFields() {
+        TaskCallbackCommand command = new TaskCallbackCommand();
+        command.setTaskCode("acl-task");
+        command.setTaskStatus("success");
+        command.setDetail(Map.of(
+                "schemaVersion", "v1", "operation", "acl_refresh", "phase", "completed",
+                "totalItems", 7, "refreshedCount", 2, "unchangedCount", 4, "failedCount", 1,
+                "refreshedRefs", List.of("doc-1", "doc-2"),
+                "credentialCipher", "must-not-persist"));
+        TaskDetailVO result = new TaskDetailVO();
+        result.setTaskCode("acl-task");
+        result.setTaskStatus("success");
+        when(knowledgeItemDomainService.acceptTaskCallback(command)).thenReturn(result);
+
+        service().accept(command);
+
+        verify(sourceSyncRunRepository).complete(org.mockito.ArgumentMatchers.eq("acl-task"),
+                argThat(summary -> summary.getTotalItems() == 7
+                        && summary.getSyncedCount() == 6
+                        && summary.getCreatedCount() == 0
+                        && summary.getUpdatedCount() == 2
+                        && summary.getUnchangedCount() == 4
+                        && summary.getDeletedCount() == 0
+                        && summary.getFailedCount() == 1
+                        && summary.getFollowupTaskCount() == 0
+                        && summary.getResultSummaryJson().contains("\"operation\":\"acl_refresh\"")
+                        && summary.getResultSummaryJson().contains("\"refreshedCount\":2")
+                        && !summary.getResultSummaryJson().contains("refreshedRefs")
                         && !summary.getResultSummaryJson().contains("credentialCipher")),
                 org.mockito.ArgumentMatchers.any());
     }

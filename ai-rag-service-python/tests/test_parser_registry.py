@@ -504,3 +504,168 @@ def test_normalize_vision_text_collapses_no_text_variants() -> None:
     assert normalize_vision_text("第一章 概述") == "第一章 概述"
     assert normalize_vision_text(None) is None
     assert normalize_vision_text("   ") is None
+
+
+# ============ PDF 跨页段落续接 / 续表合并 ============
+
+def _fake_pdf_bytes(pages: int) -> bytes:
+    """生成真实的最小 PDF 字节，供内嵌图片抽取等下游逻辑安全读取。"""
+    import fitz
+
+    doc = fitz.open()
+    for _ in range(pages):
+        doc.new_page(width=612, height=792)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def _run_pdf_parse(
+    monkeypatch,
+    texts: list[str],
+    tables: dict[int, list[list[list[str]]]] | None = None,
+    *,
+    enable_table: bool = False,
+):
+    """用受控的逐页文本与表格跑 PdfParser.parse_source。"""
+    import asyncio
+    from types import SimpleNamespace
+
+    import pdfplumber
+
+    import app.worker.ingest.parser_registry as pr
+    from app.worker.ingest import pdf_layout
+
+    monkeypatch.setattr(pdf_layout, "ENABLE_PDF_LAYOUT", False)
+
+    pages = []
+    for idx, text in enumerate(texts, start=1):
+        page = MagicMock()
+        page.page_number = idx
+        page.width = 612.0
+        page.height = 792.0
+        page.images = []
+        page.extract_text.return_value = text
+        page.extract_tables.return_value = (tables or {}).get(idx, [])
+        pages.append(page)
+
+    pdf_ctx = MagicMock()
+    pdf_ctx.__enter__.return_value.pages = pages
+    pdf_ctx.__exit__.return_value = None
+    monkeypatch.setattr(pdfplumber, "open", lambda *_a, **_kw: pdf_ctx)
+
+    cfg = SimpleNamespace(pipeline=SimpleNamespace(enable_pdf_table=enable_table))
+    parser = pr.PdfParser(config=cfg)
+    return asyncio.run(parser.parse_source(_fake_pdf_bytes(len(texts)), filename="cross_page.pdf"))
+
+
+def _assert_page_ranges_exact(result: dict) -> None:
+    """page_ranges 必须与 raw_text 严格对齐、单调递增且不重叠。"""
+    raw = result["raw_text"]
+    prev_end = 0
+    for pr in result["page_ranges"]:
+        assert pr["start"] >= prev_end, "page_ranges 不得重叠或倒退"
+        assert raw[pr["start"]:pr["end"]].strip(), "page_range 必须覆盖真实文本"
+        prev_end = pr["end"]
+    assert prev_end <= len(raw)
+
+
+def test_cross_page_body_continuation_joins_broken_sentence(monkeypatch) -> None:
+    """页尾断句 + 下页首句应合并为同段（仅一个换行），且合并段归起始页。"""
+    result = _run_pdf_parse(monkeypatch, [
+        "本合同适用于双方后续签署的补充协议，\n任何一方不得单方面",
+        "变更已生效条款，除非取得对方书面同意。\n\n第二条 保密义务",
+    ])
+    raw = result["raw_text"]
+    assert "任何一方不得单方面\n变更已生效条款" in raw, "跨页断句应续接（单换行而非空行）"
+    assert len(result["page_ranges"]) == 1
+    assert result["page_ranges"][0]["page"] == 1
+    assert result["page_ranges"][0]["end"] == len(raw)
+    _assert_page_ranges_exact(result)
+
+
+def test_cross_page_body_not_joined_on_complete_sentence_or_heading(monkeypatch) -> None:
+    """完整句收尾或下页以标题开头时，不得误合并。"""
+    result = _run_pdf_parse(monkeypatch, [
+        "第一条 适用范围。\n任何一方不得单方面变更条款，",
+        "## 第二条 保密义务\n双方应对合作信息保密。",
+    ])
+    raw = result["raw_text"]
+    assert "第一条 适用范围。\n任何一方不得单方面变更条款，\n\n## 第二条" in raw
+    assert len(result["page_ranges"]) == 2
+    _assert_page_ranges_exact(result)
+
+
+def test_cross_page_page_number_noise_does_not_block_continuation(monkeypatch) -> None:
+    """页眉页脚页码行在清洗阶段才删，续接判定必须跳过这些噪声行。"""
+    p1 = "本合同适用于双方后续签署的补充协议，\n任何一方不得单方面\n第 1 页"
+    p2 = "2\n变更已生效条款，除非取得对方书面同意。\nPage 2 of 3"
+    result = _run_pdf_parse(monkeypatch, [p1, p2])
+    raw = result["raw_text"]
+    # 页码噪声行留到清洗阶段删除；解析阶段以单换行续接，而非页间空行
+    assert raw == p1 + "\n" + p2
+    assert len(result["page_ranges"]) == 1
+    assert result["page_ranges"][0]["end"] == len(raw)
+    _assert_page_ranges_exact(result)
+
+
+def test_cross_page_table_continuation_merges_rows(monkeypatch) -> None:
+    """相邻页同列数、同表头的续表应合并为一张表，去掉下页重复表头。"""
+    header = ["项目", "金额", "备注"]
+    result = _run_pdf_parse(
+        monkeypatch,
+        ["第一页说明文字。", "第二页说明文字。"],
+        tables={
+            1: [[header, ["A", "100", "一季度"], ["B", "200", "一季度"]]],
+            2: [[header, ["C", "300", "二季度"]]],
+        },
+        enable_table=True,
+    )
+    assert len(result["tables"]) == 1, "跨页续表应合并为一张表"
+    tbl = result["tables"][0]
+    assert tbl["page"] == 1, "合并表保留起始页码"
+    assert [row[0] for row in tbl["rows"]] == ["项目", "A", "B", "C"]
+    assert result["raw_text"].count("| 项目 | 金额 | 备注 |") == 1, "重复表头应被去掉"
+    assert "C | 300 | 二季度" in result["raw_text"]
+    _assert_page_ranges_exact(result)
+
+
+def test_cross_page_table_not_merged_when_header_differs(monkeypatch) -> None:
+    """表头不同或列数不同时保守不合并，避免误拼两张独立表。"""
+    result = _run_pdf_parse(
+        monkeypatch,
+        ["第一页说明。", "第二页说明。"],
+        tables={
+            1: [[["项目", "金额"], ["A", "100"], ["B", "200"]]],
+            2: [[["部门", "人数"], ["研发", "30"]]],
+        },
+        enable_table=True,
+    )
+    assert len(result["tables"]) == 2
+    assert result["tables"][0]["page"] == 1
+    assert result["tables"][1]["page"] == 2
+    _assert_page_ranges_exact(result)
+
+
+def test_cross_page_disabled_by_flag_keeps_legacy_behavior(monkeypatch) -> None:
+    """开关关闭时回退旧行为：页间仍以空行分隔，表格不合并。"""
+    import app.worker.ingest.parser_registry as pr
+
+    monkeypatch.setattr(pr, "CROSS_PAGE_ENABLED", False)
+    body_result = _run_pdf_parse(monkeypatch, ["任何一方不得单方面", "变更已生效条款。"])
+    assert body_result["raw_text"] == "任何一方不得单方面\n\n变更已生效条款。"
+    assert len(body_result["page_ranges"]) == 2
+    _assert_page_ranges_exact(body_result)
+
+    header = ["项目", "金额"]
+    table_result = _run_pdf_parse(
+        monkeypatch,
+        ["第一页。", "第二页。"],
+        tables={
+            1: [[header, ["A", "100"], ["B", "200"]]],
+            2: [[header, ["C", "300"]]],
+        },
+        enable_table=True,
+    )
+    assert len(table_result["tables"]) == 2
+    _assert_page_ranges_exact(table_result)

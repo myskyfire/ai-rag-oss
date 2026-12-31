@@ -14,7 +14,9 @@ minio Python SDK 在此仅作为 S3 协议客户端使用。
 import asyncio
 import logging
 import os
+import tempfile
 import uuid
+from pathlib import Path
 from datetime import timedelta
 from io import BytesIO
 from urllib.parse import urlparse
@@ -145,6 +147,40 @@ class ObjectStorageClient:
         finally:
             response.close()
             response.release_conn()
+
+    async def load_file(self, locator: str, suffix: str = "") -> Path:
+        """流式下载对象到本地临时文件，返回路径（大文件解析用，避免整份字节常驻内存）。
+
+        调用方负责在使用完成后删除返回的临时文件；下载失败时本方法自行清理。
+        """
+        fd, tmp_path = tempfile.mkstemp(prefix="airag-ingest-", suffix=suffix or ".bin")
+        os.close(fd)
+        target = Path(tmp_path)
+        try:
+            client = await self._ensure_client()
+            if client is None:
+                cached = self._memory_objects.get(locator, "")
+                data = cached.encode("utf-8") if isinstance(cached, str) else cached
+                await asyncio.to_thread(target.write_bytes, data)
+                return target
+            response = await asyncio.to_thread(client.get_object, self.bucket, locator)
+            try:
+                def _copy() -> None:
+                    with target.open("wb") as out:
+                        while True:
+                            chunk = response.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            out.write(chunk)
+
+                await asyncio.to_thread(_copy)
+            finally:
+                response.close()
+                response.release_conn()
+            return target
+        except Exception:
+            target.unlink(missing_ok=True)
+            raise
 
     async def save_text(self, locator: str, content: str) -> str:
         client = await self._ensure_client()
@@ -606,6 +642,9 @@ class QdrantClient:
                 payload["embedding_model"] = chunk["embedding_model"]
             if chunk.get("embedding_version"):
                 payload["embedding_version"] = chunk["embedding_version"]
+            # 实际 embedding 输入文本的摘要，供 chunk 级增量精确匹配复用
+            if chunk.get("embedding_text_digest"):
+                payload["embedding_text_digest"] = chunk["embedding_text_digest"]
             if chunk.get("source_type"):
                 payload["source_type"] = chunk["source_type"]
             if chunk.get("source_ref"):
@@ -797,6 +836,64 @@ class QdrantClient:
             logger.exception("【Qdrant】孤立脏点清理失败 | collection=%s", self.collection)
             return 0
 
+    async def fetch_effective_vectors(
+        self, item_id: str, embedding_model: str = "", embedding_version: str = ""
+    ) -> dict[str, list[float]]:
+        """读取指定 item 当前生效版本的文本向量基线，供 chunk 级增量复用。
+
+        只复用 embedding_model / embedding_version 与本次任务完全一致的向量；
+        模型或配置变更时不复用，避免旧向量被错误沿用。存量点缺少这两个字段时
+        同样不复用，保证保守回退到全量 embedding。
+        """
+        client = await self._ensure_client()
+        if client is None:
+            return {}
+        if not item_id or not embedding_model or not embedding_version:
+            return {}
+        result: dict[str, list[float]] = {}
+        offset = None
+        scroll_filter = qdrant_models.Filter(
+            must=[qdrant_models.FieldCondition(
+                key="item_id", match=qdrant_models.MatchValue(value=str(item_id)),
+            )],
+            must_not=[qdrant_models.FieldCondition(
+                key="is_effective", match=qdrant_models.MatchValue(value=0),
+            )],
+        )
+        try:
+            while True:
+                points, next_offset = await asyncio.to_thread(
+                    client.scroll,
+                    collection_name=self.collection,
+                    scroll_filter=scroll_filter,
+                    limit=256,
+                    offset=offset,
+                    with_payload=True,
+                    with_vectors=True,
+                )
+                for point in points or []:
+                    payload = point.payload or {}
+                    if payload.get("chunk_type") == "image":
+                        continue
+                    if (payload.get("embedding_model") != embedding_model
+                            or payload.get("embedding_version") != embedding_version):
+                        continue
+                    digest = payload.get("embedding_text_digest")
+                    if not digest:
+                        continue
+                    vector = getattr(point, "vector", None)
+                    # 命名向量场景不参与复用，保守回退全量
+                    if not isinstance(vector, list) or not vector:
+                        continue
+                    result[digest] = vector
+                if next_offset is None or not points:
+                    break
+                offset = next_offset
+        except Exception:
+            logger.exception("【Qdrant】读取生效向量基线失败 | item_id=%s", item_id)
+            return {}
+        return result
+
     async def count_points_by_item(self, item_id: str) -> int:
         """统计指定 item 在 Qdrant 中的向量点数，供一致性巡检使用。"""
         client = await self._ensure_client()
@@ -817,6 +914,46 @@ class QdrantClient:
         except Exception:
             logger.error("【Qdrant】计数失败 | item_id=%s", item_id)
             return 0
+
+    async def list_chunk_ids_by_item(self, item_id: str) -> list[str] | None:
+        """列出指定 item 在 Qdrant 中的 chunk_id 集合，供集合级一致性巡检。
+
+        返回 None 表示客户端不可用或调用失败（不可列举，调用方回退计数对比）。
+        """
+        client = await self._ensure_client()
+        if client is None:
+            return None
+        try:
+            scroll_filter = qdrant_models.Filter(
+                must=[qdrant_models.FieldCondition(
+                    key="item_id",
+                    match=qdrant_models.MatchValue(value=str(item_id)),
+                )]
+            )
+            chunk_ids: list[str] = []
+            offset = None
+            while True:
+                points, next_offset = await asyncio.to_thread(
+                    client.scroll,
+                    collection_name=self.collection,
+                    scroll_filter=scroll_filter,
+                    limit=256,
+                    offset=offset,
+                    with_payload=["chunk_id"],
+                    with_vectors=False,
+                )
+                for point in points or []:
+                    payload = point.payload or {}
+                    chunk_id = payload.get("chunk_id")
+                    if chunk_id:
+                        chunk_ids.append(str(chunk_id))
+                if next_offset is None or not points:
+                    break
+                offset = next_offset
+            return chunk_ids
+        except Exception:
+            logger.exception("【Qdrant】列举 chunk_id 失败 | item_id=%s", item_id)
+            return None
 
     async def search_chunks(
         self,
@@ -1436,6 +1573,43 @@ class OpenSearchClient:
         except Exception:
             logger.error("【OpenSearch】计数失败 | item_id=%s", item_id)
             return 0
+
+    async def list_chunk_ids_by_item(self, item_id: str, limit: int = 5000) -> list[str] | None:
+        """列出指定 item 在 OpenSearch 中的 chunk_id 集合，供集合级一致性巡检。
+
+        单次最多取 ``limit`` 条；文档数超过上限时返回 None（不可全量列举，
+        调用方回退为计数对比）。客户端不可用或调用失败同样返回 None。
+        """
+        client = await self._ensure_client()
+        if client is None:
+            return None
+        try:
+            resp = await asyncio.to_thread(
+                client.search,
+                index=self.chunk_index,
+                query={"term": {"item_id": str(item_id)}},
+                size=limit,
+                source=["chunk_id"],
+                request_timeout=self.timeout_ms / 1000,
+            )
+            hits_block = resp.get("hits", {})
+            total = hits_block.get("total", 0)
+            total_value = total.get("value", 0) if isinstance(total, dict) else total
+            if int(total_value or 0) > limit:
+                logger.warning(
+                    "【OpenSearch】chunk_id 列举超过上限，跳过集合级对比 | item_id=%s | total=%s | limit=%d",
+                    item_id, total_value, limit,
+                )
+                return None
+            chunk_ids: list[str] = []
+            for hit in hits_block.get("hits", []) or []:
+                chunk_id = (hit.get("_source") or {}).get("chunk_id")
+                if chunk_id:
+                    chunk_ids.append(str(chunk_id))
+            return chunk_ids
+        except Exception:
+            logger.exception("【OpenSearch】列举 chunk_id 失败 | item_id=%s", item_id)
+            return None
 
     async def search_chunks(
         self,

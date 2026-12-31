@@ -101,7 +101,8 @@ public class ReviewNotificationHelper {
                     .content(content)
                     .resourceType(NotificationEntity.RESOURCE_ITEM)
                     .resourceId(item.getId())
-                    .link("/review/pending")
+                    // 结果通知收件人是提交人，跳消息中心查看审批结论；/review/pending 是审批人待审工作台
+                    .link("/notification/list")
                     .build());
         } catch (Exception e) {
             LOGGER.warn("【通知-审批】文档结果通知失败（已降级）| itemId={} | msg={}", item.getId(), e.getMessage());
@@ -127,7 +128,8 @@ public class ReviewNotificationHelper {
                     .content(content)
                     .resourceType(NotificationEntity.RESOURCE_FAQ)
                     .resourceId(faq.getId())
-                    .link("/review/pending")
+                    // 结果通知收件人是提交人，跳消息中心查看审批结论；/review/pending 是审批人待审工作台
+                    .link("/notification/list")
                     .build());
         } catch (Exception e) {
             LOGGER.warn("【通知-审批】FAQ结果通知失败（已降级）| faqId={} | msg={}", faq.getId(), e.getMessage());

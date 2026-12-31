@@ -15,7 +15,6 @@ import com.airag.infrastructure.gateway.config.MilvusProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
@@ -43,15 +42,6 @@ public class MilvusGateway implements VectorStore {
     private final ModelDomainService modelDomainService;
     private final ApiKeyResolver apiKeyResolver;
 
-    @Value("${rag.embedding.api-url:}")
-    private String embeddingApiUrl;
-
-    @Value("${rag.embedding.api-key:}")
-    private String embeddingApiKey;
-
-    @Value("${rag.embedding.model:text-embedding-v4}")
-    private String embeddingModel;
-
     public MilvusGateway(MilvusProperties props,
                          @Autowired(required = false) ModelDomainService modelDomainService,
                          @Autowired(required = false) ApiKeyResolver apiKeyResolver) {
@@ -68,16 +58,34 @@ public class MilvusGateway implements VectorStore {
         if (!props.isEnabled() || query == null || query.isBlank()) {
             return Collections.emptyList();
         }
-        String model = embeddingModel != null && !embeddingModel.isBlank() ? embeddingModel : this.embeddingModel;
-        List<Float> vector = embed(query, model, resolveEmbeddingApiUrl(model), resolveEmbeddingApiKey(model));
+        // 模型、端点、密钥全部来自知识库所选 embedding 模型对应的 kb_model 记录，不再回退配置文件
+        ModelVO modelVO = requireEmbeddingModel(embeddingModel);
+        List<Float> vector = embed(query, modelVO.getModelCode(), modelVO.getApiUrl(), resolveEmbeddingApiKey(modelVO));
         if (vector == null || vector.isEmpty()) {
-            log.warn("[Milvus] 查询向量化失败，跳过向量召回");
+            log.warn("[Milvus] 查询向量化失败（请检查模型 {} 的端点与密钥配置），跳过向量召回", modelVO.getModelCode());
             return Collections.emptyList();
         }
         return search(vector, kbIds, itemIds, topK, filters, exclude);
     }
 
-    // ---- embedding（与 QdrantGateway 同口径：kb_model 优先，回退全局） ----
+    // ---- embedding（只认知识库所选模型对应的 kb_model 记录，无配置兜底） ----
+
+    private ModelVO requireEmbeddingModel(String modelCode) {
+        if (modelCode == null || modelCode.isBlank()) {
+            throw new IllegalStateException("向量检索缺少知识库 Embedding 模型配置，请先在知识库配置页选择已启用的 Embedding 模型");
+        }
+        if (modelDomainService == null) {
+            throw new IllegalStateException("模型注册服务不可用，无法解析 Embedding 模型: " + modelCode);
+        }
+        ModelVO modelVO = findEmbeddingModel(modelCode);
+        if (modelVO == null) {
+            throw new IllegalStateException("Embedding 模型不存在或已停用: " + modelCode + "，请到模型管理页检查配置");
+        }
+        if (modelVO.getApiUrl() == null || modelVO.getApiUrl().isBlank()) {
+            throw new IllegalStateException("Embedding 模型 " + modelCode + " 未配置 API 地址（apiUrl），请到模型管理页补齐");
+        }
+        return modelVO;
+    }
 
     private ModelVO findEmbeddingModel(String modelCode) {
         if (modelDomainService != null && modelCode != null && !modelCode.isBlank()) {
@@ -86,44 +94,35 @@ public class MilvusGateway implements VectorStore {
                         .filter(m -> modelCode.equals(m.getModelCode()))
                         .findFirst().orElse(null);
             } catch (Exception e) {
-                log.debug("[Milvus] 获取 embedding 模型失败，回退默认配置", e);
+                log.warn("[Milvus] 获取 kb_model embedding 模型记录失败: model={} err={}", modelCode, e.getMessage());
             }
         }
         return null;
     }
 
-    private String resolveEmbeddingApiUrl(String modelCode) {
-        ModelVO m = findEmbeddingModel(modelCode);
-        if (m != null && m.getApiUrl() != null && !m.getApiUrl().isBlank()) {
-            return m.getApiUrl();
-        }
-        return embeddingApiUrl;
-    }
-
-    private String resolveEmbeddingApiKey(String modelCode) {
-        ModelVO m = findEmbeddingModel(modelCode);
-        if (m != null && apiKeyResolver != null && m.getApiKeyRef() != null && !m.getApiKeyRef().isBlank()) {
-            String resolved = apiKeyResolver.resolve(m.getApiKeyRef());
+    private String resolveEmbeddingApiKey(ModelVO modelVO) {
+        if (modelVO != null && apiKeyResolver != null && modelVO.getApiKeyRef() != null && !modelVO.getApiKeyRef().isBlank()) {
+            String resolved = apiKeyResolver.resolve(modelVO.getApiKeyRef());
             if (resolved != null && !resolved.isBlank()) {
                 return resolved;
             }
         }
-        return embeddingApiKey;
+        return "";
     }
 
     private List<Float> embed(String text, String model, String apiUrl, String apiKey) {
         try {
             Map<String, Object> body = new HashMap<>();
-            body.put("model", model != null && !model.isBlank() ? model : embeddingModel);
+            body.put("model", model);
             body.put("input", Collections.singletonList(text));
-            String resolvedUrl = apiUrl != null && !apiUrl.isBlank() ? apiUrl : embeddingApiUrl;
-            String resolvedKey = apiKey != null && !apiKey.isBlank() ? apiKey : embeddingApiKey;
-            try (HttpResponse resp = HttpRequest.post(resolvedUrl)
+            HttpRequest request = HttpRequest.post(apiUrl)
                     .contentType(ContentType.JSON.toString())
-                    .header("Authorization", "Bearer " + resolvedKey)
                     .body(JSONUtil.toJsonStr(body))
-                    .timeout(props.getTimeoutMs())
-                    .execute()) {
+                    .timeout(props.getTimeoutMs());
+            if (apiKey != null && !apiKey.isBlank()) {
+                request.header("Authorization", "Bearer " + apiKey);
+            }
+            try (HttpResponse resp = request.execute()) {
                 if (resp.getStatus() < 200 || resp.getStatus() >= 300) {
                     log.warn("[Milvus] Embedding 非 2xx: status={}", resp.getStatus());
                     return null;

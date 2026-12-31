@@ -9,7 +9,7 @@
 | 日期 | 2026-08-07 |
 | 适用范围 | RAG知识库前后端 / MCP / 外部联调字段约定 |
 | 设计依据 | `RAG知识库总体设计方案`、`RAG知识库表结构详细设计` |
-| 实现状态 | 通用响应/分页/核心业务对象字段字典已完整落地；HTTP 错误码常量已实现；模块前缀错误码（KB_xxx 等）为设计建议待后续实现（§18 对照表） |
+| 实现状态 | 通用响应/分页/核心业务对象字段字典已完整落地；HTTP 错误码常量已实现；模块前缀错误码（KB_xxx 等）为设计建议待后续实现（§18 对照表）。2026-12-29 代码校准：字段名/类型/枚举/分页类名/错误码已对照当前工作区 Java 代码复核。 |
 
 ---
 
@@ -147,7 +147,7 @@
 | `id` | number | 知识库 ID（内部主键） |
 | `kbCode` | string | **知识库编码，全局唯一**。V1.3 起含 folder 类型，是外部调用和前端路由的主要标识符 |
 | `kbName` | string | 知识库名称 |
-| `kbType` | string | 知识库类型：`standard` / `folder` |
+| `kbType` | string | 知识库类型：`team` / `personal` / `folder` |
 | `teamId` | number | 所属团队 |
 | `visibilityScope` | string | 默认可见范围 |
 | `ownerId` | number | 负责人 |
@@ -156,7 +156,7 @@
 | `itemCount` | number | 知识库内文档数量（不含 folder 类型 item） |
 | `parentId` | number | 父目录 ID，为空表示根节点 ✅ V1.3 |
 | `childrenCount` | number | 子目录/子知识库数量 ✅ V1.3 |
-| `sensitivityLevel` | string | 敏感等级 ✅ V1.4：`public` / `internal` / `confidential` |
+| `sensitivityLevel` | string | 敏感等级：`normal` / `sensitive` / `restricted`（2026-12-29 代码校准：取值以 `kb_knowledge_base.sensitivity_level` 列注释与仓库隔离过滤逻辑为准，原 `public`/`internal`/`confidential` 未在代码中使用） |
 
 ### 8.1.2 KnowledgeBaseSummaryVO（列表摘要）
 
@@ -174,7 +174,7 @@
 | `childrenCount` | number | 子节点数量 ✅ V1.3 |
 | `itemCount` | number | 文档数量 |
 | `faqCount` | number | FAQ 数量 |
-| `sensitivityLevel` | string | 敏感等级 ✅ V1.4 |
+| `sensitivityLevel` | string | 敏感等级：`normal` / `sensitive` / `restricted`（2026-12-29 代码校准） |
 
 ### 8.1.3 KbConfigVO（知识库配置）
 
@@ -190,7 +190,16 @@
 | `fileProcessingModel` | string | 文件处理模型编码 ✅ V1.9 |
 | `multimodalModel` | string | 多模态问答模型编码 ✅ V1.9 |
 | `multimodalEmbeddingModel` | string | 多模态 embedding 模型编码 ✅ V1.9 |
-| `configVersion` | number | 配置版本号（递增） ✅ V1.8 |
+| `graphConfig` | string | 图谱配置 JSON（entityTypes/relationTypes/impactRules/extractionPromptExtra）（2026-12-29 代码校准补充） |
+| `enableGraph` | boolean | KB 级知识图谱开关，默认 false；与部署级 NEO4J_ENABLED 取 AND（2026-12-29 代码校准补充） |
+| `faqPriorityThreshold` | number | FAQ 优先阈值：命中分数 ≥ 该值直接用标准答案回答，默认 9.0，范围 6–10（2026-12-29 代码校准补充） |
+| `llmThinkingEnrichment` | boolean | 富化场景（摘要/问题生成/图谱抽取）是否开启深度思考，默认 false（2026-12-29 代码校准补充） |
+| `llmThinkingQa` | boolean | 问答场景是否开启深度思考，默认 true（2026-12-29 代码校准补充） |
+| `metadataSchema` | string | 自定义元数据 schema（JSON 数组字符串），存 KB ext_attrs.metadataSchema（2026-12-29 代码校准补充） |
+| `enableFaqGeneration` | boolean | 索引期为 chunk 生成候选问句的开关，默认 false（2026-12-29 代码校准补充） |
+| `faqMaxQuestions` | number | 每个 chunk 最多候选问句数（1–5），默认 3（2026-12-29 代码校准补充） |
+| `fusionStrategy` | string | 多路融合策略：`weighted`（默认）/ `rrf`（2026-12-29 代码校准补充） |
+| `configVersion` | string | 配置版本号（递增） ✅ V1.8（2026-12-29 代码校准：VO 中为 `String` 类型，非 number） |
 
 说明：
 
@@ -210,19 +219,24 @@
 | `kbId` | number | 所属知识库 |
 | `fileId` | number | 文件资产 ID |
 | `itemTitle` | string | 标题（VO 字段名：itemTitle） |
-| `knowledgeType` | string | 知识类型：`document` / `faq` / `folder` 等 |
-| `sourceType` | string | 来源类型：`upload_file` / `manual_input` / `feishu_sync` / `api_push` |
+| `knowledgeType` | string | 知识类型：`document` / `faq` / `folder` / `image`；API 推送另接受 `incident` / `case` / `ticket` |
+| `sourceType` | string | 来源类型：`upload` / `manual_input` / `feishu` / `confluence` / `jira` / `api_push` / `url_import`（2026-12-29 代码校准：取值以 `SourceType` 枚举为准，原 `upload_file`/`feishu_sync` 未在代码中使用；`jira` 为预留枚举值，连接器未实现、不宣称已支持） |
+| `docKey` | string | 文档稳定身份：业务外部 ID 或服务端生成的 docKey（2026-12-29 代码校准补充） |
 | `description` | string | 描述 |
 | `fileName` | string | 原始文件名 |
 | `contentType` | string | 文件 MIME 类型 |
 | `objectKey` | string | 对象存储 key（MinIO） |
-| `itemStatus` | string | 状态：`draft` / `active` / `archived` / `disabled` / `deleted` |
+| `itemStatus` | string | 条目状态：`draft` / `active` / `failed` / `deleted`；归档看 `lifecycle_state`（`active`/`archived`/`pending_purge`），处理中看 `parse_status` |
 | `parseStatus` | string | 解析状态：`pending` / `processing` / `success` / `failed` |
 | `vectorStatus` | string | 向量状态：`pending` / `processing` / `success` / `failed` |
 | `indexStatus` | string | 索引状态：`pending` / `processing` / `success` / `failed` |
+| `reviewStatus` | string | 审批发布态：`draft` / `in_review` / `published` / `deprecated` / `archived`，缺省 `published`（2026-12-29 代码校准补充） |
 | `actualChunks` | number | 实际分片数 |
 | `parentId` | number | 父目录 ID（folder 类型 item 使用） |
 | `childrenCount` | number | 子 item 数量（folder 类型 item 使用） |
+| `tags` | array\<string\> | 标签（从 ext_attrs.tags 映射）（2026-12-29 代码校准补充） |
+| `metadata` | object | 扩展元数据（从 ext_attrs.metadata 映射）（2026-12-29 代码校准补充） |
+| `classificationLevel` | string | 文档密级（从 ext_attrs.classificationLevel 映射，缺省 `normal`）（2026-12-29 代码校准补充） |
 
 **不在 VO 中但通过 kb_item 表可查询/过滤的字段**：
 
@@ -290,7 +304,7 @@
 | `teamId` | number | 团队 ID |
 | `projectId` | number | 项目 ID |
 | `chunkNo` | number | 分片序号 |
-| `chunkType` | string | 分片类型 |
+| `chunkType` | string | 分片类型：`text` / `table` / `faq` / `title` / `image` / `code` / `semantic` / `policy_clause` |
 | `sectionTitle` | string | 章节标题 |
 | `sourcePage` | number | 来源页码 |
 | `tokenCount` | number | token 数 |
@@ -342,14 +356,18 @@
 |---|---|---|
 | `taskId` | string | 任务 ID（Snowflake 19 位字符串） |
 | `taskCode` | string | 任务编号（格式：`TASK-{UUID前缀}`） |
-| `taskType` | string | 任务类型（parse/chunk/embed/index/**sync**/delete_index/reindex/cleanup/rollback/**preview**/**summary**；`sync` 为外部数据源同步，`preview` 为导入前真实解析预览，`summary` 为文档结构化摘要） |
-| `taskStatus` | string | 任务状态（pending/processing/success/failed/cancelled） |
+| `taskType` | string | 任务类型（parse/chunk/embed/index/**sync**/delete_index/reindex/cleanup/rollback/**preview**/**summary**/chunk_question；`sync` 为外部数据源同步，`preview` 为导入前真实解析预览，`summary` 为文档结构化摘要，`chunk_question` 为 chunk 问题生成）（2026-12-29 代码校准：补齐 `chunk_question`） |
+| `taskStatus` | string | 任务状态（pending/processing/success/failed/cancelled/ignored）（2026-12-29 代码校准：补齐 `ignored`） |
 | `itemId` | string | 关联知识对象 ID |
 | `fileId` | string | 关联文件 ID |
 | `sourceType` | string | 来源类型 |
-| `resultDetail` | string | 处理结果详情（JSON） |
+| `resultDetail` | object | 处理结果详情（JSON 对象，`Map<String,Object>`；2026-12-29 代码校准：VO 中为对象而非字符串） |
+| `errorCode` / `errorMessage` | string | 失败错误码 / 错误信息（2026-12-29 代码校准补充） |
+| `retryCount` / `maxRetryCount` | number | 已重试次数 / 最大重试次数（2026-12-29 代码校准补充） |
+| `startedAt` / `finishedAt` / `nextRetryTime` / `updatedAt` | string(datetime) | 开始/完成/下次重试/更新时间（2026-12-29 代码校准补充） |
+| `progress` | number | 当前进度（0–100）（2026-12-29 代码校准补充） |
 
-> 注：`kb_task` 表中还有 `kbId`、`triggerType`、`retryCount`、`maxRetryCount`、`nextRetryTime`、`errorCode`、`errorMessage`、`payload`、`startedAt`、`finishedAt`、`heartbeatAt`、`workerId`、`dispatchVersion`、`createdBy` 等字段（见 `RAG异步任务与状态机设计文档 §7`），但 TaskDetailVO 仅暴露上述 8 个前端必需字段。
+> 注：`kb_task` 表中还有 `kbId`、`triggerType`、`payload`、`heartbeatAt`、`workerId`、`dispatchVersion`、`createdBy` 等字段（见 `RAG异步任务与状态机设计文档 §7`），不经过 TaskDetailVO 对外暴露。2026-12-29 代码校准：TaskDetailVO 实际暴露字段以上表为准（含 errorCode/errorMessage/retryCount/maxRetryCount/startedAt/finishedAt/nextRetryTime/updatedAt/progress）。
 
 ### `payload` 一期重点子字段建议
 
@@ -381,6 +399,8 @@
 | `errorCode` / `errorSummary` | string | 仅终态失败回调使用的稳定错误码和最多 512 字符的受控摘要；不得传递原始异常、请求/响应头、Cookie、Authorization、正文或凭据。 |
 | `followupTasks` | array | 仅 Worker→Java 内部回调使用；Java 仅汇总数组长度为 `followupTaskCount`，不持久化元素、payload 或任意扩展字段。 |
 
+> `aclOnly=true` 的 ACL 周期重拉成功回调 `detail` 使用 `operation=acl_refresh`、`totalItems`、`refreshedCount`、`unchangedCount`、`failedCount`。Java 将计数映射到既有 `SourceSyncRun` 字段：`totalItems=totalItems`、`syncedCount=refreshedCount+unchangedCount`、`updatedCount=refreshedCount`、`unchangedCount` / `failedCount` 同名写入，`createdCount=deletedCount=followupTaskCount=0`；`resultSummaryJson` 仅追加 `operation` 与 `refreshedCount`，不持久化 `refreshedRefs`。
+
 ### SourceSyncRunVO（数据源同步批次）
 
 | 字段 | 类型 | 说明 |
@@ -393,11 +413,11 @@
 | `sourceType` | string | 数据源类型，例如当前已实现的 `feishu`。 |
 | `syncScope` | string | 本次同步范围。 |
 | `force` | boolean | 请求的强制执行关联标识；当前不改变连接器幂等规则。 |
-| `totalItems` / `syncedCount` | integer | 已发现对象总数 / 父同步任务成功回调时报告的已持久化条目与 FAQ 聚合数量。 |
-| `createdCount` / `updatedCount` / `unchangedCount` / `deletedCount` / `failedCount` | integer | 受控差异统计；`deletedCount` 仅可由完整、权威 discovery 与 reconciliation 成功写入，当前飞书单 Docx 同步为 0。 |
-| `followupTaskCount` | integer | 父同步任务成功回调时派生的后续任务数量。 |
+| `totalItems` / `syncedCount` | integer | 已发现对象总数 / 父同步任务成功回调时报告的已持久化条目与 FAQ 聚合数量；`aclOnly=true` 的 ACL 刷新批次中 `totalItems` 为源文档数、`syncedCount` 为成功处理数（`refreshedCount+unchangedCount`）。 |
+| `createdCount` / `updatedCount` / `unchangedCount` / `deletedCount` / `failedCount` | integer | 受控差异统计；`deletedCount` 仅可由完整、权威 discovery 与 reconciliation 成功写入，当前飞书单 Docx 同步为 0。ACL 刷新批次复用既有字段：`updatedCount` 为 ACL 快照被刷新的文档数（映射 `refreshedCount`），`unchangedCount` / `failedCount` 同名映射，`createdCount` / `deletedCount` 恒为 0。 |
+| `followupTaskCount` | integer | 父同步任务成功回调时派生的后续任务数量；ACL 刷新批次恒为 0。 |
 | `errorCode` / `errorSummary` | string | 稳定的受控错误码与最多 512 字符的摘要；不包含原始 Worker 异常、凭据或正文。 |
-| `resultSummaryJson` | string(JSON) | 仅包含 `schemaVersion`、`phase`、各计数、`followupTaskCount` 与可选 `errorCode` 的白名单摘要；不包含 Worker 原始 detail、来源配置或持久化对象列表。 |
+| `resultSummaryJson` | string(JSON) | 仅包含 `schemaVersion`、`phase`、各计数、`followupTaskCount` 与可选 `errorCode` 的白名单摘要；ACL 刷新批次另含 `operation=acl_refresh` 与 `refreshedCount`，不包含 `refreshedRefs`、Worker 原始 detail、来源配置或持久化对象列表。 |
 | `acceptedAt` / `startedAt` / `finishedAt` | string(datetime) | 批次受理、首次 processing 投影和终态投影时间。 |
 | `task` | object | 仅触发接口响应包含的父任务摘要（`taskCode`、`taskType`、`taskStatus` 等）；历史列表可省略。 |
 
@@ -433,59 +453,50 @@
 
 ### 8.7.1 Preview 请求字段
 
+对应端点：`POST /rag/kbs/{kbId}/preview-chunks`（按 kbCode 定位：`POST /rag/kbs/by-code/{code}/preview-chunks`）。
+
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---:|---|
-| `kbId` | number | 是 | 知识库 ID |
-| `fileId` | number | 否 | 已上传文件 ID |
-| `fileName` | string | 否 | 原始文件名，可选 |
-| `overrideConfig` | object | 否 | 本次预览覆盖配置 |
+| `kbId` | number/string | 是 | 知识库 ID（按 code 调用时路径用 kbCode） |
+| `text` | string | 否 | 待预览文本，缺省空串 |
+| `chunkSize` | number | 否 | 分块大小，默认 512 |
+| `chunkOverlap` | number | 否 | 分块重叠，默认 128 |
+| `chunkSeparator` | string | 否 | 分块分隔符，默认换行 `\n` |
 
-### 8.7.2 `overrideConfig` 子字段
-
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `chunkStrategy` | string | 临时分块策略 |
-| `chunkSize` | number | 临时分块大小 |
-| `chunkOverlap` | number | 临时分块重叠 |
-| `chunkSeparator` | string | 临时分块分隔符 |
-
-### 8.7.3 Preview 响应字段
+### 8.7.2 Preview 响应字段
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `kbId` | number | 知识库 ID |
-| `effectiveConfigVersion` | number | 本次预览实际使用的配置版本 |
 | `totalChunks` | number | 预览总分块数 |
-| `totalTokens` | number | 预览总 token 数 |
-| `processingTimeMs` | number | 本次预览耗时 |
-| `estimatedEmbeddingCost` | number | 预估 embedding 成本，可选 |
-| `previewChunks` | array<object> | 预览分块样例 |
+| `chunkSize` | number | 实际使用的分块大小 |
+| `chunkOverlap` | number | 实际使用的分块重叠 |
+| `chunks` | array<object> | 预览分块样例 |
 
-> 说明：上述 8.7 为轻量文本 splitter 预览。真实解析预览走 `POST /rag/import-previews/{file|text|url}` → `GET /rag/import-previews/{id}` → `POST /rag/import-previews/{id}/commit`，复用正式入库相同的 `Parser → Cleaner → Chunk → Quality` 链路；预览阶段不写 `kb_item`、`kb_chunk`、向量库或检索引擎，确认提交才走正式入库。预览草稿受 owner/KB/contentHash/过期校验，`blocked` 状态需管理员 override 提交。
-
-### 8.7.4 `previewChunks` 子字段
+### 8.7.3 `chunks` 子字段
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `chunkNo` | number | 分片序号 |
-| `sectionTitle` | string | 章节标题 |
-| `sourcePage` | number | 来源页码 |
-| `tokenCount` | number | token 数 |
-| `charCount` | number | 字符数 |
+| `chunkNo` | number | 分片序号（1-based） |
 | `chunkText` | string | 分片正文 |
+| `charCount` | number | 字符数 |
+
+> 说明：本预览为轻量文本 splitter 预览，不解析文件、不生成向量，也不写 `kb_item` / `kb_chunk` / 向量库。完整文件解析预览走导入草稿链路（`/rag/import-previews/{file|text|url}` → `GET /rag/import-previews/{id}` → `POST /rag/import-previews/{id}/commit`），复用正式入库相同的 `Parser → Cleaner → Chunk → Quality` 链路，与本端点不同。
 
 ---
 
-## 8.7 Model（模型配置） **v1.9 新增**
+## 8.8 Model（模型配置） **v1.9 新增**
 
 > 对应接口：`POST/PUT/DELETE/GET /rag/models`、`GET /rag/system/models`（内部管理接口）
 > 对应 VO：`ModelVO`、`ModelRegistryVO`
 
-### 8.7.1 ModelVO 字段
+### 8.8.1 ModelVO 字段
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `id` | number | 模型 ID（自增主键） |
+| `teamId` | number | 归属团队 ID：0=全局（2026-12-29 代码校准补充） |
+| `userId` | number | 归属用户 ID：0=团队级共享（2026-12-29 代码校准补充） |
+| `source` | string | 模型来源：`team`=团队自带 Key，`trial`=平台试用（2026-12-29 代码校准补充） |
 | `modelCode` | string | 模型编码，唯一标识 |
 | `modelName` | string | 模型名称（展示用） |
 | `modelType` | string | 模型类型：`embedding` / `reranker` / `fileProcessing` / `llm` / `multimodal` / `multimodalEmbedding` |
@@ -502,7 +513,7 @@
 | `apiKeyConfigured` | boolean | 是否已配置密钥，供前端展示「已配置/未配置」 |
 | `extConfig` | string | 扩展配置（JSON 字符串，可含 temperature、top_p 等参数） |
 
-### 8.7.2 ModelRegistryVO 字段（GET /rag/system/models 响应）
+### 8.8.2 ModelRegistryVO 字段（GET /rag/system/models 响应）
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
@@ -513,20 +524,23 @@
 | `multimodal` | array\<ModelOption\> | **v1.9 新增** 多模态问答模型列表 |
 | `multimodalEmbedding` | array\<ModelOption\> | **v1.9 新增** 多模态 Embedding 模型列表 |
 
-### 8.7.3 ModelOption 子字段
+### 8.8.3 ModelOption 子字段
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `label` | string | 前端展示标签（modelName） |
 | `value` | string | 前端选项值（modelCode） |
 
-### 8.7.4 CreateModelCommand / UpdateModelCommand 请求字段
+### 8.8.4 CreateModelCommand / UpdateModelCommand 请求字段
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `modelCode` | string | 创建时必填 | 模型编码，全局唯一 |
+| `teamId` | number | 否 | 归属团队 ID；不传取当前登录用户团队，admin/无上下文落全局 0（2026-12-29 代码校准补充） |
+| `userId` | number | 否 | 归属用户 ID；>0 表示用户私有，默认 0=团队级（2026-12-29 代码校准补充） |
+| `source` | string | 否 | 模型来源：`team`（默认）/ `trial`；仅平台管理员可创建 trial（2026-12-29 代码校准补充） |
 | `modelName` | string | 否 | 模型名称 |
-| `modelType` | string | 创建时必填 | 模型类型：embedding / reranker / fileProcessing / llm |
+| `modelType` | string | 创建时必填 | 模型类型：embedding / reranker / fileProcessing / llm / multimodal / multimodalEmbedding（2026-12-29 代码校准：补齐后两类） |
 | `provider` | string | 否 | 提供商 |
 | `defaultDimension` | number | 否 | 默认向量维度 |
 | `maxTokens` | number | 否 | 最大 token 数 |
@@ -538,7 +552,7 @@
 | `apiKeyRef` | string | 否 | API Key **明文**；创建时加密落库，更新时留空表示不更换（不返回前端） |
 | `extConfig` | string | 否 | 扩展配置 JSON |
 
-### 8.7.5 模型配置运行时解析规则
+### 8.8.5 模型配置运行时解析规则
 
 1. **KB 级覆盖优先**：知识库 `ext_attrs` 中可指定 `embeddingModel` / `llmModel` 等字段覆盖默认模型。
 2. **回退 kb_model 默认**：KB 未指定时，按 modelType 查询 `kb_model` 表中 `is_default=1` 且 `is_enabled=1` 的记录。
@@ -638,9 +652,9 @@
 | `title` | string | chunk 章节标题 |
 | `itemTitle` | string | 所属文档标题（来源文件名） |
 | `snippet` | string | chunk 正文片段 |
-| `chunkType` | string | chunk 类型：`text` / `table` / `code` / `faq` / `image` |
-| `knowledgeType` | string | 知识类型：`document` / `faq` / `guide` |
-| `sourceType` | string | 来源类型：`upload` / `manual_input` / `feishu` / `confluence` / `url_import` / `api_push` 及扩展连接器类型 |
+| `chunkType` | string | chunk 类型：`text` / `table` / `faq` / `title` / `image` / `code` / `semantic` / `policy_clause`（以 `ChunkType` 枚举为准） |
+| `knowledgeType` | string | 知识类型：`document` / `faq` / `folder` / `image`；API 推送另接受 `incident` / `case` / `ticket` |
+| `sourceType` | string | 来源类型：`upload` / `manual_input` / `feishu` / `confluence` / `jira` / `api_push` / `url_import`（2026-12-29 代码校准：以 `SourceType` 枚举为准；`jira` 为预留枚举值，连接器未实现、不宣称已支持） |
 | `sourceUrl` | string | 原始文件链接 |
 | `sourceRef` | string | 外部引用编号 |
 | `sourcePage` | integer | 来源页码（PDF 等） |
@@ -798,7 +812,12 @@
 |---|---|---:|---|
 | `query` | string | 是 | 用户问题 |
 | `kbIds` | array<number> | 否 | 知识库范围 |
-| `teamId` | number | 否 | 团队上下文 |
+| `images` | array\<object\> | 否 | 多图提问 base64 列表，优先于单图字段（2026-12-29 代码校准补充） |
+| `imageMode` | string | 否 | 图文问答模式：`image_only`（只看图不查库）/ `ocr_rag`（默认，OCR 文字并入检索）（2026-12-29 代码校准补充） |
+| `ocrEnabled` | boolean | 否 | 是否对图片执行查询侧 OCR，默认 true；image_only 模式下忽略（2026-12-29 代码校准补充） |
+| `searchOverrides` | object | 否 | 检索参数覆盖（2026-12-29 代码校准补充）；字段同 SearchRequest 可覆写子集，额外支持 `relationshipExpansion`（高级，默认关闭；子字段见 §9.1 `relationshipExpansion` 子字段表；开启后额外图扩展开销，失败降级保留基线结果，不等同于 `ragGraphQuery`） |
+
+> 2026-12-29 代码校准：`AskRequest` 请求体中**不存在** `teamId` 字段（团队上下文由登录上下文/网关解析）；原表中 `teamId` 行已移除。
 | `topK` | number | 否 | 检索候选数 |
 | `contextLimit` | number | 否 | 上下文片段数 |
 | `needSearchOnly` | boolean | 否 | 仅检索不生成答案 |
@@ -863,6 +882,9 @@ AI-to-AI需求对齐通道（ragAsk/ragGetReply）允许外部调用系统（如
 | `systemId` | string | 调用方系统 ID |
 | `externalUserId` | string | 外部系统用户标识 |
 | `internalUserId` | string | RAG 平台内部用户 ID |
+| `actorType` | string | 行为主体类型：`human` / `service` / `agent`（缺省 `human`）（2026-12-29 代码校准补充） |
+| `actorId` | string | 行为主体标识：真人可空；`service`=systemId；`agent`=agentId（2026-12-29 代码校准补充） |
+| `delegationMode` | string | 委托模式：`direct` / `delegated` / `autonomous`（缺省 `direct`）（2026-12-29 代码校准补充） |
 
 ### 11.4 回复对象字段（Reply）
 
@@ -968,14 +990,18 @@ MCP 对外建议保持 snake_case 或工具侧标准字段，但进入内部应�
 
 ## 13.1 knowledgeType
 
+页面/上传：
+
 - `document`
 - `faq`
-- `meeting_record`
-- `ticket`
+- `folder`
+- `image`
+
+API 推送（`api_push`）另接受：
+
 - `incident`
-- `spec`
-- `pipeline_record`
-- `guide`
+- `case`
+- `ticket`
 
 ## 13.2 ingestMode
 
@@ -985,12 +1011,15 @@ MCP 对外建议保持 snake_case 或工具侧标准字段，但进入内部应�
 
 ## 13.3 sourceType
 
-- `upload_file`
+- `upload`
 - `manual_input`
-- `feishu_sync`
-- `wiki_sync`
+- `feishu`
+- `confluence`
+- `jira`
 - `api_push`
 - `url_import`：单个公开 URL 的受控服务端导入；规范化 URL 为 sourceRef，正文 hash 用于幂等与版本更新。
+
+（2026-12-29 代码校准：枚举以 `SourceType` 为准；原 `upload_file`/`feishu_sync`/`jira_sync`/`wiki_sync` 未在代码中使用。）
 
 ## 13.4 visibilityScope
 
@@ -1004,9 +1033,10 @@ MCP 对外建议保持 snake_case 或工具侧标准字段，但进入内部应�
 
 - `draft`
 - `active`
-- `archived`
-- `disabled`
+- `failed`
 - `deleted`
+
+> 归档状态看 `lifecycle_state`（`active` / `archived` / `pending_purge`），解析/入库处理中看 `parse_status`；二者与 `itemStatus` 正交，不在本枚举内。
 
 ## 13.6 taskStatus
 
@@ -1014,7 +1044,10 @@ MCP 对外建议保持 snake_case 或工具侧标准字段，但进入内部应�
 - `processing`
 - `success`
 - `failed`
-- `canceled`
+- `cancelled`
+- `ignored`
+
+（2026-12-29 代码校准：取消态为 `cancelled`（双 l），以 `TaskStatus` 枚举为准；另含 `ignored`——管理员确认过的失败任务，不再自动重试、不计入失败告警。）
 
 ## 13.7 questionType（v1.8 新增）
 
@@ -1071,11 +1104,11 @@ AI-to-AI需求对齐通道问题状态：
 | `400` | `BAD_REQUEST` | 参数错误 | 缺参、格式错误、范围不合法 |
 | `401` | `UNAUTHORIZED` | 未认证 | 未登录、token 无效；内部 callback 未通过受控服务网关的服务身份或签名校验时由网关拒绝，Java 应用层不对 callback 做二次 HMAC/nonce 验签 |
 | `403` | `FORBIDDEN` | 无权限 | 无法访问知识库/文档/接口 |
-| `404` | `RESOURCE_NOT_FOUND` | 资源不存在 | 记录不存在；**未匹配到任何路由**时同样返回 HTTP 404 + 本码（此前被兜底吞成 500，已修） |
-| `405` | `METHOD_NOT_ALLOWED` | 请求方法不支持 | 对只接受 POST 的路径发 GET 等；响应为 HTTP 405 + 业务码 `405`（此前被兜底吞成 500，已修） |
+| `404` | `RESOURCE_NOT_FOUND` | 资源不存在 | 记录不存在；**未匹配到任何路由**时同样返回 HTTP 404 + 本码（2026-12-29 代码校准：`NoResourceFoundException` 由全局异常处理器映射） |
+| `405` | （处理器字面量 `405`，`ErrorCodes` 未声明常量） | 请求方法不支持 | 对只接受 POST 的路径发 GET 等；响应为 HTTP 405 + 业务码 `405`（2026-12-29 代码校准：`HttpRequestMethodNotSupportedException` 由全局异常处理器映射） |
 | `409` | `CONFLICT` | 资源冲突 | 重复创建、唯一约束冲突；内部 callback 相同 `callbackId` 绑定到不一致的调用方、回调类型或业务对象 |
-| `413` | `FILE_TOO_LARGE` | **v2.0 新增** 文件过大 | 上传文件超过大小上限（50MB） |
-| `415` | `FILE_TYPE_NOT_ALLOWED` / 协议级 `415` | **v2.0 新增** 文件类型不允许 | 业务侧文件扩展名不在白名单；协议层 `Content-Type` 不被接口接受（如向 multipart 端点发 JSON）返回 HTTP 415 + 业务码 `415`（此前被兜底吞成 500，已修） |
+| `413` | `FILE_TOO_LARGE` | **v2.0 新增** 文件过大 | 上传文件超过大小上限（默认 300MB，由服务端配置决定；解析预览上限 20MB） |
+| `415` | `FILE_TYPE_NOT_ALLOWED` / 协议级 `415`（处理器字面量） | **v2.0 新增** 文件类型不允许 | 业务侧文件扩展名不在白名单；协议层 `Content-Type` 不被接口接受（如向 multipart 端点发 JSON）返回 HTTP 415 + 业务码 `415`（2026-12-29 代码校准：`HttpMediaTypeNotSupportedException` 由全局异常处理器映射） |
 | `422` | `UNPROCESSABLE` | 状态不允许 | 当前状态不允许执行该操作；**文件安全**：MIME/魔数校验失败也返回此码（`FILE_TYPE_MISMATCH`） |
 | `429` | `TOO_MANY_REQUESTS` | 请求过于频繁 | 限流触发 |
 | `500` | `SYSTEM_ERROR` | 系统异常 | 未分类内部异常 |
@@ -1237,25 +1270,24 @@ AI-to-AI需求对齐通道问题状态：
 
 **错误语义**：缓存层任何异常（连接失败、序列化失败）均被吞掉并降级为 bypass，**不影响检索返回值**，不产生错误码。
 
-#### 配额字段（v1.28，`GET /rag/system/quota-policy`、`/quota-usage`）
+#### 配额字段（v1.28，`GET /rag/system/quota-usage`）
+
+> 2026-12-29 代码校准：当前存储配额仅保留「团队存储字节」一个维度。早期四维度（团队 KB 数 / 单库文档数 / 单库存储 / 团队日上传次数）、`defaultMode`（`ENFORCE`/`WARN`/`OFF`）以及 `GET /rag/system/quota-policy` 接口在当前 Java 代码中已不存在；`sys_quota_policy` 表仅保留于历史迁移脚本（V1.75.0），无 Java 实体/仓储读取。试用模型额度的 `ENFORCE`/`WARN` 模式属于另一套试用配额能力，不在本节范围内。
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `enabled` | boolean | 配额总开关，默认 `false` |
-| `defaultMode` | string | 默认超限动作：`ENFORCE` / `WARN` / `OFF`；默认 `WARN` |
-| `TEAM_KB_COUNT` | object | 团队知识库数量：`label`/`scope=TEAM`/`limit`/`mode`/`current` |
-| `KB_ITEM_COUNT` | object | 单 KB 文档数：`scope=KB`；用量统计 `is_deleted=0` |
-| `KB_STORAGE_BYTES` | object | 单 KB 存储字节：`scope=KB`；用量 = 未删除条目关联的 `kb_file_asset.file_size` 之和 |
-| `TEAM_DAILY_UPLOAD_COUNT` | object | 团队日上传次数：`scope=TEAM`；口径为「今日零点起」而非滑动 24h |
-| `current` | long \| null | 实时用量；`null` 表示该维度统计失败（不影响其它维度与上传链路） |
+| `teamId` | number | 团队 ID |
+| `enabled` | boolean | 配额总开关，配置 `rag.quota.enabled`，默认 `true` |
+| `quotaBytes` | long | 团队存储额度（字节）；未单独配置时取默认值 `rag.quota.default-storage-bytes`，默认 10GB（10737418240） |
+| `usedBytes` | long \| null | 团队已用存储字节；统计失败时为 `null`（不影响其它维度与上传链路） |
 
-**超限错误语义**：`mode=ENFORCE` 且超限时返回 `429`，`message` 带当前用量与上限，形如 `配额超限：文档数已达上限（当前 10000 / 上限 10000）`；`mode=WARN` 时**不拒绝**，仅记 warn 日志。
+**超限错误语义**：用量 + 本次文件字节超过额度时返回 `429`，`message` 带当前用量与上限，形如 `配额超限：…已达上限（当前 … / 上限 …）`；统计异常按 fail-open 放行，不产生此错误。
 
 | code | 说明 |
 |---|---|
-| `429` | 配额超限（仅在 `mode=ENFORCE` 时产生；统计异常不产生此错误，按 fail-open 放行） |
+| `429` | 团队存储额度超限（统计异常不产生此错误，按 fail-open 放行） |
 
-**未覆盖维度**：单文档大小（沿用既有 `MAX_FILE_SIZE_BYTES=50MB`）、单文档 chunk 数（切片在 Python 侧，Java 不掌握）。
+**未覆盖维度**：单文档大小（由上传入口配置 `rag.upload.max-file-size-mb`，默认 300MB）、单文档 chunk 数（切片在 Python 侧，Java 不掌握）。
 
 #### 生命周期字段（v1.29，能力 3）
 
@@ -1448,13 +1480,13 @@ AI-to-AI需求对齐通道问题状态：
 
 | 章节 | 设计内容 | 实现状态 | 代码位置 |
 |---|---|---|---|
-| §3 通用响应 | `ApiResponse<T>` 格式（code/message/data/timestamp/traceId/requestId） | ✅ 已实现 | `com.airag.common.ApiResponse` |
-| §4 分页 | `PageResponse<T>`（records/total/page/pageSize/totalPages） | ✅ 已实现 | `com.airag.common.PageResponse` |
-| §8.1 知识库 | KnowledgeBaseDetailVO（13字段）、KnowledgeBaseSummaryVO（11字段）、KbConfigVO（8字段） | ✅ 已实现 | `com.airag.domain.kb.vo.*` |
-| §8.2 知识对象 | KnowledgeItemDetailVO（17字段）+ kb_item 表附加字段（16字段） | ✅ 已实现 | `com.airag.domain.item.vo.KnowledgeItemDetailVO` |
+| §3 通用响应 | `ApiResponse<T>` 格式（code/message/traceId/data） | ✅ 已实现 | `com.airag.common.response.ApiResponse`（2026-12-29 代码校准：无 `timestamp`/`requestId` 字段） |
+| §4 分页 | `PageVO<T>`（pageNo/pageSize/total/list） | ✅ 已实现 | `com.airag.common.response.PageVO`（2026-12-29 代码校准：类名为 `PageVO`，非 `PageResponse`；字段为 `pageNo/pageSize/total/list`，无 `records/page/totalPages`） |
+| §8.1 知识库 | KnowledgeBaseDetailVO（13字段）、KnowledgeBaseSummaryVO（11字段）、KbConfigVO（17字段） | ✅ 已实现 | `com.airag.domain.kb.vo.*`（2026-12-29 代码校准：KbConfigVO 字段数由 8 更正为 17） |
+| §8.2 知识对象 | KnowledgeItemDetailVO（22字段）+ kb_item 表附加字段 | ✅ 已实现 | `com.airag.domain.item.vo.KnowledgeItemDetailVO`（2026-12-29 代码校准：字段数由 17 更正为 22） |
 | §8.7.2 模型注册表 | ModelRegistryVO（6模型类型列表，含 multimodal + multimodalEmbedding） | ✅ 已实现 | `com.airag.domain.model.vo.ModelRegistryVO` |
-| §9.2 搜索结果 | SearchHitVO（29字段，含 imageUrl） | ✅ 已实现 | `com.airag.domain.search.vo.SearchHitVO` |
-| §14.1 通用错误码 | 12个HTTP状态码常量（200/400/401/403/404/409/413/415/422/429/500/502/503） | ✅ 已实现 | `com.airag.common.constant.ErrorCodes` |
+| §9.2 搜索结果 | SearchHitVO（34字段，含 imageUrl） | ✅ 已实现 | `com.airag.domain.search.vo.SearchHitVO`（2026-12-29 代码校准：字段数由 29 更正为 34） |
+| §14.1 通用错误码 | 13个HTTP状态码常量（200/400/401/403/404/409/413/415/422/429/500/502/503） | ✅ 已实现 | `com.airag.common.constant.ErrorCodes`（2026-12-29 代码校准：405/415 协议码由全局异常处理器字面量返回，未在 ErrorCodes 声明常量） |
 | §14.2 业务错误码 | MODEL_NOT_FOUND / MODEL_CODE_DUPLICATE 两个业务错误码 | ✅ 已实现 | `ErrorCodes.MODEL_NOT_FOUND` / `MODEL_CODE_DUPLICATE` |
 | §14.3-14.4 模块前缀 | KB_xxx / ITEM_xxx / SYNC_xxx 等模块前缀错误码体系 | ⏳ 待后续 | 设计建议，代码中未采用 |
 

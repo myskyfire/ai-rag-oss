@@ -3,6 +3,7 @@ package com.airag.controller.request;
 import com.airag.domain.search.dto.ImageInput;
 import com.airag.domain.search.dto.SearchOverrides;
 import java.util.List;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Size;
 
@@ -22,6 +23,7 @@ public class AskRequest {
 
     private Boolean needReferences;
 
+    @Valid
     private SearchOverrides searchOverrides;
 
     /** 多轮上下文会话 ID（可选；需在服务端开启 conversation 后才生效）。 */

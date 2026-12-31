@@ -27,8 +27,12 @@ SDK 仍可继续使用，未来若替换 SDK，也只需新增一个端口实现
 ```java
 public interface ObjectStorage {
     void putObject(String objectKey, byte[] bytes, String contentType);
+    // 流式上传（大文件，避免整份文件进 JVM 堆）；默认回退到字节数组，S3 实现须覆盖
+    default void putObject(String objectKey, InputStream stream, long size, String contentType) { }
     InputStream getObject(String objectKey);
     String presignedGetUrl(String objectKey, int expiresSeconds);
+    // 幂等删除（对象不存在视为成功）；默认空实现，S3 实现须覆盖
+    default void deleteObject(String objectKey) { }
     default boolean isEnabled() { return true; }
 }
 ```

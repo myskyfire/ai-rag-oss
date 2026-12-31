@@ -1,6 +1,7 @@
 package com.airag.controller;
 
 import com.airag.application.review.LifecycleReviewUseCase;
+import com.airag.application.review.PendingReviewCountUseCase;
 import com.airag.common.response.ApiResponse;
 import com.airag.common.response.PageVO;
 import com.airag.domain.item.vo.KnowledgeItemDetailVO;
@@ -30,9 +31,12 @@ import java.util.List;
 public class LifecycleReviewController {
 
     private final LifecycleReviewUseCase useCase;
+    private final PendingReviewCountUseCase pendingCountUseCase;
 
-    public LifecycleReviewController(LifecycleReviewUseCase useCase) {
+    public LifecycleReviewController(LifecycleReviewUseCase useCase,
+                                     PendingReviewCountUseCase pendingCountUseCase) {
         this.useCase = useCase;
+        this.pendingCountUseCase = pendingCountUseCase;
     }
 
     /** 待审条目分页列表：平台超管看全部；团队 ADMIN+ 看本团队（需 teamId 或 kbId）。 */
@@ -45,6 +49,12 @@ public class LifecycleReviewController {
             @RequestParam(defaultValue = "20") int pageSize) {
         return ApiResponse.success(useCase.listPending(teamId, kbId, keyword, pageNo, pageSize),
                 TraceIdHolder.getOrCreate());
+    }
+
+    /** 待审数汇总（侧栏「内容审批」角标）：权限与待审列表一致，不混入站内未读通知数。 */
+    @GetMapping("/pending-count")
+    public ApiResponse<com.airag.application.review.PendingReviewCountVO> pendingCount() {
+        return ApiResponse.success(pendingCountUseCase.count(), TraceIdHolder.getOrCreate());
     }
 
     @PostMapping("/{itemId}/submit")

@@ -82,7 +82,9 @@ class QdrantSettings(BaseModel):
     chunk_collection: str = Field(default="rag-chunk")
     entity_collection: str = Field(default="rag-entity")
     timeout_ms: int = Field(default=3000)
-    vector_size: int = Field(default=3072)
+    # 仅作零向量占位 / 历史兼容兜底；真实 collection 维度由首次入库时实际 Embedding 返回值决定
+    # （向量维度唯一来源：模型管理页 kb_model.default_dimension）
+    vector_size: int = Field(default=1024)
     distance: str = Field(default="COSINE")
     enabled: bool = Field(default=True)
 
@@ -94,18 +96,21 @@ class MilvusSettings(BaseModel):
     collection: str = Field(default="rag-chunk")
     entity_collection: str = Field(default="rag-entity")
     timeout_ms: int = Field(default=3000)
-    vector_size: int = Field(default=3072)
+    # 同 QdrantSettings.vector_size：仅作占位兜底，真实集合维度由实际入库向量决定
+    vector_size: int = Field(default=1024)
     metric_type: str = Field(default="COSINE")  # COSINE / L2 / IP
     enabled: bool = Field(default=True)
 
 
 class ModelServiceSettings(BaseModel):
     # 模型端点/密钥/名称统一由 Web「系统管理→模型管理」(kb_model 表)配置，
-    # Java 运行时解析后随任务 payload / model_params 下发；以下字段仅保留类型契约占位，
-    # 不从配置文件读取。batch_size/timeout/top_n 等运行参数仍可配。
+    # Java 运行时解析后随任务 payload / model_params 下发；以下模型字段仅保留类型契约占位，不从配置文件读取。
+    # 运行参数（批大小/超时/top_n）：批大小走动态配置 embedding.batch-size（页面可改），
+    # 超时/top_n 仍由环境变量配置。
     embedding_api_url: str = Field(default="")
     embedding_api_key: str | None = Field(default=None)
     embedding_model: str = Field(default="placeholder-embedding-model")
+    # 仅作动态配置 embedding.batch-size 未配置/读取失败时的兜底默认值（默认 16）
     embedding_batch_size: int = Field(default=16)
     embedding_timeout_ms: int = Field(default=60000)
     embedding_model_registry: str | None = Field(default=None)
@@ -122,13 +127,6 @@ class ModelServiceSettings(BaseModel):
     llm_model: str = Field(default="placeholder-llm-model")
     llm_timeout_ms: int = Field(default=30000)
     llm_max_tokens: int = Field(default=2048)
-    # 评测判官 LLM：独立于生成模型，避免"自己评自己"的自偏好偏差。
-    # 未单独配置时回退到 Java 传入的 generation_model（此时会有自评偏差，评测报告会标注）。
-    eval_judge_api_url: str | None = Field(default=None)
-    eval_judge_api_key: str | None = Field(default=None)
-    eval_judge_model: str | None = Field(default=None)
-    eval_judge_timeout_ms: int = Field(default=60000)
-    eval_judge_max_tokens: int = Field(default=2048)
     # 启动就绪探针超时（秒），用于 _check_model_readiness 的 httpx 请求超时
     model_probe_timeout_seconds: int = Field(default=10)
 
@@ -146,12 +144,15 @@ class JavaGatewaySettings(BaseModel):
 
 
 class PipelineSettings(BaseModel):
-    parse_max_file_size_mb: int = Field(default=50)
+    # 分块级增量嵌入复用：默认关闭。开启后新版本入库时，未变化分块复用上一生效版本的向量，
+    # 仅对新增/变化分块调用 embedding；与版本链正交（新版本仍写入独立 chunk 副本）。
+    enable_chunk_incremental: bool = Field(default=False)
+    parse_max_file_size_mb: int = Field(default=300)
     parse_allowed_extensions: list[str] = Field(default_factory=lambda: ["txt", "md", "markdown", "pdf", "docx", "doc", "xlsx", "xls", "html", "htm", "png", "jpg", "jpeg", "tiff", "bmp", "mp3", "wav", "m4a", "flac", "ogg", "aac"])
     chunk_max_chars: int = Field(default=1000)
     chunk_min_chars: int = Field(default=100)
     chunk_overlap_ratio: float = Field(default=0.1)
-    chunk_default_strategy: str = Field(default="general")  # 支持：general / faq / table_first / whole_document 等
+    chunk_default_strategy: str = Field(default="title")  # 支持：title / general / faq / table_first / whole_document 等
     chunk_default_separator: str = Field(default="\n\n")
     # whole_document 策略的硬上限（字符数），防止超长文档直接塞入 embedding
     # 默认 128KB，与主流 embedding 模型 token 上限（如 text-embedding-3-large 8191 tokens ≈ 32KB 中英文）联动
@@ -169,23 +170,16 @@ class PipelineSettings(BaseModel):
     # 转为 Markdown 表格追加正文进入 BM25/向量索引，并把结构化单元格写入 tables 字段。
     # 抽取失败自动降级为纯文本，不阻断解析链路。
     enable_pdf_table: bool = Field(default=False)
-    # 音视频 ASR（P2-13）：默认关闭；需配置 ASR_API_URL（OpenAI whisper 兼容）才生效。
-    # 未配置/调用失败时给明确提示，不把音频误当文本入库。
-    enable_asr: bool = Field(default=False)
-    asr_api_url: str | None = Field(default=None)
-    asr_api_key: str | None = Field(default=None)
-    asr_model: str | None = Field(default="whisper-1")
+    # 音视频 ASR（P2-13）：模型/端点/密钥统一在知识库配置页选择（随任务 payload.asrConfig 下发），
+    # 不再从环境变量读取；仅保留请求超时默认值。未配置时解析器明确报错，不把音频误当文本入库。
     asr_timeout: float = Field(default=120.0)
-    # 多模态 LLM（可选，用于生成图片语义描述）
-    enable_multimodal: bool = Field(default=False)
-    multimodal_model: str | None = Field(default=None)
-    multimodal_api_url: str | None = Field(default=None)
-    multimodal_api_key: str | None = Field(default=None)
+    # 多模态 LLM（用于生成图片语义描述）：模型/端点/密钥统一在知识库配置页选择
+    # （随任务 payload.multimodalConfig 下发），不再从环境变量读取；仅保留请求超时默认值。
     multimodal_timeout: float = Field(default=30.0)
-    # 多模态 Embedding（图片向量化，与文本 Embedding 共享向量空间）
-    multimodal_embedding_model: str | None = Field(default=None)
-    multimodal_embedding_api_url: str | None = Field(default=None)
-    multimodal_embedding_api_key: str | None = Field(default=None)
+    # PDF/PPT 内嵌图片的 VLM 描述 / OCR 增强（默认关闭；需在知识库配置页选择多模态模型才生效）
+    enable_embedded_image_vlm: bool = Field(default=False)
+    embedded_image_vlm_mode: str = Field(default="describe")
+    embedded_image_vlm_max_images: int = Field(default=20, ge=0)
     # GraphRAG：知识图谱抽取与写入
     enable_graph_rag: bool = Field(default=False)
     # 显式演示/无中间件降级开关：为 True 时 Qdrant/OpenSearch 不可用不再抛异常，
@@ -365,7 +359,8 @@ def load_settings() -> AppSettings:
             chunk_collection=os.getenv("QDRANT_COLLECTION_CHUNK", "rag-chunk"),
             entity_collection=os.getenv("QDRANT_COLLECTION_ENTITY", "rag-entity"),
             timeout_ms=int(os.getenv("QDRANT_TIMEOUT_MS", "10000")),
-            vector_size=int(os.getenv("QDRANT_VECTOR_SIZE", "3072")),
+            # 仅占位兜底；向量维度以模型管理页 defaultDimension 为准，不再从环境变量配置固定维度
+            vector_size=1024,
             distance=os.getenv("QDRANT_DISTANCE", "COSINE"),
             enabled=os.getenv("QDRANT_ENABLED", "true").lower() == "true",
         ),
@@ -375,7 +370,8 @@ def load_settings() -> AppSettings:
             collection=os.getenv("MILVUS_COLLECTION", "rag-chunk"),
             entity_collection=os.getenv("MILVUS_COLLECTION_ENTITY", "rag-entity"),
             timeout_ms=int(os.getenv("MILVUS_TIMEOUT_MS", "10000")),
-            vector_size=int(os.getenv("MILVUS_VECTOR_SIZE", "3072")),
+            # 仅占位兜底；真实集合维度由实际入库向量创建/校验决定
+            vector_size=1024,
             metric_type=os.getenv("MILVUS_METRIC_TYPE", "COSINE"),
             enabled=os.getenv("MILVUS_ENABLED", "true").lower() == "true",
         ),
@@ -385,7 +381,8 @@ def load_settings() -> AppSettings:
             embedding_api_url="",
             embedding_api_key=None,
             embedding_model="placeholder-embedding-model",
-            embedding_batch_size=int(os.getenv("EMBEDDING_BATCH_SIZE", "16")),
+            # embedding.batch-size 为运行期动态配置（页面可改），此处 16 仅作兜底默认值
+            embedding_batch_size=16,
             embedding_timeout_ms=int(os.getenv("EMBEDDING_TIMEOUT_MS", "60000")),
             embedding_model_registry=None,
             rerank_api_url="",
@@ -399,17 +396,13 @@ def load_settings() -> AppSettings:
             llm_api_url="",
             llm_api_key=None,
             llm_model="placeholder-llm-model",
-            llm_timeout_ms=5000,
+            llm_timeout_ms=int(os.getenv("LLM_TIMEOUT_MS", "30000")),
             llm_max_tokens=2048,
-            eval_judge_api_url=os.getenv("EVAL_JUDGE_API_URL") or None,
-            eval_judge_api_key=os.getenv("EVAL_JUDGE_API_KEY") or None,
-            eval_judge_model=os.getenv("EVAL_JUDGE_MODEL") or None,
-            eval_judge_timeout_ms=int(os.getenv("EVAL_JUDGE_TIMEOUT_MS", "60000")),
-            eval_judge_max_tokens=int(os.getenv("EVAL_JUDGE_MAX_TOKENS", "2048")),
             model_probe_timeout_seconds=int(os.getenv("MODEL_PROBE_TIMEOUT_SECONDS", "10")),
         ),
         pipeline=PipelineSettings(
-            parse_max_file_size_mb=int(os.getenv("PARSE_MAX_FILE_SIZE_MB", "50")),
+            enable_chunk_incremental=os.getenv("ENABLE_CHUNK_INCREMENTAL", "false").lower() == "true",
+            parse_max_file_size_mb=int(os.getenv("PARSE_MAX_FILE_SIZE_MB", "300")),
             parse_allowed_extensions=[item.strip() for item in os.getenv("PARSE_ALLOWED_EXTENSIONS", "txt,md,markdown,pdf,docx,doc,xlsx,xls,html,htm,png,jpg,jpeg,tiff,bmp,mp3,wav,m4a,flac,ogg,aac").split(",") if item.strip()],
             chunk_max_chars=int(os.getenv("CHUNK_MAX_CHARS", "1000")),
             chunk_min_chars=int(os.getenv("CHUNK_MIN_CHARS", "100")),
@@ -423,19 +416,11 @@ def load_settings() -> AppSettings:
             mineru_api_key=os.getenv("MINERU_API_KEY"),
             mineru_timeout=float(os.getenv("MINERU_TIMEOUT", "120")),
             enable_pdf_table=os.getenv("ENABLE_PDF_TABLE", "false").lower() == "true",
-            enable_asr=os.getenv("ENABLE_ASR", "false").lower() == "true",
-            asr_api_url=os.getenv("ASR_API_URL"),
-            asr_api_key=os.getenv("ASR_API_KEY"),
-            asr_model=os.getenv("ASR_MODEL", "whisper-1"),
             asr_timeout=float(os.getenv("ASR_TIMEOUT", "120")),
-            enable_multimodal=os.getenv("ENABLE_MULTIMODAL", "false").lower() == "true",
-            multimodal_model=os.getenv("MULTIMODAL_MODEL"),
-            multimodal_api_url=os.getenv("MULTIMODAL_API_URL"),
-            multimodal_api_key=os.getenv("MULTIMODAL_API_KEY"),
             multimodal_timeout=float(os.getenv("MULTIMODAL_TIMEOUT", "30.0")),
-            multimodal_embedding_model=os.getenv("MULTIMODAL_EMBEDDING_MODEL"),
-            multimodal_embedding_api_url=os.getenv("MULTIMODAL_EMBEDDING_API_URL"),
-            multimodal_embedding_api_key=os.getenv("MULTIMODAL_EMBEDDING_API_KEY"),
+            enable_embedded_image_vlm=os.getenv("ENABLE_EMBEDDED_IMAGE_VLM", "false").lower() == "true",
+            embedded_image_vlm_mode=os.getenv("EMBEDDED_IMAGE_VLM_MODE", "describe"),
+            embedded_image_vlm_max_images=int(os.getenv("EMBEDDED_IMAGE_VLM_MAX_IMAGES", "20")),
             enable_graph_rag=os.getenv("ENABLE_GRAPH_RAG", "false").lower() == "true",
             allow_in_memory_index_fallback=os.getenv(
                 "ALLOW_IN_MEMORY_INDEX_FALLBACK", "false"

@@ -49,11 +49,25 @@ public class ModelDomainService {
             .collect(Collectors.toList());
     }
 
+    /** 查询启用模型，可按 source（team / trial）收窄。 */
+    public List<ModelVO> listEnabled(String source) {
+        return modelRepository.findAllEnabled(source).stream()
+            .map(this::toVO)
+            .collect(Collectors.toList());
+    }
+
     /**
      * 按类型查询启用模型。
      */
     public List<ModelVO> listByType(String modelType) {
         return modelRepository.findByType(modelType).stream()
+            .map(this::toVO)
+            .collect(Collectors.toList());
+    }
+
+    /** 按类型查询启用模型，可按 source 收窄。 */
+    public List<ModelVO> listByType(String modelType, String source) {
+        return modelRepository.findByType(modelType, source).stream()
             .map(this::toVO)
             .collect(Collectors.toList());
     }
@@ -74,10 +88,14 @@ public class ModelDomainService {
         if (command.getModelType() == null || command.getModelType().isBlank()) {
             throw new BizException(ErrorCodes.BAD_REQUEST, "modelType 不能为空");
         }
-        // modelCode 唯一性校验：仅在同一归属作用域内查重（不同团队可同名）
+        validateEmbeddingDimension(command.getModelType(), command.getDefaultDimension());
+        // modelCode 唯一性校验：同一归属作用域 + 同一来源内查重（trial 与 team 各自独立命名空间）
         var scope = modelRepository.currentScope();
         ModelRepository.ModelScope targetScope = resolveTargetScope(command, scope);
-        ModelEntity existing = modelRepository.findByCodeInScope(command.getModelCode(), targetScope);
+        String source = command.getSource() == null || command.getSource().isBlank()
+                ? "team" : command.getSource();
+        ModelEntity existing = modelRepository.findByCodeInScopeAndSource(command.getModelCode(),
+                targetScope.teamId(), targetScope.userId(), source);
         if (existing != null) {
             throw new BizException(ErrorCodes.MODEL_CODE_DUPLICATE,
                 "模型 code 在当前范围内已存在: " + command.getModelCode());
@@ -86,8 +104,7 @@ public class ModelDomainService {
         // 归属：命令显式指定 teamId/userId 时按指定，否则取当前作用域
         entity.setTeamId(targetScope.teamId() == null ? 0L : targetScope.teamId());
         entity.setUserId(targetScope.userId() == null ? 0L : targetScope.userId());
-        entity.setSource(command.getSource() == null || command.getSource().isBlank()
-                ? "team" : command.getSource());
+        entity.setSource(source);
         entity.setModelCode(command.getModelCode());
         entity.setModelName(command.getModelName());
         entity.setModelType(command.getModelType());
@@ -152,6 +169,8 @@ public class ModelDomainService {
         if (command.getSortOrder() != null) {
             entity.setSortOrder(command.getSortOrder());
         }
+        // Embedding 类模型最终状态必须带合法向量维度（存量空维度记录编辑保存时一并补齐）
+        validateEmbeddingDimension(entity.getModelType(), entity.getDefaultDimension());
         modelRepository.updateById(entity);
         return toVO(entity);
     }
@@ -285,10 +304,29 @@ public class ModelDomainService {
         for (ModelConnectionTester tester : testers) {
             // 用 modelType 反调 equals，避免个别 tester 的 supportedType() 返回 null 时 NPE
             if (entity.getModelType().equals(tester.supportedType())) {
-                return tester.test(entity, apiKey);
+                ModelConnectionTestResult result = tester.test(entity, apiKey);
+                if (isEmbeddingType(entity.getModelType()) && result != null && result.isSuccess()) {
+                    result.checkDimension(entity.getDefaultDimension());
+                }
+                return result;
             }
         }
         return ModelConnectionTestResult.fail("不支持的模型类型: " + entity.getModelType());
+    }
+
+    /** Embedding 类模型的向量维度是 KB 向量空间与 Qdrant/Milvus collection 维度的唯一来源，必须显式填写。 */
+    private static boolean isEmbeddingType(String modelType) {
+        return "embedding".equals(modelType) || "multimodal_embedding".equals(modelType);
+    }
+
+    private static void validateEmbeddingDimension(String modelType, Integer defaultDimension) {
+        if (!isEmbeddingType(modelType)) {
+            return;
+        }
+        if (defaultDimension == null || defaultDimension < 1 || defaultDimension > 8192) {
+            throw new BizException(ErrorCodes.BAD_REQUEST,
+                    "Embedding 模型必须填写向量维度（defaultDimension，范围 1~8192）");
+        }
     }
 
     /**
@@ -339,6 +377,7 @@ public class ModelDomainService {
         if (command.getModelType() == null || command.getModelType().isBlank()) {
             throw new BizException(ErrorCodes.BAD_REQUEST, "modelType 不能为空");
         }
+        validateEmbeddingDimension(command.getModelType(), command.getDefaultDimension());
         // trial 池与 team 池各自独立命名空间：查重必须带 source=trial，
         // 否则会被 team 池里 (0,0) 下的同名历史模型误判为重复，导致 trial 加不进新模型。
         if (modelRepository.findByCodeInScopeAndSource(command.getModelCode(), 0L, 0L, "trial") != null) {

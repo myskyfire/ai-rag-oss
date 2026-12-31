@@ -109,9 +109,9 @@ public class ModelRepository {
             return null;
         }
         if (scope.admin() || scope.teamId() == null) {
-            // admin / 无上下文：优先全局
+            // admin / 无上下文：优先全局；同名全局模型 trial 池优于 team 池历史配置
             return candidates.stream()
-                    .min(Comparator.comparingInt((ModelEntity m) -> isGlobal(m) ? 0 : 1)
+                    .min(Comparator.comparingInt((ModelEntity m) -> isGlobal(m) ? globalSourceRank(m) : 10)
                             .thenComparing(m -> m.getSortOrder() == null ? Integer.MAX_VALUE : m.getSortOrder())
                             .thenComparing(ModelEntity::getId))
                     .orElse(null);
@@ -123,8 +123,14 @@ public class ModelRepository {
                 .orElse(null);
     }
 
+    /** 同归属下 trial 全局优先于 team 全局历史配置，保证试用量能正确归因。 */
+    private int globalSourceRank(ModelEntity m) {
+        return "trial".equals(m.getSource()) ? 0 : 1;
+    }
+
     private int priority(ModelEntity m, ModelScope scope) {
-        if (isGlobal(m)) return 3;
+        // 全局：trial 池优于 team 池历史配置，但仍低于本团队自带 Key
+        if (isGlobal(m)) return "trial".equals(m.getSource()) ? 3 : 4;
         // 用户私有：必须团队和用户都匹配才算最高优先级（防止跨团队私有模型串 Key）
         if (m.getUserId() != null && m.getUserId() > 0
                 && java.util.Objects.equals(m.getTeamId(), scope.teamId())
@@ -132,7 +138,7 @@ public class ModelRepository {
         // 团队级：团队匹配且 user_id=0
         if (java.util.Objects.equals(m.getTeamId(), scope.teamId())
                 && (m.getUserId() == null || m.getUserId() == 0L)) return 2;
-        return 4; // 其它团队/陌生归属（正常不会出现在候选里，兜底降最低）
+        return 5; // 其它团队/陌生归属（正常不会出现在候选里，兜底降最低）
     }
 
     private boolean isGlobal(ModelEntity m) {
@@ -144,12 +150,20 @@ public class ModelRepository {
 
     /** 查询所有可见且启用的模型（当前作用域），按优先级+排序。 */
     public List<ModelEntity> findAllEnabled(ModelScope scope) {
+        return findAllEnabled(scope, null);
+    }
+
+    /** 查询所有可见且启用的模型，可按 source（team / trial）收窄。 */
+    public List<ModelEntity> findAllEnabled(ModelScope scope, String source) {
         LambdaQueryWrapper<ModelEntity> wrapper = new LambdaQueryWrapper<ModelEntity>()
                 .eq(ModelEntity::getIsEnabled, 1);
+        if (source != null && !source.isBlank()) {
+            wrapper.eq(ModelEntity::getSource, source);
+        }
         applyVisibility(wrapper, scope);
         List<ModelEntity> all = modelMapper.selectList(wrapper);
         all.sort(Comparator.comparingInt((ModelEntity m) -> scope.admin() || scope.teamId() == null
-                        ? (isGlobal(m) ? 0 : 1) : priority(m, scope))
+                        ? (isGlobal(m) ? globalSourceRank(m) : 10) : priority(m, scope))
                 .thenComparing(m -> m.getSortOrder() == null ? Integer.MAX_VALUE : m.getSortOrder())
                 .thenComparing(ModelEntity::getId));
         return all;
@@ -157,16 +171,24 @@ public class ModelRepository {
 
     /** 按类型查询可见且启用的模型（当前作用域）。 */
     public List<ModelEntity> findByType(String modelType, ModelScope scope) {
+        return findByType(modelType, scope, null);
+    }
+
+    /** 按类型查询可见且启用的模型，可按 source 收窄。 */
+    public List<ModelEntity> findByType(String modelType, ModelScope scope, String source) {
         if (modelType == null || modelType.isBlank()) {
             return Collections.emptyList();
         }
         LambdaQueryWrapper<ModelEntity> wrapper = new LambdaQueryWrapper<ModelEntity>()
                 .eq(ModelEntity::getIsEnabled, 1)
                 .eq(ModelEntity::getModelType, modelType);
+        if (source != null && !source.isBlank()) {
+            wrapper.eq(ModelEntity::getSource, source);
+        }
         applyVisibility(wrapper, scope);
         List<ModelEntity> all = modelMapper.selectList(wrapper);
         all.sort(Comparator.comparingInt((ModelEntity m) -> scope.admin() || scope.teamId() == null
-                        ? (isGlobal(m) ? 0 : 1) : priority(m, scope))
+                        ? (isGlobal(m) ? globalSourceRank(m) : 10) : priority(m, scope))
                 .thenComparing(m -> m.getSortOrder() == null ? Integer.MAX_VALUE : m.getSortOrder())
                 .thenComparing(ModelEntity::getId));
         return all;
@@ -213,11 +235,21 @@ public class ModelRepository {
     // 保留旧签名，委托到带 scope 版本。运行时所有既有调用点零改动即获得归属隔离。
 
     public List<ModelEntity> findAllEnabled() {
-        return findAllEnabled(currentScope());
+        return findAllEnabled(currentScope(), null);
+    }
+
+    /** 按来源查询启用模型（兼容重载）。 */
+    public List<ModelEntity> findAllEnabled(String source) {
+        return findAllEnabled(currentScope(), source);
     }
 
     public List<ModelEntity> findByType(String modelType) {
-        return findByType(modelType, currentScope());
+        return findByType(modelType, currentScope(), null);
+    }
+
+    /** 按类型与来源查询启用模型（兼容重载）。 */
+    public List<ModelEntity> findByType(String modelType, String source) {
+        return findByType(modelType, currentScope(), source);
     }
 
     /** 按 modelCode 查可见模型（当前作用域）。历史调用点自动隔离。 */

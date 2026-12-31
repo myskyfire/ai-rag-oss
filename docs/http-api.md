@@ -57,12 +57,14 @@
 | `/ai-rag-service-java/rag/items/{itemId}/paths` | GET | 文件夹面包屑 |
 | `/ai-rag-service-java/rag/faqs` | GET | FAQ 列表（支持 kbId/productLine/faqCategory 筛选） |
 | `/ai-rag-service-java/rag/faqs` | POST | 新增 FAQ |
-| `/ai-rag-service-java/rag/faqs/batch-import` | POST | 批量导入 FAQ（Excel/CSV） |
+| `/ai-rag-service-java/rag/faqs/batch-import` | POST | 批量导入 FAQ（请求体为 FAQ 对象 JSON 数组） |
 | `/ai-rag-service-java/rag/faqs/{faqId}` | GET | FAQ 详情 |
 | `/ai-rag-service-java/rag/faqs/{faqId}` | PUT | 更新 FAQ |
 | `/ai-rag-service-java/rag/faqs/{faqId}` | DELETE | 删除 FAQ |
 
 > **kbCode 规则**：kbCode 在知识库创建时指定，全局唯一，**创建后不可修改**。调用方通过 kbCode 定位知识库，无需维护 Snowflake ID。
+>
+> **端口口径**：容器内（dev profile / Dockerfile / docker-compose）Java 服务 8080、Python 服务 8000；本地裸跑（Java 无 profile、`python app/main.py`）均为 80。下文示例主机名 `your-rag-platform.com` 可按实际部署替换为对应端口地址。
 > 
 > **内部接口**（不在本文档范围）：`upstream/kbs/{kbId}/structured-sources/publish`（仅已登记跨系统调用方）、`config`、`members`、`tasks`、`feedback`、`system/models`、`system/presets`、`data-sources`（包括 `sync`、`sync-runs`、`sync-tasks`）、`auth`、`raw-content`、`versions`、`rollback`、`preview-chunks`、`replace-file`（文件替换）、`chunks-subresource`（分块编辑/删除）等管理 UI 专用端点。
 
@@ -132,13 +134,13 @@ POST /ai-rag-service-java/rag/kbs/{kbId}/relationship-sources/{sourceId}/rerun?d
 curl -X POST https://your-rag-platform.com/ai-rag-service-java/rag/kbs \
   -H "Content-Type: application/json" \
   -H "X-Trace-Id: aiops-1718694000-a1b2c3d4" \
-  -H "Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>" \
+  -H "Authorization: Bearer sk-rag-xxxxxxxx" \
   -d '{"kbCode":"example_kb","kbName":"示例知识库","kbType":"team"}'
 ```
 
 ### 2.3 鉴权与权限
 
-RAG 平台采用 **Sa-Token 会话认证** + **跨系统 Token 映射** 双层认证机制。
+RAG 平台采用 **Sa-Token 会话认证** + **跨系统 Bearer 凭证** 双层认证机制。跨系统调用只接受两类标准凭证，旧三段式简单 Token 已彻底移除。
 
 **场景一：同一套用户体系**
 
@@ -146,23 +148,31 @@ RAG 平台采用 **Sa-Token 会话认证** + **跨系统 Token 映射** 双层�
 
 **场景二：不同用户体系**
 
-调用方有自己的用户体系，需在 HTTP Header 中传递跨系统 Token 进行身份映射：
+调用方有自己的用户体系，需在 HTTP Header 中传递跨系统 Bearer 凭证，二选一：
 
-```
-Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>
-```
+1. **团队级 API Key（推荐）**：在平台「应用 / API Key」管理页创建 `sk-rag-` 前缀 Key，绑定用户、团队、能力范围与知识库白名单，明文只在创建时回传一次。
 
-示例：`Authorization: Bearer aiops:zhangsan:2`
+   ```
+   Authorization: Bearer sk-rag-xxxxxxxx
+   ```
 
-| 字段 | 说明 |
+2. **HS256 JWT 服务 Token**：由调用方持密钥签发，或用 clientId/clientSecret 调用 `POST /rag/auth/service-token/exchange` 换取短效服务 Token；JWT 须含 `systemId`、`externalUserId`、`internalUserId` 声明，`systemId` 必须命中平台白名单，服务端验签并校验时效。
+
+   ```
+   Authorization: Bearer <HS256 JWT>
+   ```
+
+| JWT 声明 | 说明 |
 |---|---|
-| `systemId` | 调用方系统标识，由平台分配 |
-| `externalUserId` | 调用方系统中的用户 ID |
+| `systemId` | 调用方系统标识，须在平台白名单 |
+| `externalUserId` | 调用方系统中的用户 ID（subject，问答隔离以此为准） |
 | `internalUserId` | RAG 平台内部用户 ID，权限过滤基于此 ID |
 
-> `CrossSystemAuthInterceptor` 解析 Token 后创建 `UnifiedIdentity` 注入请求上下文。Token 格式 `systemId:externalUserId:internalUserId` 为当前阶段简化格式，后续版本将升级为 JWT。
+> `CrossSystemAuthInterceptor` 解析凭证后创建 `UnifiedIdentity` 注入请求上下文。API Key 的能力范围与知识库白名单实时读取 `kb_api_key` 表；JWT 链路保持验签 + 白名单校验。
 
-RAG 平台基于 `internalUserId` 进行权限过滤，调用方只能检索到该用户有权访问的数据。若检索命中数为 0，可能是当前用户无权访问。
+RAG 平台基于凭证绑定的身份进行权限过滤，调用方只能检索到该身份有权访问的数据。若检索命中数为 0，可能是当前身份无权访问。
+
+> **历史说明**：旧三段式简单 Token（`systemId:externalUserId:internalUserId`，如 `aiops:zhangsan:2`）及其 `legacySimpleTokenEnabled` 开关已彻底移除，平台不再接受该格式。
 
 ### 2.4 通用响应格式
 
@@ -363,6 +373,7 @@ POST /ai-rag-service-java/rag/search
 | `limit` | Integer | 否 | 10 | 返回条数上限，范围 1-100 |
 | `searchMode` | String | 否 | `hybrid` | 召回模式：`vector`（纯向量）/ `keyword`（纯 BM25 关键词）/ `title_tag`（标题匹配）/ `hybrid`（多路融合召回+ReRank，**推荐**） |
 | `needRerank` | Boolean | 否 | `true` | 是否启用 ReRank 语义重排序 |
+| `enableHyde` | Boolean | 否 | 跟随全局开关（默认 `false`） | 是否启用 HyDE 假设文档嵌入；`true` 时用 LLM 生成的假设文档做向量召回，BM25 仍用原 query。未配置有效 LLM 或生成失败时自动回退原 query，不影响检索结果 |
 | `vectorTopK` | Integer | 否 | 知识库配置 | 向量召回候选数，决定从向量索引中取 top 几条进入融合，不超过 `limit` |
 | `bm25TopK` | Integer | 否 | 知识库配置 | BM25 关键词召回候选数，同上 |
 | `titleTopK` | Integer | 否 | 知识库配置 | 标题匹配召回候选数，同上 |
@@ -494,14 +505,14 @@ POST /ai-rag-service-java/rag/search
 | `hits[].snippet` | String | 匹配的分块文本片段 |
 | `hits[].score` | Double | 相关性得分，范围 0-1 |
 | `hits[].rerankScore` | Double | ReRank 重排序得分（`needRerank=true` 时返回） |
-| `hits[].chunkType` | String | 分块类型：`text` / `table` / `code` / `faq` / `image` |
+| `hits[].chunkType` | String | 分块类型：`text` / `table` / `faq` / `title` / `image` / `code` / `semantic` / `policy_clause` |
 | `hits[].sectionTitle` | String | 所属章节标题（有章节结构的文档） |
 | `hits[].sourceType` | String | 来源：`upload` / `manual_input` / `feishu` / `confluence` / `url_import` / `api_push` 及扩展连接器类型 |
 | `hits[].sourceUrl` | String | 原始文件 URL（如有） |
 | `hits[].sourceRef` | String | 来源引用标识 |
 | `hits[].sourcePage` | Integer | 源文件页码（PDF/Word） |
 | `hits[].chunkNo` | Integer | 分块在文档中的序号（1-based） |
-| `hits[].knowledgeType` | String | 知识类型：`document` / `faq` / `guide` |
+| `hits[].knowledgeType` | String | 知识类型：`document` / `faq` / `folder` / `image`；API 推送另接受 `incident` / `case` / `ticket` |
 | `hits[].totalChunksInDoc` | Integer | 该文档总分块数 |
 | `hits[].snippetLength` | Integer | 片段文本长度 |
 | `hits[].highlights` | Array | 命中关键词高亮列表 |
@@ -523,7 +534,7 @@ POST /ai-rag-service-java/rag/search
 ```bash
 curl -X POST https://your-rag-platform.com/ai-rag-service-java/rag/search \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>" \
+  -H "Authorization: Bearer sk-rag-xxxxxxxx" \
   -d '{
     "query": "交换机升级失败怎么排查",
     "knowledgeBaseIds": ["<kbId>"],
@@ -568,7 +579,7 @@ public class RagHttpClient {
 // 使用
 RagHttpClient client = new RagHttpClient(
         "https://your-rag-platform.com/ai-rag-service-java",
-        "<systemId>:<externalUserId>:<internalUserId>"  // systemId:externalUserId:internalUserId
+        "sk-rag-xxxxxxxx"  // 团队级 API Key；也可替换为 HS256 JWT
 );
 JSONObject result = client.search("交换机升级失败", new String[]{"<kbId>"}, 5);
 System.out.println(result.toJSONString(2));
@@ -644,6 +655,7 @@ POST /ai-rag-service-java/rag/ask
 | `searchIntent` | String | - | 检索意图预设：`precise` / `overview` / `troubleshoot` / `quick_fact` / `balanced` |
 | `freshnessPreset` | String | - | 新鲜度预设：`realtime` / `recent` / `standard` / `longterm` / `permanent` |
 | `contextWindow` | Integer | - | **v1.7.1：** 分块上下文窗口大小（0-20）；命中块带小节标题时按同节展开，否则返回相邻 chunk |
+| `relationshipExpansion` | Object | 关闭 | **v2.6：** 声明式关系扩展（高级，默认关闭）。开启需 `enabled=true` + `sourceNamespace` + `anchorEntityIds`；需 `CAP_RETRIEVE`/问答对应鉴权。参数校验/范围见 §检索接口 `relationshipExpansion` 子字段；会增加一次图扩展查询开销（失败降级保留基线结果），仅做关系候选补充与去重，不等同于 `ragGraphQuery` 图谱分析工具 |
 | `filters` | Map | - | 过滤条件（白名单字段 + extAttrs 扩展映射） |
 | `exclude` | Map | - | 排除/否定过滤条件 |
 | `sortBy` | Array | - | 排序策略，每项含 `{ "field": "string", "order": "asc" \| "desc" }` |
@@ -676,7 +688,7 @@ POST /ai-rag-service-java/rag/ask
 ```bash
 curl -X POST https://your-rag-platform.com/ai-rag-service-java/rag/ask \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>" \
+  -H "Authorization: Bearer sk-rag-xxxxxxxx" \
   -d '{
     "query": "客服收到升级失败问题应该怎么回答",
     "kbIds": ["<kbId>"],
@@ -699,7 +711,7 @@ POST /ai-rag-service-java/rag/ask/stream
 ```bash
 curl -X POST https://your-rag-platform.com/ai-rag-service-java/rag/ask/stream \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>" \
+  -H "Authorization: Bearer sk-rag-xxxxxxxx" \
   -d '{
     "query": "这两张截图里的报错怎么解决",
     "images": [
@@ -733,7 +745,7 @@ GET /ai-rag-service-java/rag/kbs
 | `pageSize` | Integer | 否 | 20 | 每页条数 |
 | `keyword` | String | 否 | - | 名称关键字 |
 | `parentId` | Integer | 否 | 0 | 父文件夹 ID（0=根目录，不传默认根目录） |
-| `kbType` | String | 否 | - | 知识库类型过滤（folder / team / personal）；历史 project 值保留兼容 |
+| `kbType` | String | 否 | - | 知识库类型过滤（`team` / `personal` / `folder`）；历史 `project` 值保留兼容 |
 
 **响应 `data`**：
 
@@ -761,7 +773,7 @@ GET /ai-rag-service-java/rag/kbs
 
 ```bash
 curl "https://your-rag-platform.com/ai-rag-service-java/rag/kbs?pageNo=1&pageSize=10" \
-  -H "Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>"
+  -H "Authorization: Bearer sk-rag-xxxxxxxx"
 ```
 
 ---
@@ -787,11 +799,11 @@ GET /ai-rag-service-java/rag/kbs/{kbId}
 ```bash
 # 按 code 查询（推荐）
 curl "https://your-rag-platform.com/ai-rag-service-java/rag/kbs/by-code/ops_kb" \
-  -H "Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>"
+  -H "Authorization: Bearer sk-rag-xxxxxxxx"
 
 # 按 ID 查询（向后兼容）
 curl "https://your-rag-platform.com/ai-rag-service-java/rag/kbs/<kbId>" \
-  -H "Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>"
+  -H "Authorization: Bearer sk-rag-xxxxxxxx"
 ```
 
 响应 `data` 包含 `kbCode`、`kbName`、`kbType`、`description`、`visibilityScope`、`status`、`itemCount` 等字段。
@@ -810,7 +822,7 @@ POST /ai-rag-service-java/rag/kbs
 |---|---|---|---|
 | `kbCode` | String | **是** | 知识库编码，全局唯一，**创建后不可修改** |
 | `kbName` | String | **是** | 知识库名称 |
-| `kbType` | String | 否 | 类型：`team`（默认）/ `personal`；`project` 已于 2026-12-12 合并进团队并下线，字段值保留兼容 |
+| `kbType` | String | 否 | 类型：`team`（默认）/ `personal`；`folder` 为平台级文件夹节点（由文件夹创建接口生成，不经本接口创建）；历史 `project` 值保留兼容 |
 | `teamId` | Long | `team` 时是 | 所属团队 ID（用户自建协作空间）；团队知识库必填且当前身份须为该团队成员（不传→400，非成员→403），个人知识库不传 |
 | `description` | String | 否 | 描述 |
 | `visibilityScope` | String | 否 | 可见性：`team` / `public` / `private` |
@@ -819,7 +831,7 @@ POST /ai-rag-service-java/rag/kbs
 ```bash
 curl -X POST https://your-rag-platform.com/ai-rag-service-java/rag/kbs \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>" \
+  -H "Authorization: Bearer sk-rag-xxxxxxxx" \
   -d '{
     "kbCode": "ops_kb",
     "kbName": "运维知识库",
@@ -868,7 +880,7 @@ GET /ai-rag-service-java/rag/items/{itemId}
 
 ```bash
 curl "https://your-rag-platform.com/ai-rag-service-java/rag/items/<itemId>" \
-  -H "Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>"
+  -H "Authorization: Bearer sk-rag-xxxxxxxx"
 ```
 
 响应 `data` 包含 `itemId`、`kbId`、`itemTitle`、`knowledgeType`、`sourceType`、`description`、`itemStatus` 等字段。
@@ -887,7 +899,7 @@ GET /ai-rag-service-java/rag/items/{itemId}/chunks
 
 ```bash
 curl "https://your-rag-platform.com/ai-rag-service-java/rag/items/<itemId>/chunks" \
-  -H "Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>"
+  -H "Authorization: Bearer sk-rag-xxxxxxxx"
 ```
 
 响应 `data` 为数组，每项包含 `chunkId`、`chunkNo`、`chunkText`、`chunkType` 等字段。
@@ -954,7 +966,7 @@ Content-Type: application/json
 | `kbId` | Long | **是** | 目标知识库 ID。**v1.5 起可传 `kbCode` 替代** |
 | `kbCode` | String | 否 | **v1.5 新增** 目标知识库编码，与 `kbId` 同时传时 code 优先 |
 | `itemTitle` | String | **是** | 知识对象标题 |
-| `knowledgeType` | String | **是** | 知识类型：`document` / `faq` / `guide` |
+| `knowledgeType` | String | **是** | 知识类型：`document` / `faq`（文本/文件模式，文件模式另含 `image`）；API 推送另接受 `incident` / `case` / `ticket`；`folder` 为目录节点，由文件夹接口生成 |
 | `content` | String | **是** | 文本内容 |
 | `contentType` | String | 否 | 内容类型：`text/plain` / `text/markdown`，默认 `text/plain` |
 | `description` | String | 否 | 摘要描述 |
@@ -1034,7 +1046,7 @@ extAttrs 是调用方自管理的 JSON 扩展属性，无平台侧白名单限�
 ```bash
 curl -X POST https://your-rag-platform.com/ai-rag-service-java/rag/items \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>" \
+  -H "Authorization: Bearer sk-rag-xxxxxxxx" \
   -d '{
     "kbId": <kbId>,
     "itemTitle": "交换机升级失败排查指南",
@@ -1052,7 +1064,7 @@ POST /ai-rag-service-java/rag/items
 Content-Type: multipart/form-data
 ```
 
-通过 multipart 上传文件，创建知识对象。支持 PDF、Word、TXT、Markdown 等格式，单文件最大 50 MB。
+通过 multipart 上传文件，创建知识对象。支持 PDF、Word、TXT、Markdown 等格式，单文件最大 300 MB（默认上限，可由 `RAG_UPLOAD_MAX_FILE_SIZE_MB` / `rag.upload.max-file-size-mb` 配置；2026-12-29 代码校准）。
 
 **表单参数**：
 
@@ -1061,7 +1073,7 @@ Content-Type: multipart/form-data
 | `kbId` | Long | **是** | 目标知识库 ID。**v1.5 起可传 `kbCode` 替代** |
 | `kbCode` | String | 否 | **v1.5 新增** 目标知识库编码，与 `kbId` 同时传时 code 优先 |
 | `itemTitle` | String | **是** | 知识对象标题 |
-| `knowledgeType` | String | **是** | 知识类型：`document` / `faq` / `guide` |
+| `knowledgeType` | String | **是** | 知识类型：`document` / `faq`（文本/文件模式，文件模式另含 `image`）；API 推送另接受 `incident` / `case` / `ticket`；`folder` 为目录节点，由文件夹接口生成 |
 | `sourceType` | String | **是** | 来源类型：`upload` / `api_push` |
 | `description` | String | 否 | 摘要描述 |
 | `tags` | String | 否 | 标签列表，多个用逗号分隔（如 `"升级,故障排查"`） |
@@ -1078,7 +1090,7 @@ Content-Type: multipart/form-data
 
 ```bash
 curl -X POST https://your-rag-platform.com/ai-rag-service-java/rag/items \
-  -H "Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>" \
+  -H "Authorization: Bearer sk-rag-xxxxxxxx" \
   -F "kbId=<kbId>" \
   -F "itemTitle=设备升级手册" \
   -F "knowledgeType=document" \
@@ -1130,7 +1142,7 @@ Content-Type: application/json
 ```bash
 curl -X PUT https://your-rag-platform.com/ai-rag-service-java/rag/items/<itemId> \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>" \
+  -H "Authorization: Bearer sk-rag-xxxxxxxx" \
   -d '{
     "itemTitle": "更新后的标题",
     "content": "更新后的内容..."
@@ -1161,7 +1173,7 @@ POST /ai-rag-service-java/rag/items/{itemId}/reindex
 
 ```bash
 curl -X POST https://your-rag-platform.com/ai-rag-service-java/rag/items/<itemId>/reindex \
-  -H "Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>"
+  -H "Authorization: Bearer sk-rag-xxxxxxxx"
 ```
 
 ---
@@ -1212,7 +1224,7 @@ Content-Type: application/json
 ```bash
 curl -X POST https://your-rag-platform.com/ai-rag-service-java/rag/items/folders \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>" \
+  -H "Authorization: Bearer sk-rag-xxxxxxxx" \
   -d '{"kbId":"<kbId>","name":"系统A","parentId":"0"}'
 ```
 
@@ -1265,7 +1277,7 @@ Content-Type: application/json
 ```bash
 curl -X PUT https://your-rag-platform.com/ai-rag-service-java/rag/items/<itemId>/move \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>" \
+  -H "Authorization: Bearer sk-rag-xxxxxxxx" \
   -d '{"parentId": 0}'
 ```
 
@@ -1299,7 +1311,7 @@ Content-Type: application/json
 ```bash
 curl -X PUT https://your-rag-platform.com/ai-rag-service-java/rag/items/<itemId>/rename \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>" \
+  -H "Authorization: Bearer sk-rag-xxxxxxxx" \
   -d '{"itemTitle": "新版升级排查手册"}'
 ```
 
@@ -1325,7 +1337,7 @@ DELETE /ai-rag-service-java/rag/items/{itemId}
 
 ```bash
 curl -X DELETE https://your-rag-platform.com/ai-rag-service-java/rag/items/<itemId> \
-  -H "Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>"
+  -H "Authorization: Bearer sk-rag-xxxxxxxx"
 ```
 
 ---
@@ -1375,7 +1387,7 @@ Content-Type: application/json
 ```bash
 curl -X POST https://your-rag-platform.com/ai-rag-service-java/rag/kbs/folders \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>" \
+  -H "Authorization: Bearer sk-rag-xxxxxxxx" \
   -d '{"kbCode":"sys_a_folder","name":"系统A团队","parentId":"0"}'
 ```
 
@@ -1502,7 +1514,7 @@ DELETE /ai-rag-service-java/rag/faqs/{faqId}    → 删除
 
 ```
 POST /ai-rag-service-java/rag/api-push/{sourceId}/items
-X-API-Key: <key>            # 需 api:push scope
+X-API-Key: sk-rag-xxxxxxxx   # 需 api:push scope
 Content-Type: application/json
 ```
 
@@ -1644,9 +1656,9 @@ POST /ai-rag-service-java/rag/tasks/{taskCode}/retry             # 重试失败�
 
 ### 4.2 权限过滤
 
-检索结果已按当前用户权限过滤，调用方无需额外处理。若命中数为 0，检查：
-1. Token 中的 `internalUserId` 是否正确
-2. 该用户是否对目标知识库有访问权限
+检索结果已按当前身份权限过滤，调用方无需额外处理。若命中数为 0，检查：
+1. Bearer 凭证（`sk-rag-` API Key 或 HS256 JWT）是否有效、绑定身份是否正确
+2. 该身份是否对目标知识库有访问权限
 3. 知识库中是否确实存在相关内容
 
 ### 4.3 健康检查
@@ -1858,7 +1870,11 @@ GET /ai-rag-service-java/rag/graph-query/entities?kbId=2131759330750529537&keywo
 |---|---|
 | `document` | 普通文档 |
 | `faq` | FAQ 问答对 |
-| `guide` | 操作指南 / SOP |
+| `folder` | 知识库内文件夹 |
+| `image` | 图片对象 |
+| `incident` | 事故单（API 推送接受） |
+| `case` | 案例单（API 推送接受） |
+| `ticket` | 工单（API 推送接受） |
 
 ### B.3 来源类型 `sourceType`
 
@@ -1878,9 +1894,12 @@ GET /ai-rag-service-java/rag/graph-query/entities?kbId=2131759330750529537&keywo
 |---|---|
 | `text` | 普通文本段落 |
 | `table` | 表格行 |
-| `code` | 代码块 |
 | `faq` | FAQ 问答对 |
+| `title` | 标题 |
 | `image` | 图片描述 |
+| `code` | 代码块 |
+| `semantic` | 语义块 |
+| `policy_clause` | 政策条款 |
 
 ### B.5 预设方案 `presetTemplate`
 

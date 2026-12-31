@@ -78,6 +78,9 @@ ai-rag-web/*.png
 ai-rag-web/*.miora
 /*.miora
 
+# 图解设计工具缓存（SVG 为交付物，.miora 为本地工程文件）
+ai-rag-doc/diagrams/*.miora
+
 # 工作区本地记忆与代理数据
 .workbuddy/
 

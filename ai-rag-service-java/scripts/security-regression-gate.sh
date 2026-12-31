@@ -38,7 +38,7 @@ EOF
 done
 
 # 越权回归类白名单（ACL / 作用域 / 密级 / 委托 / MCP fail-closed / 审批越权 / 缓存权限版本）
-SECURITY_TESTS='SearchItemAclFilterTest,ApplicationScopeNarrowingTest,PermissionCheckServiceTest,SearchPermissionFilterServiceTest,McpFailClosedTest,FaqReviewUseCaseTest,LifecycleReviewUseCaseTest,SearchUseCaseCacheTest'
+SECURITY_TESTS='SearchItemAclFilterTest,ApplicationScopeNarrowingTest,GraphQueryUseCaseTest,PermissionCheckServiceTest,SearchPermissionFilterServiceTest,McpFailClosedTest,FaqReviewUseCaseTest,LifecycleReviewUseCaseTest,SearchUseCaseCacheTest'
 
 echo "[sec-gate] 越权回归门禁启动 | module=$MODULE" >&2
 echo "[sec-gate] 用例类: $SECURITY_TESTS" >&2

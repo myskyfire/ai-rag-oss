@@ -1,7 +1,6 @@
 package com.airag.framework.auth.filter;
 
 import cn.dev33.satoken.stp.StpUtil;
-import com.airag.framework.auth.config.CrossSystemProperties;
 import com.airag.framework.auth.model.SimpleLoginUser;
 import com.airag.framework.base.RequestContext;
 import jakarta.servlet.Filter;
@@ -23,14 +22,16 @@ import java.util.Set;
 /**
  * 身份上下文同步过滤器。
  *
- * <p>支持三种鉴权方式，统一把身份写入 {@link RequestContext} 与 Sa-Token 会话：</p>
+ * <p>只负责把本地登录/Sa-Token 会话身份写入 {@link RequestContext}：</p>
  * <ol>
  *   <li><b>本地登录（Cookie）</b>：通过 {@code /login} 登录后 Sa-Token 写入 Cookie，
  *       本 Filter 从 Cookie 读取 token 并回填 {@link RequestContext}</li>
- *   <li><b>跨系统 Bearer Token</b>：{@code Authorization: Bearer systemId:externalUserId:internalUserId}，
- *       校验 systemId 白名单后写入上下文</li>
  *   <li><b>Sa-Token 已有会话</b>：Header 或 Cookie 携带有效 token 时，把会话用户同步到上下文</li>
  * </ol>
+ *
+ * <p>跨系统 Bearer 凭证（{@code sk-rag-} API Key / HS256 JWT）统一由
+ * {@code CrossSystemAuthInterceptor} 解析注入；旧的三段式简单 Token
+ * （{@code systemId:externalUserId:internalUserId}）兼容分支已彻底移除。</p>
  *
  * <h3>关键约束</h3>
  * Servlet Filter 阶段 Sa-Token Web 上下文（SaHolder）尚未初始化，
@@ -49,20 +50,11 @@ public class SsoSyncFilter implements Filter {
     private static final String AUTH_HEADER = "Authorization";
     private static final String BEARER_PREFIX = "Bearer ";
 
-    /** 请求属性 key，标识当前请求已通过跨系统鉴权（与 CrossSystemAuthInterceptor 保持一致） */
-    private static final String CROSS_SYSTEM_AUTH_ATTR = "CROSS_SYSTEM_AUTH";
-
     private static final Set<String> SKIP_PATH_PREFIXES = Set.of(
             "/login",
             "/rag/auth",
             "/health"
     );
-
-    private final CrossSystemProperties crossSystemProperties;
-
-    public SsoSyncFilter(CrossSystemProperties crossSystemProperties) {
-        this.crossSystemProperties = crossSystemProperties;
-    }
 
     @Override
     public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
@@ -79,27 +71,9 @@ public class SsoSyncFilter implements Filter {
         }
 
         try {
-            // ========================================
-            // 方式 1: 跨系统 Bearer Token
-            // Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>
-            // ========================================
-            String bearerHeader = req.getHeader(AUTH_HEADER);
-            if (bearerHeader != null && bearerHeader.startsWith(BEARER_PREFIX)) {
-                String headerToken = bearerHeader.substring(BEARER_PREFIX.length()).trim();
-                if (isCrossSystemFormat(headerToken)) {
-                    if (handleCrossSystemToken(headerToken, req)) {
-                        chain.doFilter(request, response);
-                        return;
-                    }
-                    // 校验失败则继续走后续链路（最终会被 SaInterceptor 拦截）
-                }
-            }
-
             String token = extractToken(req);
 
-            // ========================================
-            // 方式 2: 本地登录（Sa-Token Cookie / Header）→ RequestContext
-            // ========================================
+            // 本地登录（Sa-Token Cookie / Header）→ RequestContext
             if (token != null) {
                 syncTokenToContext(token, req);
             }
@@ -146,65 +120,6 @@ public class SsoSyncFilter implements Filter {
     }
 
     /**
-     * 处理跨系统 Bearer Token：校验 systemId 白名单 + internalUserId，填充上下文。
-     *
-     * @return true 表示校验通过并已填充身份，false 表示校验失败
-     */
-    private boolean handleCrossSystemToken(String token, HttpServletRequest request) {
-        String[] parts = token.split(":");
-        if (parts.length != 3) {
-            log.warn("跨系统 Token 格式错误，需要 systemId:externalUserId:internalUserId");
-            return false;
-        }
-
-        String systemId = parts[0];
-        String externalUserId = parts[1];
-        String internalUserIdStr = parts[2];
-
-        // 校验 systemId 白名单
-        if (!crossSystemProperties.isAllowed(systemId)) {
-            log.warn("跨系统调用 systemId 不在白名单: systemId={}", systemId);
-            return false;
-        }
-
-        // N5 遗漏修补：简单三段 Token 无需验签且仅许 admin(0)，构成万能钥匙。
-        // 与 CrossSystemAuthInterceptor 一致，默认关闭，显式开启才兼容存量。
-        if (!crossSystemProperties.isLegacySimpleTokenEnabled()) {
-            log.warn("简单Token已禁用（SsoSyncFilter），拒绝 admin 注入: systemId={}", systemId);
-            return false;
-        }
-
-        // 仅允许映射到 0 号 admin 用户（与 CrossSystemAuthInterceptor 保持一致）
-        if (!"0".equals(internalUserIdStr)) {
-            log.warn("跨系统调用仅允许映射到 admin(0) 用户，拒绝 internalUserId={}", internalUserIdStr);
-            return false;
-        }
-
-        RequestContext ctx = RequestContext.getCurrentContext();
-        ctx.setUserId(internalUserIdStr);
-        ctx.setUserName(systemId + ":" + externalUserId);
-
-        // 设置请求属性，供 SaTokenConfig 跳过 checkLogin
-        request.setAttribute(CROSS_SYSTEM_AUTH_ATTR, Boolean.TRUE);
-        request.setAttribute(RequestContext.ATTR_USER_ID, internalUserIdStr);
-        request.setAttribute(RequestContext.ATTR_USER_NAME, systemId + ":" + externalUserId);
-
-        log.info("跨系统 Bearer Token 校验通过: systemId={}, externalUserId={}, internalUserId={}",
-                systemId, externalUserId, internalUserIdStr);
-        return true;
-    }
-
-    /**
-     * 判断 token 是否为跨系统格式：{@code systemId:externalUserId:internalUserId}（三段冒号分隔）。
-     */
-    private boolean isCrossSystemFormat(String token) {
-        if (token == null || token.isEmpty()) {
-            return false;
-        }
-        return token.split(":").length == 3;
-    }
-
-    /**
      * 从 Cookie 读取 Sa-Token，遍历所有同名 Cookie 返回第一个<b>有效</b>的 token。
      *
      * <p>浏览器在跨子域场景下可能存在多个 Authorization Cookie，
@@ -237,14 +152,10 @@ public class SsoSyncFilter implements Filter {
                 }
             }
         }
-        // 方式 2: 从 Authorization Header 读取（API 调用场景，非跨系统格式的 Sa-Token）
+        // 方式 2: 从 Authorization Header 读取（API 调用场景的 Sa-Token；sk-rag/JWT 由 CrossSystemAuthInterceptor 处理）
         String header = request.getHeader(AUTH_HEADER);
         if (header != null && header.startsWith(BEARER_PREFIX)) {
-            String headerToken = header.substring(BEARER_PREFIX.length()).trim();
-            // 跨系统格式已在 doFilter 入口处理，这里只处理普通 Sa-Token
-            if (!isCrossSystemFormat(headerToken)) {
-                return headerToken;
-            }
+            return header.substring(BEARER_PREFIX.length()).trim();
         }
         return null;
     }

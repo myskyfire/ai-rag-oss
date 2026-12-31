@@ -27,6 +27,12 @@
     </a-alert>
 
     <a-card title="模型管理" :bordered="false">
+      <template #title>
+        <span>模型管理</span>
+        <span style="font-size: 12px; font-weight: 400; color: #8c8c8c; margin-left: 10px">
+          团队自带模型与平台试用模型分开计费，平台试用池可在「试用模型池」统一维护
+        </span>
+      </template>
       <template #extra>
         <a-button type="primary" @click="openCreate">
           <template #icon>+</template>
@@ -45,6 +51,7 @@
             <a-select-option value="file_processing">文件处理</a-select-option>
             <a-select-option value="multimodal">多模态</a-select-option>
             <a-select-option value="multimodal_embedding">多模态 Embedding</a-select-option>
+            <a-select-option value="asr">ASR 语音转写</a-select-option>
           </a-select>
         </a-col>
         <a-col :span="6">
@@ -52,6 +59,13 @@
             <a-select-option value="">全部状态</a-select-option>
             <a-select-option :value="1">已启用</a-select-option>
             <a-select-option :value="0">已禁用</a-select-option>
+          </a-select>
+        </a-col>
+        <a-col :span="6">
+          <a-select v-model:value="filterSource" placeholder="按来源筛选" allow-clear @change="loadModels">
+            <a-select-option value="">全部来源</a-select-option>
+            <a-select-option value="team">团队自带</a-select-option>
+            <a-select-option value="trial">平台试用</a-select-option>
           </a-select>
         </a-col>
       </a-row>
@@ -66,6 +80,11 @@
         @change="onPageChange"
       >
         <template #bodyCell="{ column, record }">
+          <template v-if="column.key === 'source'">
+            <a-tag :color="record.source === 'trial' ? 'purple' : 'blue'">
+              {{ record.source === 'trial' ? '平台试用' : '团队自带' }}
+            </a-tag>
+          </template>
           <template v-if="column.key === 'modelType'">
             <a-tag :color="typeColorMap[record.modelType]">
               {{ typeLabelMap[record.modelType] || record.modelType }}
@@ -187,6 +206,7 @@
               <a-select-option value="multimodal">多模态</a-select-option>
               <a-select-option value="multimodal_embedding">多模态 Embedding</a-select-option>
               <a-select-option value="file_processing">文件处理</a-select-option>
+              <a-select-option value="asr">ASR 语音转写</a-select-option>
             </a-select>
           </a-form-item>
           <a-row :gutter="8" style="margin-bottom: 4px">
@@ -250,6 +270,7 @@
             <a-select-option value="file_processing">文件处理</a-select-option>
             <a-select-option value="multimodal">多模态</a-select-option>
             <a-select-option value="multimodal_embedding">多模态 Embedding</a-select-option>
+            <a-select-option value="asr">ASR 语音转写</a-select-option>
           </a-select>
         </a-form-item>
         <a-form-item label="供应商" name="provider">
@@ -285,13 +306,16 @@
           <div v-if="draftTestResult" style="margin-top: 6px; font-size: 12px"
                :style="{ color: draftTestResult.success ? '#389e0d' : '#cf1322' }">
             {{ draftTestResult.success ? '✓' : '✗' }} {{ draftTestResult.message }}
-            <span v-if="draftTestResult.success && draftTestResult.dimensionReturned">，向量维度: {{ draftTestResult.dimensionReturned }}</span>
+            <span v-if="draftTestResult.success && draftTestResult.dimensionReturned">，实际返回向量维度: {{ draftTestResult.dimensionReturned }}</span>
+            <div v-if="draftTestResult.success && draftTestResult.dimensionMismatch" style="color: #fa8c16; margin-top: 2px">
+              ⚠ 实际返回维度 {{ draftTestResult.dimensionReturned }} 与配置的期望维度 {{ draftTestResult.dimensionExpected }} 不一致，请核对模型或修改「向量维度」，否则知识库检索将维度不匹配
+            </div>
           </div>
         </a-form-item>
         <a-form-item v-if="form.modelType === 'embedding' || form.modelType === 'multimodal_embedding'" label="向量维度" name="defaultDimension">
           <a-input-number v-model:value="form.defaultDimension" :min="1" :max="8192" placeholder="如 1536" style="width: 100%" />
           <div style="color: #999; font-size: 12px; margin-top: 2px">
-            仅 Embedding 模型需要，其他类型忽略
+            必填。以该模型实际输出向量维度为准；知识库配置会以此维度为准自动同步，切换模型后提示重建索引
           </div>
         </a-form-item>
         <a-form-item v-if="form.modelType === 'llm'" label="Max Tokens" name="maxTokens">
@@ -367,6 +391,7 @@ const formRef = ref(null);
 
 const filterType = ref("");
 const filterEnabled = ref(null);
+const filterSource = ref("team");
 
 const models = ref([]);
 const pagination = reactive({
@@ -384,6 +409,7 @@ const typeLabelMap = {
   file_processing: "文件处理",
   multimodal: "多模态",
   multimodal_embedding: "多模态 Embedding",
+  asr: "ASR 语音转写",
 };
 
 const typeColorMap = {
@@ -393,9 +419,11 @@ const typeColorMap = {
   file_processing: "orange",
   multimodal: "cyan",
   multimodal_embedding: "geekblue",
+  asr: "magenta",
 };
 
 const columns = [
+  { title: "来源", key: "source", dataIndex: "source", width: 90 },
   { title: "模型编码", key: "modelCode", dataIndex: "modelCode", width: 120 },
   { title: "模型名称", key: "modelName", dataIndex: "modelName", width: 120 },
   { title: "类型", key: "modelType", dataIndex: "modelType", width: 100 },
@@ -441,6 +469,23 @@ const formRules = {
   modelCode: [{ required: true, message: "请输入模型编码" }],
   modelName: [{ required: true, message: "请输入模型名称" }],
   modelType: [{ required: true, message: "请选择模型类型" }],
+  defaultDimension: [
+    {
+      validator: (_rule, value) => {
+        const isEmbedding = form.modelType === "embedding" || form.modelType === "multimodal_embedding";
+        if (!isEmbedding) return Promise.resolve();
+        if (value === undefined || value === null || value === "") {
+          return Promise.reject(new Error("请输入向量维度（1~8192）"));
+        }
+        const dim = Number(value);
+        if (!Number.isInteger(dim) || dim < 1 || dim > 8192) {
+          return Promise.reject(new Error("向量维度需为 1~8192 的整数"));
+        }
+        return Promise.resolve();
+      },
+      trigger: ["change", "blur"],
+    },
+  ],
 };
 
 async function loadModels(p) {
@@ -452,6 +497,7 @@ async function loadModels(p) {
     };
     if (filterType.value) params.modelType = filterType.value;
     if (filterEnabled.value !== null && filterEnabled.value !== "") params.isEnabled = filterEnabled.value;
+    if (filterSource.value) params.source = filterSource.value;
 
     const res = await getModelList(params);
     if (res.data.code === "200" && res.data.data) {
@@ -701,8 +747,13 @@ async function handleTestDraft() {
       draftTestResult.value = d;
       if (d.success) {
         let msg = `连接成功，耗时 ${d.latencyMs}ms`;
-        if (d.dimensionReturned) msg += `，向量维度: ${d.dimensionReturned}`;
-        message.success(msg);
+        if (d.dimensionReturned) msg += `，实际返回向量维度: ${d.dimensionReturned}`;
+        if (d.dimensionMismatch) {
+          msg += `（警告：与配置的期望维度 ${d.dimensionExpected} 不一致）`;
+          message.warning(msg);
+        } else {
+          message.success(msg);
+        }
       } else {
         message.error(`连接失败: ${d.message}`);
       }
@@ -728,8 +779,13 @@ async function handleTestConnection(record) {
       const d = res.data.data;
       if (d.success) {
         let msg = `连接成功，耗时 ${d.latencyMs}ms`;
-        if (d.dimensionReturned) msg += `，向量维度: ${d.dimensionReturned}`;
-        message.success(msg);
+        if (d.dimensionReturned) msg += `，实际返回向量维度: ${d.dimensionReturned}`;
+        if (d.dimensionMismatch) {
+          msg += `（警告：与配置的期望维度 ${d.dimensionExpected} 不一致）`;
+          message.warning(msg);
+        } else {
+          message.success(msg);
+        }
       } else {
         message.error(`连接失败: ${d.message}`);
       }

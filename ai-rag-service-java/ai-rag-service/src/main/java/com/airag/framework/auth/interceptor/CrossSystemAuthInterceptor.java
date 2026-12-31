@@ -167,32 +167,23 @@ public class CrossSystemAuthInterceptor implements HandlerInterceptor {
     }
 
     /**
-     * 解析服务Token（第三方系统Token）。
-     *
-     * <p>阶段2：JWT（HS256）验证与签名 — token 含两个点号时走此路径：
-     * 声明 {@code systemId} / {@code externalUserId} / {@code internalUserId}，
-     * 验签密钥取 {@code rag.cross-system.systems[n].jwt-secret}（系统级）或
-     * {@code rag.cross-system.jwt-secret}（全局），并校验 exp/nbf/iat。</p>
-     *
-     * <p>阶段1：简单模式（可经 {@code rag.cross-system.legacy-simple-token-enabled=false} 关闭）
-     * - Token格式：{systemId}:{externalUserId}:{internalUserId}
-     * - systemId 需在 {@code rag.cross-system.systems} 白名单中配置</p>
+     * 解析服务 Bearer 凭证，仅支持两类标准凭证（三段式简单 Token / legacySimpleToken 兼容已彻底移除）：
+     * <ul>
+     *   <li>{@code sk-rag-} 前缀的团队级 API Key（V1.72 统一凭证，权限实时读取 DB）；</li>
+     *   <li>HS256 JWT 服务 Token（含 systemId / externalUserId / internalUserId 声明，验签 + 白名单校验）。</li>
+     * </ul>
+     * 其它格式一律记录告警并返回 null，由后续链路按未认证处理。
      */
     private UnifiedIdentity parseServiceToken(String token, HttpServletRequest request) {
         try {
-            // V1.72：团队级 API Key（sk-rag- 前缀）作为统一凭证，可直接 Bearer 调用 MCP/跨系统接口。
-            // 权限从 DB 实时读取（capabilities + kb 白名单），改 key 立即生效，无需换 JWT。
             if (token.startsWith("sk-rag-")) {
                 return parseApiKeyToken(token);
             }
             if (com.airag.framework.auth.token.ServiceJwtVerifier.looksLikeJwt(token)) {
                 return parseJwtToken(token);
             }
-            if (!crossSystemProperties.isLegacySimpleTokenEnabled()) {
-                LOGGER.warn("简单Token已禁用，仅接受JWT服务Token或 sk-rag API Key");
-                return null;
-            }
-            return parseSimpleToken(token);
+            LOGGER.warn("不支持的跨系统 Bearer 凭证格式，仅接受 sk-rag- API Key 或 HS256 JWT（简单三段式 Token 已移除）");
+            return null;
         } catch (Exception e) {
             LOGGER.warn("解析服务Token异常", e);
             return null;
@@ -358,47 +349,6 @@ public class CrossSystemAuthInterceptor implements HandlerInterceptor {
         } catch (Exception e) {
             return null;
         }
-    }
-
-    /**
-     * 阶段1：简单三段 Token 解析。
-     */
-    private UnifiedIdentity parseSimpleToken(String token) {
-        // 阶段1：简单Token格式 (用于测试和演示)
-        String[] parts = token.split(":");
-        if (parts.length != 3) {
-            LOGGER.warn("无效的服务Token格式：{}", token);
-            return null;
-        }
-
-        String systemId = parts[0];
-        String externalUserId = parts[1];
-        String internalUserIdStr = parts[2];
-
-        // 系统准入校验：检查 systemId 是否在配置的白名单中
-        if (!crossSystemProperties.isAllowed(systemId)) {
-            LOGGER.warn("未授权的系统调用：systemId={}", systemId);
-            return null;
-        }
-
-        // 仅允许映射到 0 号 admin 用户，其余拒绝
-        if (!"0".equals(internalUserIdStr)) {
-            LOGGER.warn("跨系统调用仅允许映射到 admin(0) 用户，拒绝 internalUserId={}", internalUserIdStr);
-            return null;
-        }
-
-        Long internalUserId;
-        try {
-            internalUserId = Long.parseLong(internalUserIdStr);
-        } catch (NumberFormatException e) {
-            LOGGER.warn("无效的内部用户ID：{}", internalUserIdStr);
-            return null;
-        }
-
-        UnifiedIdentity identity = buildIdentity(systemId, externalUserId, internalUserId, "service-token");
-        LOGGER.info("解析跨系统Token成功：systemId={}, externalUserId={}, internalUserId={}, teamId={}, role={}",
-                   systemId, externalUserId, internalUserId, identity.getInternalTeamId(), identity.getInternalUserRole());
-        return identity;
     }
 
     /** 统一构建跨系统身份（含 teamId/role 解析）。 */

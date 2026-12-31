@@ -214,20 +214,21 @@ public class UsageGuideHandler implements QuestionHandler {
             "RAG 平台鉴权机制",
             "概念",
             "## RAG 平台鉴权机制使用指南\n\n"
-            + "### 两种鉴权方式\n\n"
+            + "### 三种凭证\n\n"
             + "**1. 本地登录（Sa-Token）**\n"
             + "- 用户通过 `/login` 登录获取 Sa-Token 会话 Cookie\n"
             + "- 适用于前端页面调用\n"
             + "- 默认地址：`http://localhost:8080`\n\n"
-            + "**2. Bearer Token（跨系统调用）**\n"
-            + "- 格式：`Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>`\n"
-            + "- 示例：`Authorization: Bearer aiops:zhangsan:2`\n"
-            + "- 适用于后端服务间 MCP/HTTP 调用\n"
-            + "- 需在 `rag.cross-system.systems[n].system-id` 中配置调用方白名单\n\n"
+            + "**2. 团队级 API Key（推荐，跨系统调用）**\n"
+            + "- 格式：`Authorization: Bearer sk-rag-xxxx`（在 API Key 管理页创建）\n"
+            + "- 权限（能力 + 知识库白名单）实时读取，吊销/改权限立即生效\n\n"
+            + "**3. HS256 JWT 服务 Token（跨系统调用）**\n"
+            + "- 格式：`Authorization: Bearer <HS256 JWT>`（含 systemId / externalUserId / internalUserId 声明）\n"
+            + "- 需在 `rag.cross-system.systems[n].system-id` 中配置调用方白名单并完成验签\n"
+            + "- 旧的三段式简单 Token（systemId:externalUserId:internalUserId）已移除，不再接受\n\n"
             + "### 常见问题\n"
-            + "- **401 错误**：检查 Bearer Token 格式是否正确，或会话 Cookie 是否过期\n"
-            + "- **无权限**：确认 internalUserId 在白名单中且有对应知识库的访问权限\n"
-            + "- **Token 申请**：联系平台管理员，提供调用方系统名称和内部用户 ID\n\n"
+            + "- **401 错误**：检查 Bearer 凭证是否为 sk-rag- API Key 或有效 JWT，或会话 Cookie 是否过期\n"
+            + "- **无权限**：确认调用方系统在准入白名单中且有对应知识库的访问权限\n\n"
             + "📖 完整文档：跨系统身份传递与权限隔离设计方案.md",
             "跨系统身份传递与权限隔离设计方案.md", "§2 Token 格式"),
 

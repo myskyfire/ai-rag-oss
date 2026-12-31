@@ -150,27 +150,27 @@
             </a-col>
           </a-row>
 
-          <a-divider style="margin: 16px 0 12px; font-size:12px; color:#999">声明式关系增强（默认关闭）</a-divider>
+          <a-divider style="margin: 16px 0 12px; font-size:12px; color:#999">声明式关系增强（高级，默认关闭；检索/问答均支持）</a-divider>
           <a-alert
             v-if="askMode"
             type="info"
             show-icon
-            message="关系增强仅用于检索测试；Ask 模式不会发送关系扩展参数。"
+            message="关系增强会额外调用图检索并做基线去重，失败时自动降级保留基线结果；与「知识图谱」页面 ragGraphQuery 的图谱分析不同。"
             style="margin-bottom: 12px"
           />
           <a-row :gutter="24" align="middle">
             <a-col :span="6">
               <a-space>
                 <span>启用关系增强</span>
-                <a-switch v-model:checked="relationshipEnabled" :disabled="askMode" />
+                <a-switch v-model:checked="relationshipEnabled" />
               </a-space>
             </a-col>
             <a-col :span="9">
-              <a-input v-model:value="relationshipNamespace" :disabled="!relationshipEnabled || askMode"
+              <a-input v-model:value="relationshipNamespace" :disabled="!relationshipEnabled"
                        placeholder="来源命名空间，例如 points-prd" />
             </a-col>
             <a-col :span="9">
-              <a-input v-model:value="relationshipAnchors" :disabled="!relationshipEnabled || askMode"
+              <a-input v-model:value="relationshipAnchors" :disabled="!relationshipEnabled"
                        placeholder="锚点实体 ID，逗号分隔，例如 story-3" />
             </a-col>
           </a-row>
@@ -178,25 +178,25 @@
             <a-col :span="6">
               <a-space direction="vertical" style="width: 100%">
                 <span style="font-size:12px;color:#999">最大跳数</span>
-                <a-input-number v-model:value="relationshipMaxHops" :min="1" :max="2" :disabled="!relationshipEnabled || askMode" style="width:100%" />
+                <a-input-number v-model:value="relationshipMaxHops" :min="1" :max="2" :disabled="!relationshipEnabled" style="width:100%" />
               </a-space>
             </a-col>
             <a-col :span="6">
               <a-space direction="vertical" style="width: 100%">
                 <span style="font-size:12px;color:#999">邻居上限</span>
-                <a-input-number v-model:value="relationshipNeighborLimit" :min="1" :max="200" :disabled="!relationshipEnabled || askMode" style="width:100%" />
+                <a-input-number v-model:value="relationshipNeighborLimit" :min="1" :max="200" :disabled="!relationshipEnabled" style="width:100%" />
               </a-space>
             </a-col>
             <a-col :span="6">
               <a-space direction="vertical" style="width: 100%">
                 <span style="font-size:12px;color:#999">正文候选上限</span>
-                <a-input-number v-model:value="relationshipChunkLimit" :min="1" :max="200" :disabled="!relationshipEnabled || askMode" style="width:100%" />
+                <a-input-number v-model:value="relationshipChunkLimit" :min="1" :max="200" :disabled="!relationshipEnabled" style="width:100%" />
               </a-space>
             </a-col>
             <a-col :span="6">
               <a-space direction="vertical" style="width: 100%">
                 <span style="font-size:12px;color:#999">关系白名单（逗号分隔，可选）</span>
-                <a-input v-model:value="relationshipRelations" :disabled="!relationshipEnabled || askMode" placeholder="dependsOn, implements" />
+                <a-input v-model:value="relationshipRelations" :disabled="!relationshipEnabled" placeholder="dependsOn, implements" />
               </a-space>
             </a-col>
           </a-row>
@@ -611,7 +611,7 @@ function clearSelectedItems() {
 }
 
 function parseRelationshipExpansion() {
-  if (!relationshipEnabled.value || askMode.value) return null;
+  if (!relationshipEnabled.value) return null;
   const sourceNamespace = relationshipNamespace.value.trim();
   const anchorEntityIds = relationshipAnchors.value.split(",").map(value => value.trim()).filter(Boolean);
   const allowedRelations = relationshipRelations.value.split(",").map(value => value.trim()).filter(Boolean);
@@ -688,6 +688,9 @@ async function handleSearch() {
       if (titleWeight.value !== null) overrides.titleWeight = titleWeight.value;
       if (rerankTopN.value !== null) overrides.rerankTopN = rerankTopN.value;
       if (scoreThreshold.value !== null) overrides.scoreThreshold = scoreThreshold.value;
+      const askRelationshipExpansion = parseRelationshipExpansion();
+      if (askRelationshipExpansion === undefined) return;
+      if (askRelationshipExpansion) overrides.relationshipExpansion = askRelationshipExpansion;
       if (Object.keys(overrides).length > 0) body.searchOverrides = overrides;
       const res = await askData(body);
       if (res.data.code === "200") {

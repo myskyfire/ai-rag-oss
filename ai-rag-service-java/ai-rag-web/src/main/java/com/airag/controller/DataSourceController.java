@@ -116,6 +116,7 @@ public class DataSourceController {
         command.setSourceType(request.getSourceType());
         command.setKbId(request.getKbId());
         command.setSyncMode(request.getSyncMode());
+        command.setRefreshIntervalSec(request.getRefreshIntervalSec());
         command.setConfigJson(request.getConfigJson());
         command.setDocId(request.getDocId());
         command.setDocUrl(request.getDocUrl());
@@ -139,6 +140,7 @@ public class DataSourceController {
         UpdateDataSourceCommand command = new UpdateDataSourceCommand();
         command.setSourceName(request.getSourceName());
         command.setSyncMode(request.getSyncMode());
+        command.setRefreshIntervalSec(request.getRefreshIntervalSec());
         command.setConfigJson(request.getConfigJson());
         command.setStatus(request.getStatus());
         command.setDocId(request.getDocId());

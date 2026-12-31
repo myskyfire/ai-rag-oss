@@ -11,10 +11,14 @@ from app.infra.mysql_client import MySQLClient
 _ORIGINAL_ENV = dict(os.environ)
 
 
+# pytest 自身在运行期写入的哨兵变量，清理时不得删除，否则 teardown 会 KeyError
+_PYTEST_RUNTIME_ENV_KEYS = frozenset({"PYTEST_CURRENT_TEST"})
+
+
 def _restore_original_env() -> None:
     """清除 load_dotenv(override=True) 在 import 阶段写入的环境变量污染。"""
     for key in list(os.environ.keys()):
-        if key not in _ORIGINAL_ENV:
+        if key not in _ORIGINAL_ENV and key not in _PYTEST_RUNTIME_ENV_KEYS:
             os.environ.pop(key, None)
     for key, value in _ORIGINAL_ENV.items():
         if os.environ.get(key) != value:
@@ -43,23 +47,49 @@ _FORCED_ENV_FLAGS = {
 }
 
 
+_ALL_MANAGED_ENV_KEYS = (
+    list(_DISABLED_ENV_FLAGS)
+    + list(_ENABLED_ENV_FLAGS.keys())
+    + list(_FORCED_ENV_FLAGS.keys())
+)
+
+
+def _apply_test_env() -> None:
+    """固定测试环境基线：禁用中间件、强制占位模型，防止测试发起外部网络请求。"""
+    for key in _DISABLED_ENV_FLAGS:
+        os.environ[key] = "false"
+    for key, value in _ENABLED_ENV_FLAGS.items():
+        os.environ[key] = value
+    for key, value in _FORCED_ENV_FLAGS.items():
+        os.environ[key] = value
+
+
+def _prepare_collection_env() -> None:
+    """在 pytest collection 前固定测试环境基线。
+
+    测试模块在 import 阶段会间接导入 app.main，其顶部的
+    load_dotenv(".env", override=True) 会覆盖 os.environ；若等到单测
+    fixture 才清理，collection 期间模块级 load_settings() 读到的仍是
+    .env 里的真实配置，造成依赖 import 顺序的偶发失败。
+    """
+    _restore_original_env()
+    _apply_test_env()
+
+
+def pytest_configure(config) -> None:
+    _prepare_collection_env()
+
+
 @pytest.fixture(autouse=True)
 def isolate_infra_enable_flags() -> None:
-    _restore_original_env()
-    previous = {key: os.environ.get(key) for key in _DISABLED_ENV_FLAGS}
-    previous.update({key: os.environ.get(key) for key in _ENABLED_ENV_FLAGS})
-    previous.update({key: os.environ.get(key) for key in _FORCED_ENV_FLAGS})
+    _prepare_collection_env()
+    previous = {key: os.environ.get(key) for key in _ALL_MANAGED_ENV_KEYS}
     try:
         MySQLClient.reset_memory_state()
-        for key in _DISABLED_ENV_FLAGS:
-            os.environ[key] = "false"
-        for key, value in _ENABLED_ENV_FLAGS.items():
-            os.environ[key] = value
-        for key, value in _FORCED_ENV_FLAGS.items():
-            os.environ[key] = value
         yield
     finally:
         MySQLClient.reset_memory_state()
+        _restore_original_env()
         for key, value in previous.items():
             if value is None:
                 os.environ.pop(key, None)

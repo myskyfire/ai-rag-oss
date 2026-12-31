@@ -273,6 +273,9 @@
             <!-- 分块参数 -->
             <div class="advanced-group">
               <div class="advanced-group-title">📦 分块参数</div>
+              <div v-if="overrideParams.chunkStrategy === 'semantic'" style="margin-bottom: 10px; font-size: 12px; color: #faad14;">
+                语义分块由知识库配置中的「文件处理模型」判定话题边界；未开启或模型不可用时自动降级为段落分块。
+              </div>
               <a-row :gutter="[16, 12]">
                 <a-col :span="8">
                   <div class="advanced-field">
@@ -760,7 +763,7 @@ const overrideParams = reactive({
 // 标签映射
 const chunkStrategyLabels = {
   title: "标题优先分块", paragraph: "段落分块", faq: "FAQ 分块",
-  table_first: "表格优先", general: "通用分块",
+  table_first: "表格优先", general: "通用分块", semantic: "语义分块",
 };
 const searchModeLabels = {
   hybrid: "混合检索", keyword: "关键词优先", vector: "向量优先",
@@ -776,6 +779,7 @@ const chunkStrategyOptions = [
   { value: "faq", label: "FAQ 分块" },
   { value: "table_first", label: "表格优先" },
   { value: "general", label: "通用分块" },
+  { value: "semantic", label: "语义分块（需开启语义分块并配置模型）" },
 ];
 const searchModeOptions = [
   { value: "hybrid", label: "混合检索" },
@@ -871,10 +875,11 @@ const previewColumns = [
   { title: "处理模版", key: "preset" },
 ];
 
+const MAX_UPLOAD_MB = 300;
+
 function onAddFile(file) {
-  const isLt20M = file.size / 1024 / 1024 < 20;
-  if (!isLt20M) {
-    message.error("文件大小不能超过 20MB");
+  if (file.size / 1024 / 1024 > MAX_UPLOAD_MB) {
+    message.error(`文件大小不能超过 ${MAX_UPLOAD_MB}MB`);
     return false;
   }
   fileList.value.push({
@@ -951,6 +956,11 @@ async function runPreview() {
       const file = fileList.value[0]?.originFileObj;
       if (!file) {
         previewError.value = "请先选择文件";
+        previewLoading.value = false;
+        return;
+      }
+      if (file.size > 20 * 1024 * 1024) {
+        previewError.value = "解析预览仅支持 20MB 以内文件，大文件请直接导入（跳过预览）";
         previewLoading.value = false;
         return;
       }

@@ -189,7 +189,12 @@ class ReplicaCountResponse(BaseModel):
     mysql_chunks: int = Field(default=0, description="MySQL kb_item_chunk 中 active 的 chunk 数")
     opensearch_docs: int = Field(default=0, description="OpenSearch rag-chunk 索引中该 item 的文档数")
     qdrant_points: int = Field(default=0, description="Qdrant rag-chunk 集合中该 item 的点数")
-    consistent: bool = Field(default=True, description="三方是否一致")
+    consistent: bool = Field(default=True, description="三方是否一致（计数 + 集合级）")
+    set_level_checked: bool = Field(default=False, description="是否完成 chunk_id 集合级对比（False 表示仅计数对比）")
+    missing_in_es: list[str] = Field(default_factory=list, description="MySQL 有而 ES 缺失的 chunk_id 样本")
+    extra_in_es: list[str] = Field(default_factory=list, description="ES 有而 MySQL 无的 chunk_id 样本")
+    missing_in_vector: list[str] = Field(default_factory=list, description="MySQL 有而向量库缺失的 chunk_id 样本")
+    extra_in_vector: list[str] = Field(default_factory=list, description="向量库有而 MySQL 无的 chunk_id 样本")
 
 
 class ReconcileRequest(BaseModel):
@@ -204,6 +209,11 @@ class ReconcileResultItem(BaseModel):
     opensearch_docs: int
     qdrant_points: int
     consistent: bool
+    set_level_checked: bool = False
+    missing_in_es: list[str] = Field(default_factory=list)
+    extra_in_es: list[str] = Field(default_factory=list)
+    missing_in_vector: list[str] = Field(default_factory=list)
+    extra_in_vector: list[str] = Field(default_factory=list)
 
 
 class ReconcileResponse(BaseModel):

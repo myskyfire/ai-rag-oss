@@ -46,6 +46,8 @@ public class SearchParamsSnapshot {
         params.put("fusionStrategy", request.getFusionStrategy());
         params.put("limit", request.getLimit());
         params.put("needRerank", request.getNeedRerank());
+        // HyDE 改变向量召回的 embedding 输入，必须参与缓存键，避免开关两态污染缓存
+        params.put("enableHyde", request.getEnableHyde());
         params.put("vectorTopK", request.getVectorTopK());
         params.put("bm25TopK", request.getBm25TopK());
         params.put("titleTopK", request.getTitleTopK());

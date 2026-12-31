@@ -16,22 +16,24 @@ python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --log-level info --rel
 
 **模型配置不写 `.env`**：Embedding / Rerank / LLM 的模型端点与密钥统一由 Java Web
 「系统设置 → 模型管理」维护在 `kb_model` 表；Java 在运行时把配置随任务 payload
-或 `model_params` 下发给 Python（当前 rerank/ask 已下发，route/hyde/multihop 待接线）。
+或 `model_params` 下发给 Python（ocr/rerank/ask/route/hyde/multihop 均已下发，其中 route/hyde/multihop 经 Java `LlmModelConfigResolver` 解析）。
 Python 启动不再读取或探活模型端点。
 
-`.env` 中仅保留模型**运行参数**（如 `EMBEDDING_BATCH_SIZE` / `EMBEDDING_TIMEOUT_MS` /
-`RERANK_TOP_N` / `RERANK_TIMEOUT_MS`）和评测判官等独立配置；缺失模型时相关能力保守降级。
+`.env` 中仅保留模型**运行参数**（如 `EMBEDDING_TIMEOUT_MS` /
+`RERANK_TOP_N` / `RERANK_TIMEOUT_MS`）与超时/开关类配置；Embedding 批大小改由页面参数中心动态配置 `embedding.batch-size`（默认 16，1~256），不再读取 `EMBEDDING_BATCH_SIZE`；评测判官不再读取 `EVAL_JUDGE_*`，仅由 Java 下发 `judge_model_params`。未配置模型时相关能力明确报错或保守降级。
 
 ## 功能总览
 
 ### 一、Internal API（Java 调用）
 
+> 完整路由清单以 `app/api/internal/routes.py` 与 `ai-rag-doc/RAG内部接口协议（Java↔Python）.md` 为准；所有 Java → Python 接口前缀均为 `/internal`（Python → Java 回调才是 `/internal/rag/`）。
+
 | 接口 | 功能 |
 |------|------|
-| `POST /internal/rewrite` | Query 改写（规则引擎） |
-| `POST /internal/rerank` | Rerank 精排（模型 + 降级兜底） |
-| `POST /internal/rag/tasks/trigger` | 任务手动触发 |
-| `POST /internal/rag/tasks/recover` | 超时任务恢复 |
+| `POST /internal/search/rewrite` | Query 改写（规则引擎） |
+| `POST /internal/search/rerank` | Rerank 精排（模型 + 降级兜底） |
+| `POST /internal/tasks/trigger` | 任务手动触发 |
+| `POST /internal/tasks/recover` | 超时任务恢复 |
 
 ### 二、任务消费
 

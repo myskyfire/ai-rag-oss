@@ -22,8 +22,41 @@ public class KbConfigVO {
     /** Reranker 模型名称 */
     private String rerankerModel;
 
-    /** 文件处理模型名称（P2 预留，用于 AI 分块/QA 生成/文档摘要） */
+    /** 文件处理模型名称（用于语义分块） */
     private String fileProcessingModel;
+
+    /**
+     * 是否启用语义分块（KB 级开关，需同时配置 fileProcessingModel）。
+     * 开启后导入时可选「语义分块」策略；关闭或模型未配置时自动降级为段落分块。默认 false。
+     */
+    private Boolean enableSemanticChunk;
+
+    /**
+     * PDF/PPT 内嵌图片是否启用 VLM 描述 / OCR 增强（KB 级开关，需同时配置多模态模型）。
+     * 默认 false；未开启时只生成图注占位，不调用视觉模型。
+     */
+    private Boolean enableEmbeddedImageVlm;
+
+    /** 内嵌图片增强模式：describe（语义描述）/ ocr（文字提取），默认 describe。 */
+    private String embeddedImageVlmMode;
+
+    /** 单文档最多调用视觉模型的内嵌图片数，默认 20，范围 0~100。 */
+    private Integer embeddedImageVlmMaxImages;
+
+    /**
+     * 是否启用图片向量化（KB 级开关，需配置多模态 Embedding 模型）。
+     * 默认 false；开启后图片与文本映射到同一向量空间，由文本 query 直接召回图片。
+     */
+    private Boolean enableImageEmbedding;
+
+    /** ASR 语音转写模型名称（用于音频入库） */
+    private String asrModel;
+
+    /**
+     * 是否启用音频 ASR 转写（KB 级开关，需同时配置 asrModel）。
+     * 默认 false；开启后 mp3/wav/m4a/flac/ogg/aac 经所选 ASR 模型转写为文本入库。
+     */
+    private Boolean enableAsr;
 
     /** LLM 问答模型名称 */
     private String llmModel;
@@ -109,6 +142,27 @@ public class KbConfigVO {
 
     public String getFileProcessingModel() { return fileProcessingModel; }
     public void setFileProcessingModel(String fileProcessingModel) { this.fileProcessingModel = fileProcessingModel; }
+
+    public Boolean getEnableSemanticChunk() { return enableSemanticChunk; }
+    public void setEnableSemanticChunk(Boolean enableSemanticChunk) { this.enableSemanticChunk = enableSemanticChunk; }
+
+    public Boolean getEnableEmbeddedImageVlm() { return enableEmbeddedImageVlm; }
+    public void setEnableEmbeddedImageVlm(Boolean enableEmbeddedImageVlm) { this.enableEmbeddedImageVlm = enableEmbeddedImageVlm; }
+
+    public String getEmbeddedImageVlmMode() { return embeddedImageVlmMode; }
+    public void setEmbeddedImageVlmMode(String embeddedImageVlmMode) { this.embeddedImageVlmMode = embeddedImageVlmMode; }
+
+    public Integer getEmbeddedImageVlmMaxImages() { return embeddedImageVlmMaxImages; }
+    public void setEmbeddedImageVlmMaxImages(Integer embeddedImageVlmMaxImages) { this.embeddedImageVlmMaxImages = embeddedImageVlmMaxImages; }
+
+    public Boolean getEnableImageEmbedding() { return enableImageEmbedding; }
+    public void setEnableImageEmbedding(Boolean enableImageEmbedding) { this.enableImageEmbedding = enableImageEmbedding; }
+
+    public String getAsrModel() { return asrModel; }
+    public void setAsrModel(String asrModel) { this.asrModel = asrModel; }
+
+    public Boolean getEnableAsr() { return enableAsr; }
+    public void setEnableAsr(Boolean enableAsr) { this.enableAsr = enableAsr; }
 
     public String getLlmModel() { return llmModel; }
     public void setLlmModel(String llmModel) { this.llmModel = llmModel; }

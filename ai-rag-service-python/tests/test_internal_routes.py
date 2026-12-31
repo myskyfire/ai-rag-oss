@@ -20,6 +20,16 @@ def stub_java_callback(monkeypatch):
     monkeypatch.setattr(JavaGateway, "report_task_result", report_task_result)
 
 
+@pytest.fixture(autouse=True)
+def stub_embedding_for_task_trigger(monkeypatch):
+    """任务触发用例只关注路由/任务编排，不依赖真实 Embedding 服务：按 KB 维度返回零向量桩。"""
+    async def fake_embed(self, texts, knowledge_base_config=None, trace_id=None):
+        dim = int((knowledge_base_config or {}).get("embedding_dimension") or 8)
+        return [[0.0] * dim for _ in texts]
+
+    monkeypatch.setattr("app.infra.model_clients.EmbeddingClient.embed", fake_embed)
+
+
 def test_health() -> None:
     response = client.get("/health")
     assert response.status_code == 200

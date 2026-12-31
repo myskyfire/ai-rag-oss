@@ -43,7 +43,7 @@
         <a v-if="viewMode === 'team' && !isPersonalSpace" class="nav-item" :class="{ active: isActive('/review/pending') }" @click="go('/review/pending')">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
           <span>内容审批</span>
-          <span v-if="unreadCount" class="badge">{{ unreadCount }}</span>
+          <span v-if="pendingReviewCount" class="badge">{{ pendingReviewCount }}</span>
         </a>
         <a v-if="viewMode !== 'platform'" class="nav-item" :class="{ active: isActive('/faq/list') }" @click="go('/faq/list')">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 2-3 4"/><path d="M12 17h.01"/></svg>
@@ -399,6 +399,7 @@ const isPlatformAdmin = ref(false);
 const viewMode = ref('member'); // platform | team | member
 const identityOpen = ref(false);
 const unreadCount = ref(0);
+const pendingReviewCount = ref(0);
 const userPopOpen = ref(false);
 let unreadTimer = null;
 
@@ -504,10 +505,25 @@ async function loadUnreadCount() {
   } catch { /* 静默 */ }
 }
 
+/** 侧栏「内容审批」角标只取待审队列总数，与铃铛的未读通知数分开 */
+async function loadPendingReviewCount() {
+  try {
+    const resp = await API.get('/rag/review/pending-count');
+    if (resp.data?.code === '200' && resp.data.data != null) {
+      pendingReviewCount.value = Number(resp.data.data.total) || 0;
+    }
+  } catch { /* 静默 */ }
+}
+
+function refreshBadges() {
+  loadUnreadCount();
+  loadPendingReviewCount();
+}
+
 onMounted(async () => {
   document.addEventListener('click', onGlobalClick);
-  loadUnreadCount();
-  unreadTimer = setInterval(loadUnreadCount, 60000);
+  refreshBadges();
+  unreadTimer = setInterval(refreshBadges, 60000);
   try {
     const resp = await API.get('/rag/auth/userinfo');
     if (resp.data?.code === '200' && resp.data.data) {

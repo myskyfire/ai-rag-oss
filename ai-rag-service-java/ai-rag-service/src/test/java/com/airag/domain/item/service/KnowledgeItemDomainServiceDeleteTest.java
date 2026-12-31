@@ -182,9 +182,6 @@ class KnowledgeItemDomainServiceDeleteTest {
     }
 
     private KnowledgeItemDomainService service() {
-        PythonServiceProperties properties = new PythonServiceProperties();
-        properties.setMultimodal(new PythonServiceProperties.MultimodalConfig());
-        properties.setMultimodalEmbedding(new PythonServiceProperties.MultimodalEmbeddingConfig());
         return new KnowledgeItemDomainService(
                 knowledgeBaseRepository,
                 knowledgeItemRepository,
@@ -193,7 +190,6 @@ class KnowledgeItemDomainServiceDeleteTest {
                 pythonServiceGateway,
                 objectStorage,
                 presetRegistry,
-                properties,
                 apiKeyResolver,
                 modelRepository,
                 aclVersionService,

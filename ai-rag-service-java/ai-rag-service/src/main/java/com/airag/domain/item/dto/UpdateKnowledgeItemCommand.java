@@ -1,7 +1,9 @@
 package com.airag.domain.item.dto;
 
+import java.io.InputStream;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * 更新知识对象命令。
@@ -35,6 +37,10 @@ public class UpdateKnowledgeItemCommand {
     // ---- 文件替换字段 ----
     private String fileName;
     private byte[] fileBytes;
+    /** 大文件流式上传：每次 get() 返回一条新流。 */
+    private transient Supplier<InputStream> fileStreamSupplier;
+    /** 流式上传时的文件字节数。 */
+    private long fileSize;
 
     /**
      * 定时生效时间（可选，新版本排期）。格式 yyyy-MM-dd'T'HH:mm:ss 或 yyyy-MM-dd HH:mm:ss。
@@ -85,6 +91,14 @@ public class UpdateKnowledgeItemCommand {
 
     public byte[] getFileBytes() { return fileBytes; }
     public void setFileBytes(byte[] fileBytes) { this.fileBytes = fileBytes; }
+
+    public Supplier<InputStream> getFileStreamSupplier() { return fileStreamSupplier; }
+    public void setFileStreamSupplier(Supplier<InputStream> fileStreamSupplier) {
+        this.fileStreamSupplier = fileStreamSupplier;
+    }
+
+    public long getFileSize() { return fileSize; }
+    public void setFileSize(long fileSize) { this.fileSize = fileSize; }
 
     public String getEffectiveAt() { return effectiveAt; }
     public void setEffectiveAt(String effectiveAt) { this.effectiveAt = effectiveAt; }

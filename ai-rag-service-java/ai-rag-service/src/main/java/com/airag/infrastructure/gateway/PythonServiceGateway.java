@@ -202,8 +202,22 @@ public class PythonServiceGateway {
      * @return 路由结果（direct=无需检索；rag=走知识库检索）
      */
     public RouteResult routeQuery(String query) {
+        return routeQuery(query, null);
+    }
+
+    /**
+     * 调用 Python 查询路由接口，下发 kb_model 解析出的 LLM 配置。
+     *
+     * @param query       用户原始查询
+     * @param modelConfig LLM 配置（model_name/api_url/api_key/max_tokens），可为 null
+     * @return 路由结果（direct=无需检索；rag=走知识库检索）
+     */
+    public RouteResult routeQuery(String query, Map<String, Object> modelConfig) {
         Map<String, Object> request = buildBasePayload();
         request.put("query", query);
+        if (modelConfig != null && !modelConfig.isEmpty()) {
+            request.put("model_params", modelConfig);
+        }
         Map<String, Object> response = post(ROUTE_PATH, request);
         Object route = response.get("route");
         boolean direct = "direct".equals(route);
@@ -239,11 +253,27 @@ public class PythonServiceGateway {
      * @return 意图结果；Python 未返回合法档位时保守回 kb（走原有知识库链路）
      */
     public IntentRouteResult routeIntent(String query, String explicitIntent) {
+        return routeIntent(query, explicitIntent, null);
+    }
+
+    /**
+     * 统一意图路由，下发 kb_model 解析出的 LLM 配置。
+     *
+     * @param query            用户原始查询
+     * @param explicitIntent   调用方显式指定的档位（chat/kb/web），可为 null
+     * @param modelConfig      LLM 配置（model_name/api_url/api_key/max_tokens），可为 null
+     * @return 意图结果；Python 未返回合法档位时保守回 kb（走原有知识库链路）
+     */
+    public IntentRouteResult routeIntent(String query, String explicitIntent,
+                                         Map<String, Object> modelConfig) {
         Map<String, Object> request = buildBasePayload();
         request.put("query", query);
         request.put("mode", "intent");
         if (explicitIntent != null && !explicitIntent.isBlank()) {
             request.put("intent", explicitIntent);
+        }
+        if (modelConfig != null && !modelConfig.isEmpty()) {
+            request.put("model_params", modelConfig);
         }
         Map<String, Object> response = post(ROUTE_PATH, request);
         Object intent = response == null ? null : response.get("intent");
@@ -282,8 +312,25 @@ public class PythonServiceGateway {
      * @return 假设文档；失败或未配置时返回空字符串（调用方回退原始 query）
      */
     public String hyde(String query) {
+        return hyde(query, null);
+    }
+
+    /**
+     * 调用 Python HyDE 接口，下发 kb_model 解析出的 LLM 配置。
+     *
+     * <p>Python 端只认 {@code model_params}；未传时直接返回空假设文档，调用方回退原 query。</p>
+     *
+     * @param query       用户原始查询
+     * @param modelConfig LLM 配置（model_name/api_url/api_key/max_tokens），可为 null
+     * @return 假设文档；失败或未配置时返回空字符串（调用方回退原始 query）
+     */
+    public String hyde(String query, Map<String, Object> modelConfig) {
+        if (modelConfig == null || modelConfig.isEmpty()) {
+            return "";
+        }
         Map<String, Object> request = buildBasePayload();
         request.put("query", query);
+        request.put("model_params", modelConfig);
         try {
             Map<String, Object> response = post(HYDE_PATH, request);
             Object doc = response.get("hypothetical_doc");
@@ -301,8 +348,22 @@ public class PythonServiceGateway {
      * @return true=多跳问题；失败或未配置时保守返回 false
      */
     public boolean isMultiHop(String query) {
+        return isMultiHop(query, null);
+    }
+
+    /**
+     * 调用 Python 多跳识别接口，下发 kb_model 解析出的 LLM 配置。
+     *
+     * @param query       用户原始查询
+     * @param modelConfig LLM 配置（model_name/api_url/api_key/max_tokens），可为 null
+     * @return true=多跳问题；失败或未配置时保守返回 false
+     */
+    public boolean isMultiHop(String query, Map<String, Object> modelConfig) {
         Map<String, Object> request = buildBasePayload();
         request.put("query", query);
+        if (modelConfig != null && !modelConfig.isEmpty()) {
+            request.put("model_params", modelConfig);
+        }
         try {
             Map<String, Object> response = post(MULTIHOP_PATH, request);
             return Boolean.TRUE.equals(response.get("is_multihop"));

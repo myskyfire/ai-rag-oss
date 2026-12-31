@@ -127,7 +127,7 @@ async def test_模型或版本变化时checkpoint应失效全量重跑():
 @pytest.mark.anyio
 async def test_双写按批次执行并逐批持久化进度():
     dispatcher = _make_dispatcher()
-    dispatcher._resolve_embed_batch_size = lambda: 2  # 批大小 2
+    dispatcher._resolve_embed_batch_size = AsyncMock(return_value=2)  # 批大小 2（动态配置读取为异步）
     mysql_client = _make_mysql(_chunk_rows(4))
 
     await dispatcher._reembed_from_chunks(
@@ -149,7 +149,7 @@ async def test_双写按批次执行并逐批持久化进度():
 @pytest.mark.anyio
 async def test_批次失败时应保留checkpoint供重试():
     dispatcher = _make_dispatcher()
-    dispatcher._resolve_embed_batch_size = lambda: 2
+    dispatcher._resolve_embed_batch_size = AsyncMock(return_value=2)
     mysql_client = _make_mysql(_chunk_rows(4))
     # 第 2 批双写失败（模拟中途崩溃）
     dispatcher._protected_dual_write = AsyncMock(side_effect=[

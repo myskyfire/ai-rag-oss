@@ -63,7 +63,7 @@ http://localhost:8080/upstream/grants
 ## 3. 发布接口
 
 ```http
-POST /api/ai-rag-service-java/rag/upstream/kbs/{kbCode}/structured-sources/publish
+POST /rag/upstream/kbs/{kbCode}/structured-sources/publish
 ```
 
 生产服务地址：
@@ -84,7 +84,7 @@ http://localhost:8080/rag/upstream/kbs/{kbCode}/structured-sources/publish
 
 | Header | 必填 | 示例 | 说明 |
 |---|---:|---|---|
-| `Authorization` | 是 | `Bearer ai-cr-manage-service:zhangsan:0` | 固定三段格式：`Bearer {systemId}:{externalUserId}:0`。最后一段当前固定为 `0`。 |
+| `Authorization` | 是 | `Bearer sk-rag-xxxxxxxx` | 跨系统只接受两类凭证：① `sk-rag-` 前缀团队级 API Key；② HS256 JWT 服务 Token（`POST /rag/auth/service-token/exchange` 换取，含 systemId/externalUserId/internalUserId 声明，验签 + 白名单）。旧三段式简单 Token 及其兼容代码/配置已彻底移除，不再接受。 |
 | `Idempotency-Key` | 是 | `1d0ad07f-3ec4-45b5-a88b-f52a1e81186a` | 1–128 字符。建议每次业务发布生成新的 UUID。 |
 | `Content-Type` | 是 | `application/json` | 请求编码。 |
 | `X-Trace-Id` | 否 | `prd-sync-20260820-001` | 建议传入，便于联调和日志排查。 |
@@ -316,7 +316,7 @@ http://localhost:8080/rag/upstream/kbs/{kbCode}/structured-sources/publish
 curl -X POST \
   "http://localhost:8080/rag/upstream/kbs/test-prd-import/structured-sources/publish" \
   -H "Content-Type: application/json" \
-  -H "Authorization: Bearer ai-cr-manage-service:zhangsan:0" \
+  -H "Authorization: Bearer sk-rag-xxxxxxxx" \
   -H "Idempotency-Key: 1d0ad07f-3ec4-45b5-a88b-f52a1e81186a" \
   -H "X-Trace-Id: prd-sync-20260820-001" \
   --data-binary @publish-prd.json

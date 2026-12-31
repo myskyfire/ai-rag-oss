@@ -14,10 +14,8 @@ import com.airag.infrastructure.mapper.TeamMapper;
 import com.airag.infrastructure.mapper.UserMapper;
 import com.airag.infrastructure.entity.QueryLogEntity;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,12 +27,6 @@ import org.slf4j.LoggerFactory;
 public class SystemUseCase {
 
     private static final Logger log = LoggerFactory.getLogger(SystemUseCase.class);
-
-    @Value("${rag.models.embedding:}")
-    private String embeddingModels;
-
-    @Value("${rag.models.reranker:}")
-    private String rerankerModels;
 
     private final ModelDomainService modelDomainService;
     private final QueryLogMapper queryLogMapper;
@@ -81,16 +73,17 @@ public class SystemUseCase {
         }
     }
 
+    /**
+     * 页面可选模型注册表，唯一来源为 kb_model 表（模型管理页）。
+     * 不再读取配置文件兜底：未配置任何启用模型时返回各类别均为空的列表，由使用方给出明确提示。
+     */
     public ModelRegistryVO getModelRegistry() {
         try {
-            List<ModelVO> dbModels = modelDomainService.listEnabled();
-            if (!dbModels.isEmpty()) {
-                return buildFromDb(dbModels);
-            }
+            return buildFromDb(modelDomainService.listEnabled());
         } catch (Exception e) {
-            log.warn("从 kb_model 表加载模型列表失败，回退到配置文件: {}", e.getMessage());
+            log.warn("从 kb_model 表加载模型列表失败，返回空列表（请先在模型管理页配置模型）: {}", e.getMessage());
+            return buildFromDb(List.of());
         }
-        return buildFromConfig();
     }
 
     public Map<String, Object> getSearchStats() {
@@ -132,38 +125,14 @@ public class SystemUseCase {
         vo.setLlm(toOptions(models, "llm"));
         vo.setMultimodal(toOptions(models, "multimodal"));
         vo.setMultimodalEmbedding(toOptions(models, "multimodal_embedding"));
+        vo.setAsr(toOptions(models, "asr"));
         return vo;
     }
 
     private static List<ModelRegistryVO.ModelOption> toOptions(List<ModelVO> models, String type) {
         return models.stream()
             .filter(m -> type.equals(m.getModelType()))
-            .map(m -> new ModelRegistryVO.ModelOption(m.getModelCode(), m.getModelName()))
+            .map(m -> new ModelRegistryVO.ModelOption(m.getModelCode(), m.getModelName(), m.getDefaultDimension()))
             .collect(Collectors.toList());
-    }
-
-    private ModelRegistryVO buildFromConfig() {
-        ModelRegistryVO vo = new ModelRegistryVO();
-        vo.setEmbedding(parseModelList(embeddingModels));
-        vo.setReranker(parseModelList(rerankerModels));
-        vo.setFileProcessing(new ArrayList<>());
-        vo.setLlm(new ArrayList<>());
-        vo.setMultimodal(new ArrayList<>());
-        vo.setMultimodalEmbedding(new ArrayList<>());
-        return vo;
-    }
-
-    private static List<ModelRegistryVO.ModelOption> parseModelList(String raw) {
-        List<ModelRegistryVO.ModelOption> opts = new ArrayList<>();
-        if (raw == null || raw.isBlank()) return opts;
-        for (String part : raw.split(",")) {
-            String trimmed = part.trim();
-            if (trimmed.isEmpty()) continue;
-            String[] pair = trimmed.split("\\|", 2);
-            String value = pair[0].trim();
-            String label = pair.length > 1 ? pair[1].trim() : value;
-            opts.add(new ModelRegistryVO.ModelOption(value, label));
-        }
-        return opts;
     }
 }

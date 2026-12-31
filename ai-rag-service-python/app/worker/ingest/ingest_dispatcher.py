@@ -99,6 +99,21 @@ def _write_degraded_summary(record: _WriteRecord) -> dict:
 
 
 class IngestDispatcher:
+    @staticmethod
+    def _resolve_semantic_llm_config(payload: dict) -> tuple[str, str, str]:
+        """从任务 payload 读取 KB 级语义分块模型配置，返回 (apiUrl, model, apiKey)。
+
+        未启用或配置缺失时返回空三元组，ChunkService 自动降级为段落分块。
+        """
+        semantic_config = payload.get("semanticChunkConfig")
+        if not isinstance(semantic_config, dict) or not semantic_config.get("enabled"):
+            return "", "", ""
+        return (
+            semantic_config.get("apiUrl") or "",
+            semantic_config.get("model") or "",
+            semantic_config.get("apiKey") or "",
+        )
+
     def __init__(self) -> None:
         self._settings = load_settings()
         self._parser_service = ParserService()
@@ -121,20 +136,16 @@ class IngestDispatcher:
             api_key=self._settings.model_services.embedding_api_key,
             default_dim=self._settings.qdrant.vector_size,
         )
-        # 多模态 Embedding 客户端（图片向量化，与文本共享向量空间）
-        self._multimodal_embedding_client: MultimodalEmbeddingClient | None = None
-        if self._settings.pipeline.multimodal_embedding_model:
-            self._multimodal_embedding_client = MultimodalEmbeddingClient(
-                api_url=self._settings.pipeline.multimodal_embedding_api_url or "https://api.openai.com/v1/chat/completions",
-                model=self._settings.pipeline.multimodal_embedding_model,
-                timeout_ms=self._settings.model_services.embedding_timeout_ms,
-                api_key=self._settings.pipeline.multimodal_embedding_api_key,
-                default_dim=self._settings.qdrant.vector_size,
-            )
-            logger.info(
-                "【文档处理】多模态Embedding已启用 | model=%s",
-                self._settings.pipeline.multimodal_embedding_model,
-            )
+        # 多模态 Embedding 客户端（图片向量化，与文本共享向量空间）。
+        # 客户端只作占位构造，实际模型/端点/密钥逐任务从 payload.multimodalEmbeddingConfig 解析；
+        # 无任何环境变量兜底，未下发时链路按 runtime_config.multimodal_embedding_model 为空直接跳过。
+        self._multimodal_embedding_client = MultimodalEmbeddingClient(
+            api_url="",
+            model="",
+            timeout_ms=self._settings.model_services.embedding_timeout_ms,
+            api_key=None,
+            default_dim=self._settings.qdrant.vector_size,
+        )
         self._object_storage_client = ObjectStorageClient(
             endpoint=self._settings.object_storage.endpoint,
             bucket=self._settings.object_storage.bucket,
@@ -222,6 +233,98 @@ class IngestDispatcher:
             return content
         return f"{heading}\n{content}"
 
+    @staticmethod
+    def _embedding_text_digest(chunk: dict) -> str:
+        """实际 embedding 输入文本的摘要，用于 chunk 级增量的精确匹配。"""
+        return hashlib.sha256(
+            IngestDispatcher._embedding_text(chunk).encode("utf-8")
+        ).hexdigest()[:16]
+
+    def _should_use_chunk_incremental(
+        self,
+        payload: dict,
+        item_id: str | None,
+        version_suffix: str,
+        in_place_reindex: bool,
+        defer_effective: bool,
+    ) -> bool:
+        """chunk 级增量仅允许在版本链主路径生效，与排期/蓝绿/就地重建完全互斥。"""
+        explicit = payload.get("enableChunkIncremental")
+        if explicit is not None:
+            enabled = explicit is True
+        else:
+            enabled = bool(getattr(self._settings.pipeline, "enable_chunk_incremental", False))
+        if not enabled or not item_id:
+            return False
+        if version_suffix or in_place_reindex or defer_effective or payload.get("fromChunks"):
+            return False
+        return True
+
+    async def _embed_chunks_with_incremental(
+        self,
+        chunks: list[dict],
+        runtime_config,
+        trace_id: str,
+        item_id: str,
+    ) -> tuple[int, int, int]:
+        """复用上一生效版本向量，仅对新增/变化分块调用 embedding。
+
+        基线缺失、模型/配置指纹不匹配、向量维度不一致或任何异常，均整体回退全量。
+        """
+        try:
+            baseline = await self._qdrant_client.fetch_effective_vectors(
+                str(item_id),
+                embedding_model=runtime_config.embedding_model,
+                embedding_version=runtime_config.effective_config_version,
+            )
+            reused: dict[str, list[float]] = {}
+            pending: list[dict] = []
+            for chunk in chunks:
+                digest = chunk.get("embedding_text_digest")
+                if (chunk.get("chunk_type") != "image" and digest and digest in baseline
+                        and chunk.get("chunk_id")):
+                    reused[chunk["chunk_id"]] = baseline[digest]
+                else:
+                    pending.append(chunk)
+            if not reused:
+                raise RuntimeError("no reusable baseline vectors")
+            embeddings = []
+            if pending:
+                embeddings = await self._embedding_client.embed(
+                    [self._embedding_text(chunk) for chunk in pending],
+                    knowledge_base_config=runtime_config.model_dump(),
+                    trace_id=trace_id,
+                )
+                if len(embeddings) != len(pending):
+                    raise RuntimeError("embedding count mismatch")
+            expected_dim = len(embeddings[0]) if embeddings else len(next(iter(reused.values())))
+            if expected_dim <= 0 or any(len(v) != expected_dim for v in reused.values()):
+                raise RuntimeError("reused vector dimension mismatch")
+            for chunk, embedding in zip(pending, embeddings):
+                chunk["embedding"] = embedding
+            for chunk in chunks:
+                if chunk.get("chunk_id") in reused:
+                    chunk["embedding"] = reused[chunk["chunk_id"]]
+            logger.info(
+                "【文档处理】分块级增量Embedding | trace_id=%s | item_id=%s | 复用=%d | 重算=%d | 维度=%d",
+                trace_id, item_id, len(reused), len(pending), expected_dim,
+            )
+            return len(chunks), expected_dim, len(reused)
+        except Exception as exc:
+            logger.warning(
+                "【文档处理】分块级增量不可用，回退全量Embedding | item_id=%s | err=%s",
+                item_id, exc,
+            )
+            embeddings = await self._embedding_client.embed(
+                [self._embedding_text(chunk) for chunk in chunks],
+                knowledge_base_config=runtime_config.model_dump(),
+                trace_id=trace_id,
+            )
+            for chunk, embedding in zip(chunks, embeddings):
+                chunk["embedding"] = embedding
+            actual_dim = len(embeddings[0]) if embeddings else 0
+            return len(embeddings), actual_dim, 0
+
     async def _build_embedded_image_chunks(
         self,
         embedded_images: list[dict],
@@ -240,6 +343,10 @@ class IngestDispatcher:
         task_code: str,
         content_version: int = 1,
         team_id: int | None = None,
+        vision_config: dict | None = None,
+        enable_vlm: bool = False,
+        vlm_mode: str = "describe",
+        vlm_max_images: int = 20,
     ) -> list[dict]:
         """把 PDF/PPT 内嵌图片落盘到 MinIO，并生成 image chunk。
 
@@ -247,10 +354,28 @@ class IngestDispatcher:
         - 存稳定 object_key（images/{itemId}/p{page}_{idx}_{hash}.{ext}），幂等；
         - chunk 自带可检索文本（文档标题 + 页码 + 图注占位），保证未配多模态模型时
           也能被文本 query 命中；配了多模态模型时可用图片字节向量化（调用方处理）；
-        - 图片落盘/生成失败不阻断主文本链路，单张失败跳过。
+        - 可选 VLM 描述 / OCR 增强：默认关闭，开启且具备多模态模型配置时，对前 N 张
+          内嵌图片调用视觉模型，把描述或 OCR 文字并入 chunk_text 供文本检索命中；
+          单张失败回退图注，不阻断主文本链路。
         """
         if not embedded_images:
             return []
+        from app.worker.ingest.vision_ocr import (
+            DESCRIBE_PROMPT, OCR_PROMPT, call_vision, resolve_vision_config,
+        )
+
+        vision_cfg = resolve_vision_config(vision_config, self._settings.pipeline)
+        vlm_active = (
+            enable_vlm
+            and vision_cfg["enabled"]
+            and bool(vision_cfg["model"])
+            and bool(vision_cfg["api_url"])
+            and vlm_max_images > 0
+        )
+        is_ocr_mode = (vlm_mode or "describe").lower() == "ocr"
+        vlm_prompt = OCR_PROMPT if is_ocr_mode else DESCRIBE_PROMPT
+        vlm_max_tokens = 1024 if is_ocr_mode else 300
+        processed_vlm = 0
         image_chunks: list[dict] = []
         for idx, img in enumerate(embedded_images):
             try:
@@ -267,6 +392,27 @@ class IngestDispatcher:
 
                 caption = f"[文档内图片 第{page}页]"
                 chunk_text = f"{item_title or doc_title} {caption}"
+                if vlm_active and processed_vlm < vlm_max_images:
+                    processed_vlm += 1
+                    try:
+                        description = await call_vision(
+                            data,
+                            f"p{page}.{ext}",
+                            api_url=vision_cfg["api_url"],
+                            model=vision_cfg["model"],
+                            api_key=vision_cfg["api_key"],
+                            timeout=vision_cfg["timeout"],
+                            prompt=vlm_prompt,
+                            max_tokens=vlm_max_tokens,
+                            normalize_no_text=True,
+                        )
+                        if description:
+                            chunk_text = f"{chunk_text}\n{description[:800]}"
+                    except Exception as exc:
+                        logger.warning(
+                            "【文档处理】单张内嵌图片 VLM/OCR 失败，保留图注 | task_code=%s | page=%s | err=%s",
+                            task_code, page, exc,
+                        )
                 image_chunk = {
                     "item_id": item_id,
                     "kb_id": kb_id,
@@ -372,12 +518,12 @@ class IngestDispatcher:
         }
         raw_extra = {k: v for k, v in config_snapshot.items() if k not in _known_keys}
 
-        # 文本 Embedding 完整配置由 Java 从 kb_model 解析后随 payload 下发（不再读配置文件）。
+        # 文本 Embedding 完整配置由 Java 从 kb_model 解析后随 payload 下发（不再读配置文件/环境变量兜底）。
         embedding_config = payload.get("embeddingConfig") or {}
         embedding_model = (
             embedding_config.get("model")
             or config_snapshot.get("embeddingModel")
-            or self._settings.model_services.embedding_model
+            or ""
         )
         embedding_api_url = embedding_config.get("apiUrl") or None
         embedding_api_key = embedding_config.get("apiKey") or None
@@ -393,6 +539,18 @@ class IngestDispatcher:
         ext = embedding_config.get("extConfig") or {}
         if not isinstance(ext, dict):
             ext = {}
+
+        # 多模态 Embedding（图片向量化）：只认 Java 从 kb_model 解析后随 payload 下发的
+        # multimodalEmbeddingConfig；缺失或 enabled=false 即关闭，不再回退任何环境变量/快照旧字段。
+        mm_config = payload.get("multimodalEmbeddingConfig")
+        if isinstance(mm_config, dict) and bool(mm_config.get("enabled")) and bool(mm_config.get("model")):
+            mm_model = mm_config.get("model")
+            mm_api_url = mm_config.get("apiUrl")
+            mm_api_key = mm_config.get("apiKey")
+        else:
+            mm_model = None
+            mm_api_url = None
+            mm_api_key = None
 
         return KnowledgeBaseRuntimeConfig(
             effective_config_version=effective_version,
@@ -423,9 +581,9 @@ class IngestDispatcher:
             normalize_list_markers=config_snapshot.get("normalizeListMarkers", True),
             remove_duplicate_paragraphs=config_snapshot.get("removeDuplicateParagraphs", True),
             multimodal_model=config_snapshot.get("multimodalModel"),
-            multimodal_embedding_model=config_snapshot.get("multimodalEmbeddingModel"),
-            multimodal_embedding_api_url=config_snapshot.get("multimodalEmbeddingApiUrl"),
-            multimodal_embedding_api_key=config_snapshot.get("multimodalEmbeddingApiKey"),
+            multimodal_embedding_model=mm_model,
+            multimodal_embedding_api_url=mm_api_url,
+            multimodal_embedding_api_key=mm_api_key,
             enable_graph=bool(config_snapshot.get("enableGraph", False)),
             raw_extra=raw_extra,
         )
@@ -536,7 +694,23 @@ class IngestDispatcher:
         mysql_client: object | None,
         version_suffix: str = "",
     ) -> _WriteRecord:
-        """先写 Qdrant 再写 OpenSearch，任一路失败回滚另一路 + 写补偿记录。"""
+        """先写 Qdrant 再写 OpenSearch，任一路失败回滚另一路 + 写补偿记录。
+
+        大文档（最多 5000 块）按 100 块分批双写，避免单次索引请求体过大或超时；
+        每批内部仍保持「Qdrant → OpenSearch → 失败回滚」语义，chunk_id 稳定故重试幂等。
+        """
+        if len(chunks) > 100:
+            merged = _WriteRecord()
+            for start in range(0, len(chunks), 100):
+                part = await self._protected_dual_write(
+                    chunks[start:start + 100], item_id, kb_id, task_code, mysql_client,
+                    version_suffix=version_suffix,
+                )
+                merged.qdrant_chunk_ids.extend(part.qdrant_chunk_ids)
+                merged.opensearch_chunk_ids.extend(part.opensearch_chunk_ids)
+                merged.qdrant_degraded = merged.qdrant_degraded or part.qdrant_degraded
+                merged.opensearch_degraded = merged.opensearch_degraded or part.opensearch_degraded
+            return merged
         chunk_ids = [chunk.get("chunk_id", "") for chunk in chunks]
         record = _WriteRecord()
 
@@ -694,31 +868,66 @@ class IngestDispatcher:
         parse_mode = ParserService.fix_parse_mode(parse_mode, object_key)
 
         # ===== 第1步: 下载文件 =====
+        # 二进制大文件（如一两百兆 PDF）流式落临时文件，避免整份字节常驻 worker 内存。
         file_bytes: bytes | None = None
+        file_path = None
         if not raw_text and object_key:
             logger.info("【文档处理】→ 第1步: 下载文件 | task_code=%s | object_key=%s", task_code, object_key)
             await report("download", "running", 10)
             if ParserService.is_binary_mode(parse_mode):
-                file_bytes = await self._object_storage_client.load_bytes(object_key)
-                logger.info("【文档处理】下载完成（二进制）| task_code=%s | 大小=%d bytes", task_code, len(file_bytes))
+                ext = "." + object_key.rsplit(".", 1)[-1].lower() if "." in object_key else ".bin"
+                file_path = await self._object_storage_client.load_file(object_key, suffix=ext[:16])
+                size = file_path.stat().st_size
+                logger.info("【文档处理】下载完成（二进制临时文件）| task_code=%s | 大小=%d bytes | path=%s",
+                            task_code, size, file_path)
             else:
                 raw_text = await self._object_storage_client.load_text(object_key)
                 logger.info("【文档处理】下载完成（文本）| task_code=%s | 长度=%d chars", task_code, len(raw_text))
-            await report("download", "success", 100, {"bytes": len(file_bytes) if file_bytes else len(raw_text or "")})
+            await report("download", "success", 100, {
+                "bytes": (file_path.stat().st_size if file_path else (len(file_bytes) if file_bytes else len(raw_text or "")))
+            })
         else:
             await report("download", "skipped", 100)
 
-        # 重复文件检查
+        # 解析侧第二道大小闸：与 Java 上传上限保持同口径（默认 300MB），
+        # 直接调 Python 内部任务或手工改配置时防止超大文件打爆 worker。
+        max_parse_mb = getattr(self._settings.pipeline, "parse_max_file_size_mb", 300) or 300
+        downloaded_bytes = (
+            file_path.stat().st_size if file_path is not None
+            else (len(file_bytes) if file_bytes else len((raw_text or "").encode("utf-8")))
+        )
+        if downloaded_bytes > max_parse_mb * 1024 * 1024:
+            if file_path is not None:
+                file_path.unlink(missing_ok=True)
+            raise ValueError(
+                f"FILE_TOO_LARGE: file size {downloaded_bytes} bytes exceeds parse limit {max_parse_mb} MB"
+            )
+
+        # 重复文件检查（大文件流式计算 SHA256，不整份读入内存）
         if kb_id and mysql_client:
-            content_bytes = file_bytes if file_bytes else (raw_text.encode("utf-8") if raw_text else b"")
-            if content_bytes:
-                file_hash = hashlib.sha256(content_bytes).hexdigest()
+            file_hash = None
+            try:
+                if file_path is not None:
+                    digest = hashlib.sha256()
+                    with file_path.open("rb") as fp:
+                        for chunk in iter(lambda: fp.read(1024 * 1024), b""):
+                            digest.update(chunk)
+                    file_hash = digest.hexdigest()
+                elif file_bytes:
+                    file_hash = hashlib.sha256(file_bytes).hexdigest()
+                elif raw_text:
+                    file_hash = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
+            except Exception as exc:
+                logger.warning("【文档处理】重复文件哈希计算失败，跳过查重 | task_code=%s | err=%s", task_code, exc)
+            if file_hash:
                 dup_item_id = await mysql_client.check_duplicate_by_hash(kb_id, file_hash)
                 if dup_item_id:
                     logger.info(
                         "【文档处理】检测到重复文件，跳过处理 | task_code=%s | 重复item_id=%s | hash=%.16s...",
                         task_code, dup_item_id, file_hash,
                     )
+                    if file_path is not None:
+                        file_path.unlink(missing_ok=True)
                     return {
                         "taskCode": task_code,
                         "taskType": task.get("task_type"),
@@ -743,19 +952,43 @@ class IngestDispatcher:
                     "【文档处理】注入多模态配置 | task_code=%s | parse_mode=%s | enabled=%s",
                     task_code, parse_mode, multimodal_config.get("enabled", False),
                 )
+        # 音频 ASR：KB 页面开关 + asr 模型，经 payload.asrConfig 下发（覆盖部署级 env 默认）
+        asr_config = payload.get("asrConfig")
+        if isinstance(asr_config, dict) and ParserService.is_audio_mode(parse_mode):
+            self._parser_service.apply_asr_overrides(asr_config)
+            logger.info(
+                "【文档处理】注入ASR配置 | task_code=%s | parse_mode=%s | enabled=%s",
+                task_code, parse_mode, asr_config.get("enabled", False),
+            )
 
         logger.info(
             "【文档处理】→ 第2步: 文档解析 | task_code=%s | parse_mode=%s | 文件=%s",
             task_code, parse_mode, filename,
         )
         await report("parse", "running", 10)
-        if file_bytes and ParserService.is_binary_mode(parse_mode):
-            parsed = await self._parser_service.parse_bytes(file_bytes, parse_mode=parse_mode, filename=filename)
-        elif raw_text:
-            parsed = await self._parser_service.parse_text(raw_text, parse_mode=parse_mode, filename=filename)
-        else:
-            logger.warning("【文档处理】无可用内容，使用空文档 | task_code=%s", task_code)
-            parsed = {"title": filename or "Empty Document", "raw_text": "", "sections": []}
+        try:
+            if file_path is not None and ParserService.is_binary_mode(parse_mode):
+                parsed = await self._parser_service.parse_source(
+                    file_path, parse_mode=parse_mode, filename=filename,
+                )
+            elif file_bytes and ParserService.is_binary_mode(parse_mode):
+                parsed = await self._parser_service.parse_source(
+                    file_bytes, parse_mode=parse_mode, filename=filename,
+                )
+            elif raw_text:
+                parsed = await self._parser_service.parse_text(raw_text, parse_mode=parse_mode, filename=filename)
+            else:
+                logger.warning("【文档处理】无可用内容，使用空文档 | task_code=%s", task_code)
+                parsed = {"title": filename or "Empty Document", "raw_text": "", "sections": []}
+        finally:
+            # 临时文件仅在解析阶段需要；小图片多模态嵌入回读一次字节，其余场景不保留大字节。
+            if file_path is not None:
+                try:
+                    if parse_mode == "mixed" and file_path.stat().st_size <= 20 * 1024 * 1024:
+                        file_bytes = file_path.read_bytes()
+                finally:
+                    file_path.unlink(missing_ok=True)
+                    file_path = None
 
         if payload.get("title"):
             parsed["title"] = payload["title"]
@@ -823,6 +1056,9 @@ class IngestDispatcher:
         )
         await report("chunk", "running", 10)
         file_ext = os.path.splitext(filename)[1].lower() if filename else ""
+        # 语义分块模型来自 KB 级配置（payload.semanticChunkConfig，Java 解析 kb_model 后下发）；
+        # 未启用/未配置时 endpoint 为空，ChunkService 自动降级为段落分块。
+        semantic_llm_endpoint, semantic_llm_model, semantic_llm_api_key = self._resolve_semantic_llm_config(payload)
         chunks = await self._chunk_service.chunk_text(
             cleaned,
             chunk_strategy=runtime_config.chunk_strategy,
@@ -834,9 +1070,10 @@ class IngestDispatcher:
             title_priority_enabled=runtime_config.title_priority_enabled,
             file_ext=file_ext,
             file_name=filename,
-            llm_endpoint=self._settings.model_services.llm_api_url,
-            llm_model=self._settings.model_services.llm_model,
-            llm_api_key=self._settings.model_services.llm_api_key or "",
+            # 语义分块 LLM 只认任务 payload 下发的模型配置，不回退配置文件/占位模型
+            llm_endpoint=semantic_llm_endpoint or "",
+            llm_model=semantic_llm_model or "",
+            llm_api_key=semantic_llm_api_key or "",
             source_page_backfill=runtime_config.source_page_backfill_enabled,
         )
         logger.info("【文档处理】分块完成 | task_code=%s | 块数=%d", task_code, len(chunks))
@@ -890,6 +1127,7 @@ class IngestDispatcher:
             chunk["total_chunks_in_doc"] = total_chunks
             chunk["embedding_model"] = runtime_config.embedding_model
             chunk["embedding_version"] = runtime_config.effective_config_version
+            chunk["embedding_text_digest"] = self._embedding_text_digest(chunk)
             chunk["version_no"] = content_version
             # 新写入的版本默认即为生效版本；旧版本在写库前由 deactivate 流程标记 0。
             # 排期版本（deferEffective）写 is_effective=0，到点由 ROLLBACK 翻转任务切成 1。
@@ -913,6 +1151,16 @@ class IngestDispatcher:
         embedded_images = (parsed or {}).get("embedded_images") or []
         if embedded_images:
             try:
+                enable_vlm = payload.get("enableEmbeddedImageVlm")
+                if enable_vlm is None:
+                    enable_vlm = self._settings.pipeline.enable_embedded_image_vlm
+                vlm_mode = (
+                    payload.get("embeddedImageVlmMode")
+                    or self._settings.pipeline.embedded_image_vlm_mode
+                )
+                vlm_max_images = payload.get("embeddedImageVlmMaxImages")
+                if vlm_max_images is None:
+                    vlm_max_images = self._settings.pipeline.embedded_image_vlm_max_images
                 image_chunks = await self._build_embedded_image_chunks(
                     embedded_images,
                     item_id=item_id, kb_id=kb_id, file_id=file_id,
@@ -922,6 +1170,10 @@ class IngestDispatcher:
                     knowledge_type=knowledge_type, item_ext_attrs=item_ext_attrs,
                     task_code=task_code, content_version=content_version,
                     team_id=team_id,
+                    vision_config=payload.get("multimodalConfig"),
+                    enable_vlm=bool(enable_vlm),
+                    vlm_mode=vlm_mode,
+                    vlm_max_images=int(vlm_max_images),
                 )
                 # 稳定 chunk_id：基于 item + 版本 + 序号 + 标题/正文 hash
                 base_no = len(chunks)
@@ -972,10 +1224,7 @@ class IngestDispatcher:
 
         # ===== 第5步: Embedding 向量化 =====
         # 多模态 Embedding：图片文件使用 qwen3-vl-embedding 统一向量空间
-        multimodal_embedding_model = (
-            runtime_config.multimodal_embedding_model
-            or self._settings.pipeline.multimodal_embedding_model
-        )
+        multimodal_embedding_model = runtime_config.multimodal_embedding_model
         is_image_file = parse_mode == "mixed" and file_bytes is not None
         use_multimodal = (
             is_image_file
@@ -991,15 +1240,6 @@ class IngestDispatcher:
             await report("embed", "running", 10)
             # 构建 multimodal runtime config 传给客户端
             multimodal_runtime_config = runtime_config.model_dump()
-            multimodal_runtime_config["multimodal_embedding_model"] = multimodal_embedding_model
-            multimodal_runtime_config["multimodal_embedding_api_url"] = (
-                runtime_config.multimodal_embedding_api_url
-                or self._settings.pipeline.multimodal_embedding_api_url
-            )
-            multimodal_runtime_config["multimodal_embedding_api_key"] = (
-                runtime_config.multimodal_embedding_api_key
-                or self._settings.pipeline.multimodal_embedding_api_key
-            )
 
             # 为图片创建 image chunk（chunk_type="image"）
             image_chunk = {
@@ -1073,6 +1313,7 @@ class IngestDispatcher:
                 len(text_embeddings[0]) if text_embeddings and text_embeddings[0] else 0
             )
             total_vectors = len(image_embeddings) + len(text_embeddings)
+            reused_vectors = 0
             logger.info(
                 "【文档处理】多模态Embedding完成 | task_code=%s | 图片向量=%d | 文本向量=%d | 维度=%d",
                 task_code, len(image_embeddings), len(text_embeddings), actual_dim,
@@ -1083,20 +1324,32 @@ class IngestDispatcher:
                 task_code, len(chunks), runtime_config.embedding_model,
             )
             await report("embed", "running", 10)
-            embeddings = await self._embedding_client.embed(
-                [self._embedding_text(chunk) for chunk in chunks],
-                knowledge_base_config=runtime_config.model_dump(),
-                trace_id=trace_id,
+            use_incremental = self._should_use_chunk_incremental(
+                payload, item_id, version_suffix, in_place_reindex, defer_effective,
             )
-            for chunk, embedding in zip(chunks, embeddings):
-                chunk["embedding"] = embedding
-            actual_dim = len(embeddings[0]) if embeddings else 0
-            total_vectors = len(embeddings)
+            reused_vectors = 0
+            if use_incremental:
+                total_vectors, actual_dim, reused_vectors = await self._embed_chunks_with_incremental(
+                    chunks, runtime_config, trace_id, str(item_id),
+                )
+            else:
+                embeddings = await self._embedding_client.embed(
+                    [self._embedding_text(chunk) for chunk in chunks],
+                    knowledge_base_config=runtime_config.model_dump(),
+                    trace_id=trace_id,
+                )
+                for chunk, embedding in zip(chunks, embeddings):
+                    chunk["embedding"] = embedding
+                actual_dim = len(embeddings[0]) if embeddings else 0
+                total_vectors = len(embeddings)
         logger.info(
-            "【文档处理】Embedding完成 | task_code=%s | 向量数=%d | 维度=%d",
-            task_code, total_vectors, actual_dim,
+            "【文档处理】Embedding完成 | task_code=%s | 向量数=%d | 维度=%d | 复用=%d",
+            task_code, total_vectors, actual_dim, reused_vectors,
         )
-        await report("embed", "success", 100, {"vectors": total_vectors, "dimension": actual_dim})
+        embed_metrics = {"vectors": total_vectors, "dimension": actual_dim}
+        if reused_vectors:
+            embed_metrics["reusedVectors"] = reused_vectors
+        await report("embed", "success", 100, embed_metrics)
 
         # 内嵌图片可选多模态向量：配了多模态 Embedding 模型时，用图片字节替换文本向量；
         # 未配模型时保留上面的文本向量（用图注/标题召回）。用户配完模型即可自动生效，无需改代码。
@@ -1104,22 +1357,11 @@ class IngestDispatcher:
             c for c in chunks
             if c.get("chunk_type") == "image" and c.get("_image_bytes")
         ]
-        if embedded_image_chunks and self._multimodal_embedding_client is not None:
+        if (embedded_image_chunks and self._multimodal_embedding_client is not None
+                and runtime_config.multimodal_embedding_model):
             try:
-                mm_model = (
-                    runtime_config.multimodal_embedding_model
-                    or self._settings.pipeline.multimodal_embedding_model
-                )
+                mm_model = runtime_config.multimodal_embedding_model
                 mm_cfg = runtime_config.model_dump()
-                mm_cfg["multimodal_embedding_model"] = mm_model
-                mm_cfg["multimodal_embedding_api_url"] = (
-                    runtime_config.multimodal_embedding_api_url
-                    or self._settings.pipeline.multimodal_embedding_api_url
-                )
-                mm_cfg["multimodal_embedding_api_key"] = (
-                    runtime_config.multimodal_embedding_api_key
-                    or self._settings.pipeline.multimodal_embedding_api_key
-                )
                 img_vectors = await self._multimodal_embedding_client.embed_images(
                     [c["_image_bytes"] for c in embedded_image_chunks],
                     knowledge_base_config=mm_cfg,
@@ -1599,13 +1841,19 @@ class IngestDispatcher:
         result["fastPath"] = False
         return result
 
-    def _resolve_embed_batch_size(self) -> int:
-        """读取 embedding 批大小；配置缺失或异常时回退 32（测试用 __new__ 构造的场景）。"""
+    async def _resolve_embed_batch_size(self) -> int:
+        """读取当前 embedding 批大小：页面动态配置 embedding.batch-size（1~256）优先，缺省/异常回退 16。"""
+        default = 16
         try:
-            configured = self._settings.model_services.embedding_batch_size
-            return max(1, int(configured or 32))
+            default = int(self._settings.model_services.embedding_batch_size or 16)
         except Exception:
-            return 32
+            default = 16
+        try:
+            from app.core.runtime_config import resolve_embedding_batch_size
+
+            return await resolve_embedding_batch_size(default)
+        except Exception:
+            return max(1, min(default or 16, 256))
 
     async def _persist_checkpoint(
         self,
@@ -1726,10 +1974,7 @@ class IngestDispatcher:
 
         # Embedding — 支持多模态：若存在图片分块且多模态 Embedding 可用，统一使用多模态客户端
         has_image_chunks = any(c.get("chunk_type") == "image" for c in to_embed)
-        multimodal_embedding_model = (
-            runtime_config.multimodal_embedding_model
-            or self._settings.pipeline.multimodal_embedding_model
-        )
+        multimodal_embedding_model = runtime_config.multimodal_embedding_model
         use_multimodal = (
             has_image_chunks
             and self._multimodal_embedding_client is not None
@@ -1749,19 +1994,26 @@ class IngestDispatcher:
             image_chunks = [c for c in to_embed if c.get("chunk_type") == "image"]
             text_chunks = [c for c in to_embed if c.get("chunk_type") != "image"]
 
-            # 图片块：尝试获取文件字节用于多模态向量化
+            # 图片块：流式下载到临时文件；过大文件不整份读入堆，回退文本向量化
             if image_chunks and item_meta and item_meta.get("object_key"):
+                tmp_path = None
                 try:
-                    file_bytes_list = await self._object_storage_client.download_bytes(
-                        item_meta["object_key"]
-                    )
-                    file_bytes = file_bytes_list if isinstance(file_bytes_list, bytes) else None
+                    tmp_path = await self._object_storage_client.load_file(item_meta["object_key"])
+                    file_bytes = tmp_path.read_bytes() if tmp_path.stat().st_size <= 20 * 1024 * 1024 else None
+                    if file_bytes is None:
+                        logger.info(
+                            "【Re-embed】原文件超过 20MB，图片块回退文本向量化 | task_code=%s | object_key=%s",
+                            task_code, item_meta["object_key"],
+                        )
                 except Exception:
                     logger.warning(
                         "【Re-embed】无法获取图片文件字节，图片块回退到文本向量化 | task_code=%s | object_key=%s",
                         task_code, item_meta.get("object_key"),
                     )
                     file_bytes = None
+                finally:
+                    if tmp_path is not None:
+                        tmp_path.unlink(missing_ok=True)
 
                 if file_bytes:
                     image_embeddings = await self._multimodal_embedding_client.embed_images(
@@ -1845,7 +2097,7 @@ class IngestDispatcher:
 
         # 双写 Qdrant + OpenSearch — 分批写入，每批成功后持久化 checkpoint，
         # 失败重试时从断点继续，避免大文档全量重嵌入（§20.2-2 断点续跑）。
-        batch_size = self._resolve_embed_batch_size()
+        batch_size = await self._resolve_embed_batch_size()
         merged_record = _WriteRecord()
         done_chunk_nos = list(done_nos)
         for batch_start in range(0, len(to_embed), batch_size):

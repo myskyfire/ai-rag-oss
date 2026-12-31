@@ -133,7 +133,7 @@ public class AlternativeInquiryHandler implements QuestionHandler {
             + "1. 通过 `ragListKbs` 查询已有知识库\n"
             + "2. 向现有知识库中写入知识对象（`ragCreateTextItem` 已支持）\n\n"
             + "### 示例 — HTTP 创建知识库\n"
-            + "```\nPOST /rag/kbs\nAuthorization: Bearer aiops:zhangsan:2\nContent-Type: application/json\n\n"
+            + "```\nPOST /rag/kbs\nAuthorization: Bearer sk-rag-xxxxxxxx\nContent-Type: application/json\n\n"
             + "{\"name\": \"AI-OPS 知识库\", \"code\": \"aiops_kb\", \"description\": \"...\"}\n```",
             "medium",
             List.of("usage_guide", "feature_request")),

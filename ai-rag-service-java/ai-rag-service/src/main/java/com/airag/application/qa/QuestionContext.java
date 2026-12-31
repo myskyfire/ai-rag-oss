@@ -128,7 +128,7 @@ public class QuestionContext {
     }
 
     public static class CapabilityMatch {
-        /** full_match/partial_match/combinable/gap/not_applicable */
+        /** full_match/partial_match/combinable/gap/not_applicable/rejected（rejected=安全护栏拒绝） */
         private String level;
         private List<String> matchedFeatures;
         private String gapDescription;

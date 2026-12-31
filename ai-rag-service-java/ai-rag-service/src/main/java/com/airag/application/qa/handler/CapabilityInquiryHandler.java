@@ -118,9 +118,10 @@ public class CapabilityInquiryHandler implements QuestionHandler {
 
         // ── 权限 ──
         cap("权限|鉴权|auth|登录|SSO|token|白名单", "full_match", "鉴权与权限",
-            "支持两种鉴权方式：本地账号登录（Sa-Token 会话）、Bearer Token（跨系统映射）。"
-            + "通过 SsoSyncFilter 统一桥接。支持知识库/知识对象/FAQ 三级权限校验。"
-            + "Bearer Token 格式：Authorization: Bearer <systemId>:<externalUserId>:<internalUserId>",
+            "支持本地账号登录（Sa-Token 会话）、团队级 API Key（sk-rag- 前缀）与 HS256 JWT 服务 Token 三种凭证；"
+            + "跨系统请求由 CrossSystemAuthInterceptor 统一校验并注入身份，旧三段式简单 Token 已移除。"
+            + "支持知识库/知识对象/FAQ 三级权限校验。"
+            + "Bearer Token 格式：Authorization: Bearer sk-rag-xxx 或 Authorization: Bearer <HS256 JWT>",
             "跨系统身份传递与权限隔离设计方案.md", "§2 Token 格式"),
 
         // ── 数据同步 ──

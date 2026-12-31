@@ -62,28 +62,16 @@ public class QaProcessScheduler {
     /**
      * 归档过期问题。
      *
-     * <p>每 10 分钟执行一次，将 replied 目录中超过 TTL 的问题归档到 archive/。</p>
+     * <p>每 10 分钟执行一次，按 {@code rag.qa.question-ttl-days}（默认 30 天）判断
+     * pending/replied 中超过存活期的问题并归档到 archive/；未过期问题保持原状。</p>
      */
     @Scheduled(fixedDelay = 600_000, initialDelay = 300_000)
     public void archiveExpiredQuestions() {
         try {
-            var repliedList = queueService.listReplied();
-            if (repliedList.isEmpty()) {
-                return;
-            }
-
-            int archived = 0;
-            for (var ctx : repliedList) {
-                try {
-                    queueService.archive(ctx.getQuestionId());
-                    archived++;
-                } catch (Exception e) {
-                    log.warn("QaProcessScheduler: failed to archive question {}", ctx.getQuestionId(), e);
-                }
-            }
-
+            int archived = queueService.archiveExpiredQuestions();
             if (archived > 0) {
-                log.info("QaProcessScheduler: archived {} replied questions", archived);
+                log.info("QaProcessScheduler: archived {} expired questions (ttlDays={})",
+                        archived, properties.getQuestionTtlDays());
             }
         } catch (Exception e) {
             log.error("QaProcessScheduler: failed to archive expired questions", e);

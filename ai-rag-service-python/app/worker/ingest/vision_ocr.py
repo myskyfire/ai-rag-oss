@@ -83,24 +83,19 @@ def normalize_chat_url(api_url: str) -> str:
 
 def resolve_vision_config(
     task_cfg: dict | None,
-    base_config: Any,
+    base_config: Any = None,
 ) -> dict:
-    """合并任务级覆盖与全局配置，任务级优先。
+    """只从任务级配置（Java 从 KB 所选多模态模型解析下发的 multimodalConfig）解析视觉模型参数。
 
+    不再合并/回退任何环境变量或全局 PipelineSettings 配置；base_config 参数仅为兼容旧调用签名保留。
     返回 {enabled, model, api_url, api_key, timeout}。
     """
     task_cfg = task_cfg or {}
-    def pick(key: str, global_name: str, default: Any = None) -> Any:
-        if key in task_cfg:
-            return task_cfg.get(key)
-        return getattr(base_config, global_name, default) if base_config is not None else default
-
-    # 兼容全局配置里的 camelCase（任务 payload）与 snake_case（AppSettings）
-    enabled = pick("enabled", "enable_multimodal", False)
-    model = pick("model", "multimodal_model", None) or pick("model", "model", None)
-    api_url = pick("apiUrl", "multimodal_api_url", None) or pick("api_url", "multimodal_api_url", None)
-    api_key = pick("apiKey", "multimodal_api_key", None) or pick("api_key", "multimodal_api_key", None)
-    timeout = pick("multimodal_timeout", "multimodal_timeout", 30.0)
+    enabled = task_cfg.get("enabled", False)
+    model = task_cfg.get("model")
+    api_url = task_cfg.get("apiUrl") or task_cfg.get("api_url")
+    api_key = task_cfg.get("apiKey") or task_cfg.get("api_key")
+    timeout = task_cfg.get("multimodal_timeout") or task_cfg.get("timeout") or 30.0
     return {
         "enabled": bool(enabled),
         "model": model,

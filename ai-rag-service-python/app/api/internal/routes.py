@@ -348,6 +348,8 @@ async def hyde(request: HydeRequest) -> HydeResponse:
     if llm_cfg is None:
         logger.info("【HyDE】LLM 未配置(未传 model_params)，跳过 | trace_id=%s", request.trace_id)
         return HydeResponse(hypothetical_doc="")
+    # 假设文档上限 200 字，默认 64 tokens 会截断中文；至少留 256 tokens。
+    llm_cfg["max_tokens"] = max(int(llm_cfg.get("max_tokens") or 0), 256)
 
     prompt = (
         "请根据下面的问题，写一段简短、信息密集的假设答案文档（类似知识库中的一段说明）。"
@@ -1321,8 +1323,10 @@ async def relationship_expand(request: RelationshipExpandRequest) -> Relationshi
 
 @router.post("/reconcile/single", response_model=ReplicaCountResponse)
 async def reconcile_single(request: ReplicaCountRequest) -> ReplicaCountResponse:
-    """查询单个 item 在 MySQL / OpenSearch / Qdrant 三方中的 chunk/doc 数量。
-    供 Java 一致性巡检调度器调用，做实打实的计数对比。
+    """对比单个 item 在 MySQL / OpenSearch / 向量库三方的副本一致性。
+
+    先做计数对比，再做 chunk_id 集合级对比（同数不同块也能发现）；
+    集合列举不可用（内存降级/超上限/异常）时自动回退为仅计数对比。
     """
     from app.infra.mysql_client import MySQLClient
     from app.infra.storage import OpenSearchClient
@@ -1350,25 +1354,44 @@ async def reconcile_single(request: ReplicaCountRequest) -> ReplicaCountResponse
         enabled=settings.search.enabled,
     )
     qdrant = create_vector_store(settings)
-    item_id = request.item_id
 
-    # MySQL side
+    return await _reconcile_one_item(request.item_id, mysql, opensearch, qdrant)
+
+
+async def _reconcile_one_item(item_id: str, mysql, opensearch, qdrant) -> ReplicaCountResponse:
+    """单个 item 的三端副本一致性检查：计数对比 + chunk_id 集合级对比。"""
+    from app.core.replica_diff import diff_replica_sets
+
     mysql_count = await mysql.count_active_chunks(item_id)
-    logger.info("【一致性巡检】MySQL | item_id=%s | chunks=%d", item_id, mysql_count)
-
-    # OpenSearch side
     es_count = await opensearch.count_docs_by_item(item_id)
-    logger.info("【一致性巡检】OpenSearch | item_id=%s | docs=%d", item_id, es_count)
-
-    # Qdrant side
     qdrant_count = await qdrant.count_points_by_item(item_id)
-    logger.info("【一致性巡检】Qdrant | item_id=%s | points=%d", item_id, qdrant_count)
+    counts_consistent = mysql_count == es_count == qdrant_count
 
-    consistent = mysql_count == es_count == qdrant_count
+    set_diff = {
+        "set_comparable": False,
+        "consistent": True,
+        "missing_in_es": [],
+        "extra_in_es": [],
+        "missing_in_vector": [],
+        "extra_in_vector": [],
+    }
+    try:
+        mysql_ids = await mysql.list_active_chunk_ids(item_id)
+        es_ids = await opensearch.list_chunk_ids_by_item(item_id)
+        vector_ids = await qdrant.list_chunk_ids_by_item(item_id)
+        if mysql_ids is not None and es_ids is not None and vector_ids is not None:
+            set_diff = diff_replica_sets(mysql_ids, es_ids, vector_ids)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("【一致性巡检】集合级对比失败，回退计数结论 | item_id=%s | error=%s", item_id, exc)
+
+    consistent = counts_consistent and set_diff["consistent"]
     if not consistent:
         logger.warning(
-            "【一致性巡检】不一致 | item_id=%s | MySQL=%d ES=%d Qdrant=%d",
-            item_id, mysql_count, es_count, qdrant_count,
+            "【一致性巡检】不一致 | item_id=%s | MySQL=%d ES=%d Qdrant=%d | 集合级=%s | "
+            "缺ES=%s | 多ES=%s | 缺向量=%s | 多向量=%s",
+            item_id, mysql_count, es_count, qdrant_count, set_diff["set_comparable"],
+            set_diff["missing_in_es"], set_diff["extra_in_es"],
+            set_diff["missing_in_vector"], set_diff["extra_in_vector"],
         )
 
     return ReplicaCountResponse(
@@ -1377,6 +1400,11 @@ async def reconcile_single(request: ReplicaCountRequest) -> ReplicaCountResponse
         opensearch_docs=es_count,
         qdrant_points=qdrant_count,
         consistent=consistent,
+        set_level_checked=bool(set_diff["set_comparable"]),
+        missing_in_es=set_diff["missing_in_es"],
+        extra_in_es=set_diff["extra_in_es"],
+        missing_in_vector=set_diff["missing_in_vector"],
+        extra_in_vector=set_diff["extra_in_vector"],
     )
 
 
@@ -1417,26 +1445,22 @@ async def reconcile_batch(request: ReconcileRequest) -> ReconcileResponse:
     inconsistent_count = 0
 
     for item_id in request.item_ids:
-        mysql_count = await mysql.count_active_chunks(item_id)
-        es_count = await opensearch.count_docs_by_item(item_id)
-        qdrant_count = await qdrant.count_points_by_item(item_id)
-        consistent = mysql_count == es_count == qdrant_count
-
-        if consistent:
+        result = await _reconcile_one_item(item_id, mysql, opensearch, qdrant)
+        if result.consistent:
             consistent_count += 1
         else:
             inconsistent_count += 1
-            logger.warning(
-                "【一致性巡检】不一致 | item_id=%s | MySQL=%d ES=%d Qdrant=%d",
-                item_id, mysql_count, es_count, qdrant_count,
-            )
-
         items.append(ReconcileResultItem(
             item_id=item_id,
-            mysql_chunks=mysql_count,
-            opensearch_docs=es_count,
-            qdrant_points=qdrant_count,
-            consistent=consistent,
+            mysql_chunks=result.mysql_chunks,
+            opensearch_docs=result.opensearch_docs,
+            qdrant_points=result.qdrant_points,
+            consistent=result.consistent,
+            set_level_checked=result.set_level_checked,
+            missing_in_es=result.missing_in_es,
+            extra_in_es=result.extra_in_es,
+            missing_in_vector=result.missing_in_vector,
+            extra_in_vector=result.extra_in_vector,
         ))
 
     logger.info(

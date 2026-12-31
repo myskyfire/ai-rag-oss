@@ -2,10 +2,12 @@ package com.airag.application.item;
 
 import cn.hutool.core.util.IdUtil;
 import cn.hutool.crypto.digest.DigestUtil;
+import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import com.airag.common.constant.ErrorCodes;
 import com.airag.common.exception.BizException;
 import com.airag.domain.item.dto.CreateKnowledgeItemCommand;
+import com.airag.domain.item.service.KnowledgeItemDomainService;
 import com.airag.domain.item.service.SafeUrlFetcher;
 import com.airag.domain.item.vo.AsyncOperationResultVO;
 import com.airag.domain.item.vo.ImportPreviewVO;
@@ -37,16 +39,19 @@ public class ImportPreviewUseCase {
     private final KnowledgeBaseRepository knowledgeBaseRepository;
     private final PythonServiceGateway pythonServiceGateway;
     private final KnowledgeItemWriteUseCase knowledgeItemWriteUseCase;
+    private final KnowledgeItemDomainService knowledgeItemDomainService;
     private final SafeUrlFetcher safeUrlFetcher = new SafeUrlFetcher();
 
     public ImportPreviewUseCase(ImportPreviewRepository previewRepository,
                                 KnowledgeBaseRepository knowledgeBaseRepository,
                                 PythonServiceGateway pythonServiceGateway,
-                                KnowledgeItemWriteUseCase knowledgeItemWriteUseCase) {
+                                KnowledgeItemWriteUseCase knowledgeItemWriteUseCase,
+                                KnowledgeItemDomainService knowledgeItemDomainService) {
         this.previewRepository = previewRepository;
         this.knowledgeBaseRepository = knowledgeBaseRepository;
         this.pythonServiceGateway = pythonServiceGateway;
         this.knowledgeItemWriteUseCase = knowledgeItemWriteUseCase;
+        this.knowledgeItemDomainService = knowledgeItemDomainService;
     }
 
     /**
@@ -112,7 +117,19 @@ public class ImportPreviewUseCase {
             if (rawBytes != null) {
                 payload.put("raw_bytes_base64", Base64.getEncoder().encodeToString(rawBytes));
             }
-            payload.put("runtime_config", parseConfig(command.getConfigSnapshotJson()));
+            Map<String, Object> runtimeConfig = parseConfig(command.getConfigSnapshotJson());
+            String kbConfigSnapshot = knowledgeBaseRepository.getConfigSnapshot(command.getKbId());
+            // 语义分块模型配置来自 KB 级 ext_attrs，与正式入库保持同一解析链路
+            JSONObject semanticChunkConfig = knowledgeItemDomainService.resolveSemanticChunkConfig(kbConfigSnapshot);
+            if (semanticChunkConfig != null && !semanticChunkConfig.isEmpty()) {
+                runtimeConfig.put("semanticChunkConfig", semanticChunkConfig);
+            }
+            // 音频 ASR 配置同理，保证预览与正式入库使用同一 ASR 模型
+            JSONObject asrConfig = knowledgeItemDomainService.resolveAsrConfig(kbConfigSnapshot);
+            if (asrConfig != null && !asrConfig.isEmpty()) {
+                runtimeConfig.put("asrConfig", asrConfig);
+            }
+            payload.put("runtime_config", runtimeConfig);
 
             Map<String, Object> response = pythonServiceGateway.previewImport(payload);
             boolean accepted = Boolean.TRUE.equals(response.get("accepted"));

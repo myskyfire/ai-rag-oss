@@ -76,6 +76,21 @@ public class ClamAvVirusScanner {
             log.warn("【ClamAV】文件超过扫描上限跳过 | size={} | limit={}", fileBytes.length, maxScanSize);
             return ScanResult.skipped("exceeds max-scan-size");
         }
+        return scan(new java.io.ByteArrayInputStream(fileBytes), fileBytes.length);
+    }
+
+    /**
+     * 流式扫描文件（大文件场景，不把整份文件读入堆）。
+     * 调用方负责关闭入参流。
+     */
+    public ScanResult scan(InputStream input, long size) {
+        if (input == null || size <= 0) {
+            return ScanResult.skipped("empty content");
+        }
+        if (size > maxScanSize) {
+            log.warn("【ClamAV】文件超过扫描上限跳过 | size={} | limit={}", size, maxScanSize);
+            return ScanResult.skipped("exceeds max-scan-size");
+        }
         try (Socket socket = new Socket()) {
             socket.connect(new InetSocketAddress(clamavHost, clamavPort), timeoutMs);
             socket.setSoTimeout(timeoutMs);
@@ -85,11 +100,12 @@ public class ClamAvVirusScanner {
                 out.write(0);
                 out.flush();
                 // 分块传输
-                int offset = 0;
-                while (offset < fileBytes.length) {
-                    int len = Math.min(CHUNK_SIZE, fileBytes.length - offset);
-                    writeChunk(out, fileBytes, offset, len);
-                    offset += len;
+                byte[] buffer = new byte[CHUNK_SIZE];
+                int read;
+                while ((read = input.read(buffer)) != -1) {
+                    if (read > 0) {
+                        writeChunk(out, buffer, 0, read);
+                    }
                 }
                 // 零长度块结束
                 out.write(new byte[4]);

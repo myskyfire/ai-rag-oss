@@ -41,9 +41,19 @@ public class ModelUseCase {
         return modelDomainService.listEnabled();
     }
 
+    public List<ModelVO> listEnabled(String source) {
+        LOGGER.info("【模型】查询启用的模型列表 | source={}", source);
+        return modelDomainService.listEnabled(source);
+    }
+
     public List<ModelVO> listByType(String modelType) {
         LOGGER.info("【模型】按类型查询模型 | modelType={}", modelType);
         return modelDomainService.listByType(modelType);
+    }
+
+    public List<ModelVO> listByType(String modelType, String source) {
+        LOGGER.info("【模型】按类型查询模型 | modelType={} | source={}", modelType, source);
+        return modelDomainService.listByType(modelType, source);
     }
 
     public ModelVO create(CreateModelCommand command) {

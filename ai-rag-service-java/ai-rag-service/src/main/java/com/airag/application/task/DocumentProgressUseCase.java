@@ -17,6 +17,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -57,11 +58,22 @@ public class DocumentProgressUseCase {
      * 查询某个文档的处理进度（含阶段时间线）。
      */
     public DocumentProgressVO getByItem(Long itemId) {
+        return getByItem(itemId, null);
+    }
+
+    /**
+     * 查询某个文档的处理进度，并叠加知识库白名单收窄。
+     *
+     * <p>供受限凭证（如 API Key）调用：{@code allowedKbIds} 为 null 时不收窄；
+     * 非 null（含空集）时仅允许白名单内的知识库，空集表示全部拒绝。
+     * 归属判定与字段裁剪口径与 {@link #getByItem(Long)} 一致。</p>
+     */
+    public DocumentProgressVO getByItem(Long itemId, Set<Long> allowedKbIds) {
         KnowledgeItemEntity item = knowledgeItemRepository.findById(itemId);
         if (item == null) {
             throw new BizException(ErrorCodes.RESOURCE_NOT_FOUND, "文档不存在");
         }
-        requireAccess(item);
+        requireAccess(item, allowedKbIds);
         return build(item, resolveTaskId(item));
     }
 
@@ -207,7 +219,11 @@ public class DocumentProgressUseCase {
         return vo;
     }
 
-    private void requireAccess(KnowledgeItemEntity item) {
+    private void requireAccess(KnowledgeItemEntity item, Set<Long> allowedKbIds) {
+        if (allowedKbIds != null
+                && (item.getKbId() == null || !allowedKbIds.contains(item.getKbId()))) {
+            throw new BizException(ErrorCodes.FORBIDDEN, "当前凭证无权访问该知识库");
+        }
         if (!canAccess(item)) {
             throw new BizException(ErrorCodes.FORBIDDEN, "无权查看该文档的进度");
         }

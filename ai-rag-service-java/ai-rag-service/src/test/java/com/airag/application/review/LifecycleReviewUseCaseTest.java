@@ -8,6 +8,7 @@ import com.airag.domain.item.vo.KnowledgeItemDetailVO;
 import com.airag.domain.review.LifecycleReviewService;
 import com.airag.domain.review.LifecycleReviewService.TransitionResult;
 import com.airag.domain.team.service.TeamAuthorizationService;
+import com.airag.framework.auth.service.PermissionHelper;
 import com.airag.infrastructure.entity.KnowledgeBaseEntity;
 import com.airag.infrastructure.entity.KnowledgeItemEntity;
 import com.airag.infrastructure.repository.KnowledgeBaseRepository;
@@ -18,6 +19,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Tag;
+import org.mockito.MockedStatic;
 
 import java.util.List;
 
@@ -258,5 +260,94 @@ class LifecycleReviewUseCaseTest {
         assertEquals(1, result.getList().size());
         assertEquals("in_review", result.getList().get(0).getReviewStatus());
         verify(authorizationService).requireAdminPlus(7L, 5L);
+    }
+
+    // ===== 删除审批分流：仅已发布进审批，未发布态直接删除 =====
+
+    @Test
+    @DisplayName("删除审批开启：published 走 pending_delete 审批，不直接物理删除")
+    void requestDeletePublishedEntersApproval() {
+        KnowledgeItemEntity item = item();
+        item.setReviewStatus("published");
+        when(itemRepository.findById(100L)).thenReturn(item);
+        when(reviewService.isEnabled()).thenReturn(true);
+        when(reviewService.transition(eq(item), eq(LifecycleReviewService.Action.REQUEST_DELETE), any(), isNull()))
+                .thenReturn(new TransitionResult(true, "published", "pending_delete", null));
+        try (MockedStatic<PermissionHelper> permission = mockStatic(PermissionHelper.class)) {
+            permission.when(PermissionHelper::isAdmin).thenReturn(true);
+            permission.when(PermissionHelper::getCurrentUserId).thenReturn(5L);
+
+            TransitionResult res = useCase.requestDelete(100L);
+
+            assertTrue(res.ok());
+            assertEquals("pending_delete", res.to());
+            verify(reviewService).transition(eq(item), eq(LifecycleReviewService.Action.REQUEST_DELETE), any(), isNull());
+            verify(domainService, never()).deleteItem(anyLong());
+        }
+    }
+
+    @Test
+    @DisplayName("删除审批开启：未发布态直接删除并留痕，不走 REQUEST_DELETE 状态机")
+    void requestDeleteUnpublishedDirectlyDeletes() {
+        for (String status : List.of("draft", "in_review", "approved_pending_index", "deprecated", "archived")) {
+            reset(reviewService, domainService, auditRepository);
+            when(reviewService.isEnabled()).thenReturn(true);
+            KnowledgeItemEntity item = item();
+            item.setReviewStatus(status);
+            when(itemRepository.findById(100L)).thenReturn(item);
+            try (MockedStatic<PermissionHelper> permission = mockStatic(PermissionHelper.class)) {
+                permission.when(PermissionHelper::isAdmin).thenReturn(true);
+                permission.when(PermissionHelper::getCurrentUserId).thenReturn(5L);
+
+                TransitionResult res = useCase.requestDelete(100L);
+
+                assertTrue(res.ok(), status);
+                assertEquals("deleted", res.to(), status);
+                verify(domainService).deleteItem(100L);
+                verify(reviewService, never()).transition(any(), any(), any(), any());
+                verify(auditRepository).save(argThat(a -> "direct_delete".equals(a.getAction())
+                        && status.equals(a.getFromStatus())));
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("删除审批开启：pending_delete 条目拒绝重复删除申请")
+    void requestDeleteAlreadyPendingRejected() {
+        KnowledgeItemEntity item = item();
+        item.setReviewStatus("pending_delete");
+        when(itemRepository.findById(100L)).thenReturn(item);
+        when(reviewService.isEnabled()).thenReturn(true);
+        try (MockedStatic<PermissionHelper> permission = mockStatic(PermissionHelper.class)) {
+            permission.when(PermissionHelper::isAdmin).thenReturn(true);
+            permission.when(PermissionHelper::getCurrentUserId).thenReturn(5L);
+
+            TransitionResult res = useCase.requestDelete(100L);
+
+            assertFalse(res.ok());
+            assertTrue(res.message().contains("待删除审批"));
+            verify(domainService, never()).deleteItem(anyLong());
+            verify(reviewService, never()).transition(any(), any(), any(), any());
+        }
+    }
+
+    @Test
+    @DisplayName("审批未开启：任何状态直接物理删除")
+    void requestDeleteWhenApprovalDisabledDirectlyDeletes() {
+        KnowledgeItemEntity item = item();
+        item.setReviewStatus("published");
+        when(itemRepository.findById(100L)).thenReturn(item);
+        when(reviewService.isEnabled()).thenReturn(false);
+        try (MockedStatic<PermissionHelper> permission = mockStatic(PermissionHelper.class)) {
+            permission.when(PermissionHelper::isAdmin).thenReturn(true);
+            permission.when(PermissionHelper::getCurrentUserId).thenReturn(5L);
+
+            TransitionResult res = useCase.requestDelete(100L);
+
+            assertTrue(res.ok());
+            assertEquals("deleted", res.to());
+            verify(domainService).deleteItem(100L);
+            verify(reviewService, never()).transition(any(), any(), any(), any());
+        }
     }
 }

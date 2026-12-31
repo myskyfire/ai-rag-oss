@@ -40,6 +40,10 @@ public class AskResponse {
     private Double answerConfidence;
     /** 可信度等级：high / medium / low；未开启评分时为 null。 */
     private String answerConfidenceLevel;
+    /** 证据冲突标注：上下文证据之间或答案中显式声明的冲突；未检测到时为空列表。 */
+    private List<EvidenceConflictVO> evidenceConflicts;
+    /** 是否存在需要人工核对的证据冲突提示；未启用检测时为 null。 */
+    private Boolean conflictWarning;
 
     public AskResponse() {
     }
@@ -88,4 +92,8 @@ public class AskResponse {
     public void setAnswerConfidence(Double answerConfidence) { this.answerConfidence = answerConfidence; }
     public String getAnswerConfidenceLevel() { return answerConfidenceLevel; }
     public void setAnswerConfidenceLevel(String answerConfidenceLevel) { this.answerConfidenceLevel = answerConfidenceLevel; }
+    public List<EvidenceConflictVO> getEvidenceConflicts() { return evidenceConflicts; }
+    public void setEvidenceConflicts(List<EvidenceConflictVO> evidenceConflicts) { this.evidenceConflicts = evidenceConflicts; }
+    public Boolean getConflictWarning() { return conflictWarning; }
+    public void setConflictWarning(Boolean conflictWarning) { this.conflictWarning = conflictWarning; }
 }

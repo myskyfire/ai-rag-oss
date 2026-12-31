@@ -6,7 +6,11 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Locale;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.Arrays;
 import java.util.Map;
+import java.util.function.Supplier;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -182,31 +186,10 @@ public class FileSecurityValidator {
      * @throws BizException 任一校验层失败时抛出
      */
     public void validate(String fileName, String contentType, byte[] fileBytes) {
-        if (fileName == null || fileName.isBlank()) {
-            throw new BizException(ErrorCodes.BAD_REQUEST, "文件名不能为空");
-        }
         if (fileBytes == null || fileBytes.length == 0) {
             throw new BizException(ErrorCodes.BAD_REQUEST, "文件内容不能为空");
         }
-
-        // 第 1 层：文件名长度校验
-        if (fileName.length() > maxFilenameLength) {
-            throw new BizException(ErrorCodes.BAD_REQUEST,
-                String.format("文件名过长（最大 %d 字符）", maxFilenameLength));
-        }
-
-        // 第 2 层：扩展名白名单
-        String extension = extractExtension(fileName);
-        Set<String> allowedExtensions = parseAllowedExtensions();
-        if (!allowedExtensions.contains(extension)) {
-            throw new BizException(ErrorCodes.FILE_TYPE_NOT_ALLOWED,
-                String.format("不支持的文件类型 .%s，允许的类型：%s", extension, String.join(", ", allowedExtensions)));
-        }
-
-        // 第 3 层：MIME 类型校验
-        if (contentType != null && !contentType.isBlank()) {
-            validateMimeType(fileName, extension, contentType.toLowerCase(Locale.ROOT));
-        }
+        String extension = validateBasics(fileName, contentType);
 
         // 第 4 层：魔数校验
         if (magicNumberCheckEnabled && !TEXT_FORMATS.contains(extension)) {
@@ -219,6 +202,78 @@ public class FileSecurityValidator {
         }
 
         log.debug("文件安全校验通过: name={}, ext={}, size={}bytes", fileName, extension, fileBytes.length);
+    }
+
+    /**
+     * 大文件流式安全校验：只读取文件头做魔数校验，不把整份文件加载进堆。
+     *
+     * <p>名称/扩展名/MIME 校验与 {@link #validate(String, String, byte[])} 完全一致；
+     * 病毒扫描启用时另开一条流走 ClamAV INSTREAM 分块传输。</p>
+     *
+     * @param fileName        原始文件名
+     * @param contentType     HTTP Content-Type
+     * @param streamSupplier  每次 get() 返回一条新流
+     * @param fileSize        文件字节数
+     */
+    public void validateHeader(String fileName, String contentType,
+                               Supplier<InputStream> streamSupplier, long fileSize) {
+        if (fileSize <= 0) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, "文件内容不能为空");
+        }
+        String extension = validateBasics(fileName, contentType);
+        if (magicNumberCheckEnabled && !TEXT_FORMATS.contains(extension)) {
+            byte[] head = new byte[64];
+            int read;
+            try (InputStream in = streamSupplier.get()) {
+                read = readHead(in, head);
+            } catch (IOException e) {
+                throw new BizException(ErrorCodes.SYSTEM_EXECUTION_ERROR, "Read upload file failed");
+            }
+            validateMagicNumber(fileName, extension, Arrays.copyOf(head, read));
+        }
+        if (virusScanEnabled) {
+            try (InputStream in = streamSupplier.get()) {
+                virusScan(fileName, in, fileSize);
+            } catch (IOException e) {
+                throw new BizException(ErrorCodes.SYSTEM_EXECUTION_ERROR, "Read upload file failed");
+            }
+        }
+        log.debug("文件流式安全校验通过: name={}, ext={}, size={}bytes", fileName, extension, fileSize);
+    }
+
+    private String validateBasics(String fileName, String contentType) {
+        if (fileName == null || fileName.isBlank()) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, "文件名不能为空");
+        }
+        // 第 1 层：文件名长度校验
+        if (fileName.length() > maxFilenameLength) {
+            throw new BizException(ErrorCodes.BAD_REQUEST,
+                String.format("文件名过长（最大 %d 字符）", maxFilenameLength));
+        }
+        // 第 2 层：扩展名白名单
+        String extension = extractExtension(fileName);
+        Set<String> allowedExtensions = parseAllowedExtensions();
+        if (!allowedExtensions.contains(extension)) {
+            throw new BizException(ErrorCodes.FILE_TYPE_NOT_ALLOWED,
+                String.format("不支持的文件类型 .%s，允许的类型：%s", extension, String.join(", ", allowedExtensions)));
+        }
+        // 第 3 层：MIME 类型校验
+        if (contentType != null && !contentType.isBlank()) {
+            validateMimeType(fileName, extension, contentType.toLowerCase(Locale.ROOT));
+        }
+        return extension;
+    }
+
+    private static int readHead(InputStream in, byte[] head) throws IOException {
+        int total = 0;
+        while (total < head.length) {
+            int n = in.read(head, total, head.length - total);
+            if (n == -1) {
+                break;
+            }
+            total += n;
+        }
+        return total;
     }
 
     // ======== 扩展名处理 ========
@@ -303,7 +358,11 @@ public class FileSecurityValidator {
      * （与限流层的 fail-open 约定一致），WARN 日志留痕供审计。</p>
      */
     private void virusScan(String fileName, byte[] fileBytes) {
-        ClamAvVirusScanner.ScanResult result = clamAvVirusScanner.scan(fileBytes);
+        virusScan(fileName, new java.io.ByteArrayInputStream(fileBytes), fileBytes.length);
+    }
+
+    private void virusScan(String fileName, InputStream input, long fileSize) {
+        ClamAvVirusScanner.ScanResult result = clamAvVirusScanner.scan(input, fileSize);
         if (!result.clean()) {
             log.warn("【ClamAV】检测到恶意文件，拒绝上传 | file={} | signature={}", fileName, result.signature());
             throw new BizException(ErrorCodes.FILE_TYPE_NOT_ALLOWED,
@@ -312,7 +371,7 @@ public class FileSecurityValidator {
         if (result.reason() != null) {
             log.warn("【ClamAV】扫描跳过/失败 | file={} | reason={}", fileName, result.reason());
         } else {
-            log.debug("【ClamAV】扫描通过 | file={} ({} bytes)", fileName, fileBytes.length);
+            log.debug("【ClamAV】扫描通过 | file={} ({} bytes)", fileName, fileSize);
         }
     }
 }

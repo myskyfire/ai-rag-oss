@@ -11,7 +11,10 @@ public enum ChunkType {
     TABLE("table", "表格"),
     FAQ("faq", "FAQ"),
     TITLE("title", "标题"),
-    IMAGE("image", "图片");
+    IMAGE("image", "图片"),
+    CODE("code", "代码"),
+    SEMANTIC("semantic", "语义"),
+    POLICY_CLAUSE("policy_clause", "政策条款");
 
     @EnumValue
     @JsonValue

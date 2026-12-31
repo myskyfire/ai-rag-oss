@@ -21,15 +21,9 @@ def make_runner() -> EvalRunner:
     r._client.post = AsyncMock(
         return_value=SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: {}, content=b"{}")
     )
-    # 判官配置：用简单命名空间，字段与 ModelServiceSettings 对齐
+    # 判官模型配置由 Java 经 eval_config.judge_model_params 下发（不再读取 EVAL_JUDGE_* 环境变量）
     r._settings = SimpleNamespace(
-        model_services=SimpleNamespace(
-            llm_model="gen-model",
-            eval_judge_model="judge-model",
-            eval_judge_api_url="http://judge/v1",
-            eval_judge_api_key="k",
-            eval_judge_max_tokens=512,
-        )
+        model_services=SimpleNamespace(llm_model="gen-model")
     )
     return r
 
@@ -71,7 +65,15 @@ async def test_run_answer_end_to_end_packages_answer_metrics() -> None:
                 "expected_doc_ids": '["d1"]',
             }],
             kb_id=10,
-            eval_config={"eval_mode": "answer", "top_k": 10, "search_mode": "hybrid"},
+            eval_config={
+                "eval_mode": "answer", "top_k": 10, "search_mode": "hybrid",
+                "judge_model_params": {
+                    "llm_model": "judge-model",
+                    "llm_api_url": "http://judge/v1",
+                    "llm_api_key": "k",
+                    "llm_max_tokens": 512,
+                },
+            },
         )
 
     # 回调成功

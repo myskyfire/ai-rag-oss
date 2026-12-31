@@ -190,8 +190,12 @@ public class LifecycleReviewUseCase {
     }
 
     /**
-     * 申请删除：团队开启审批且全局审批总闸开启时，先进入 pending_delete 待审（条目保留、退出检索），
-     * 由 ADMIN+ 在审批工作台裁决；否则保持原行为——直接物理删除（软删 + CLEANUP）。
+     * 申请删除：仅已发布（retrievable）条目在团队开启审批且全局审批总闸开启时，
+     * 进入 pending_delete 待审（条目保留、退出检索），由 ADMIN+ 在审批工作台裁决。
+     *
+     * <p>未发布态（draft/in_review/approved_pending_index/deprecated/archived）本身不可检索、
+     * 未进入对外知识池，无需删除审批保护，直接物理删除（软删 + CLEANUP）并留痕，
+     * 避免状态机拒绝 REQUEST_DELETE 后调用方静默返回成功却未删除。</p>
      */
     public TransitionResult requestDelete(Long itemId) {
         KnowledgeItemEntity item = requireItem(itemId);
@@ -199,10 +203,18 @@ public class LifecycleReviewUseCase {
         boolean needApproval = reviewService.isEnabled()
                 && (reviewPolicyService == null
                     || reviewPolicyService.isReviewRequired(resolveTeamId(item)));
-        if (!needApproval) {
+        ReviewStatus current = ReviewStatus.fromCode(item.getReviewStatus());
+        if (!needApproval || (!current.retrievable() && current != ReviewStatus.PENDING_DELETE)) {
             knowledgeItemDomainService.deleteItem(itemId);
-            LOGGER.info("【删除审批】审批未开启，直接删除 | itemId={}", itemId);
-            return new TransitionResult(true, null, "deleted", "已删除");
+            if (needApproval) {
+                writeDeleteAudit(item, current, "direct_delete", "未发布态直接删除，无需审批");
+            }
+            LOGGER.info("【删除审批】直接删除 | itemId={} | status={} | needApproval={}",
+                    itemId, current.getCode(), needApproval);
+            return new TransitionResult(true, current.getCode(), "deleted", "已删除");
+        }
+        if (current == ReviewStatus.PENDING_DELETE) {
+            return TransitionResult.fail("该条目已在待删除审批中，请到审批工作台裁决");
         }
         TransitionResult result = reviewService.transition(item, Action.REQUEST_DELETE, actor(), null);
         if (result.ok() && notificationHelper != null) {

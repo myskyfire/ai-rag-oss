@@ -32,6 +32,9 @@ public class ImportPreviewController {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ImportPreviewController.class);
 
+    /** 预览仅做解析采样，文件字节需经 base64 下发 Python，限制 20MB；大文件请直接导入。 */
+    private static final long PREVIEW_MAX_FILE_SIZE_BYTES = 20L * 1024 * 1024;
+
     private final ImportPreviewUseCase importPreviewUseCase;
 
     public ImportPreviewController(ImportPreviewUseCase importPreviewUseCase) {
@@ -44,6 +47,10 @@ public class ImportPreviewController {
                                                     @RequestParam("file") MultipartFile file) {
         if (file == null || file.isEmpty()) {
             throw new BizException(ErrorCodes.BAD_REQUEST, "file is required");
+        }
+        if (file.getSize() > PREVIEW_MAX_FILE_SIZE_BYTES) {
+            throw new BizException(ErrorCodes.FILE_TOO_LARGE,
+                "预览解析仅支持 20MB 以内文件，大文件请直接导入（跳过预览）");
         }
         try {
             ImportPreviewCommand command = new ImportPreviewCommand();

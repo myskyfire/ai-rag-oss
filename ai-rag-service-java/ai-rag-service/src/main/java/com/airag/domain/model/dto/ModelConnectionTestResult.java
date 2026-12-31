@@ -15,6 +15,10 @@ public class ModelConnectionTestResult {
     private String message;
     private Long latencyMs;
     private Integer dimensionReturned;
+    /** 模型配置中填写的期望向量维度（仅 Embedding 测试返回）。 */
+    private Integer dimensionExpected;
+    /** 实际返回维度是否与填写维度不一致。 */
+    private Boolean dimensionMismatch;
 
     public ModelConnectionTestResult() {
     }
@@ -52,4 +56,25 @@ public class ModelConnectionTestResult {
 
     public Integer getDimensionReturned() { return dimensionReturned; }
     public void setDimensionReturned(Integer dimensionReturned) { this.dimensionReturned = dimensionReturned; }
+
+    public Integer getDimensionExpected() { return dimensionExpected; }
+    public void setDimensionExpected(Integer dimensionExpected) { this.dimensionExpected = dimensionExpected; }
+
+    public Boolean getDimensionMismatch() { return dimensionMismatch; }
+    public void setDimensionMismatch(Boolean dimensionMismatch) { this.dimensionMismatch = dimensionMismatch; }
+
+    /**
+     * 对比模型配置维度与连通性测试实际返回维度。
+     * 仅当两者都存在且不相等时标记 mismatch，并在结果消息中追加告警，便于页面直接提示。
+     */
+    public ModelConnectionTestResult checkDimension(Integer expected) {
+        this.dimensionExpected = expected;
+        boolean mismatch = expected != null && dimensionReturned != null && !expected.equals(dimensionReturned);
+        this.dimensionMismatch = mismatch;
+        if (mismatch && message != null && !message.contains("与配置维度不一致")) {
+            this.message = message + "（注意：实际返回维度 " + dimensionReturned
+                    + " 与配置维度 " + expected + " 不一致，请核对 defaultDimension）";
+        }
+        return this;
+    }
 }

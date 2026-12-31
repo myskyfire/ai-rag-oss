@@ -111,6 +111,7 @@ public class GraphQueryUseCase {
 
         KnowledgeBaseDetailVO kb = knowledgeBaseQueryUseCase.get(request.kbId);
         permissionCheckService.requireAccess("kb", kb.getId(), kb.getVisibilityScope(), kb.getTeamId(), kb.getOwnerId());
+        enforceApplicationKbScope(request.kbId);
         rejectSensitiveKnowledgeBase(request.kbId);
 
         GraphQueryResponse response = new GraphQueryResponse();
@@ -160,8 +161,27 @@ public class GraphQueryUseCase {
         }
         KnowledgeBaseDetailVO kb = knowledgeBaseQueryUseCase.get(kbId);
         permissionCheckService.requireAccess("kb", kb.getId(), kb.getVisibilityScope(), kb.getTeamId(), kb.getOwnerId());
+        enforceApplicationKbScope(kbId);
         rejectSensitiveKnowledgeBase(kbId);
         return pythonServiceGateway.graphEntityNames(String.valueOf(kbId), keyword);
+    }
+
+    /**
+     * 应用侧 KB 范围收窄（N2）：跨系统代人身份显式声明 kb: scope 时，
+     * 单库授权通过（含管理员分支）仍必须把 kbId 收敛到应用声明范围，否则 403。
+     *
+     * <p>未声明应用 scope 的身份（内部登录用户、内部管理员）直接放行，行为零变化。</p>
+     */
+    private void enforceApplicationKbScope(Long kbId) {
+        if (!permissionFilterService.hasApplicationScope()) {
+            return;
+        }
+        SearchPermissionFilter filter = permissionFilterService.buildSearchFilter();
+        List<Long> authorized = permissionFilterService.resolveAuthorizedKbIds(filter, List.of(kbId));
+        if (!authorized.contains(kbId)) {
+            LOGGER.warn("【图谱分析】应用 scope 收窄后无权访问该知识库 | kbId={} | authorized={}", kbId, authorized);
+            throw new BizException(ErrorCodes.FORBIDDEN, "应用授权范围不包含该知识库");
+        }
     }
 
     private static String excerpt(String value) {

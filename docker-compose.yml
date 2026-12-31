@@ -227,12 +227,7 @@ services:
       SEARCH_PORT: 9200
       SEARCH_USERNAME: ${OPENSEARCH_USERNAME:-}
       SEARCH_PASSWORD: ${OPENSEARCH_PASSWORD:-}
-      EMBEDDING_API_URL: ${EMBEDDING_API_URL}
-      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY}
-      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-v4}
-      LLM_API_URL: ${LLM_API_URL}
-      LLM_API_KEY: ${LLM_API_KEY}
-      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+      # 模型端点/密钥统一由模型管理页（kb_model）配置，经 Java 随任务下发；不再注入 EMBEDDING_*/LLM_* 环境变量
       JAVA_INTERNAL_BASE_URL: http://java-service:8080/ai-rag-service-java
       # Neo4j（可选；未启用 profile 时保持 enabled=false 即可）
       NEO4J_ENABLED: ${NEO4J_ENABLED:-false}
@@ -308,12 +303,7 @@ services:
       NEO4J_URI: bolt://neo4j:7687
       NEO4J_USERNAME: ${NEO4J_USERNAME:-neo4j}
       NEO4J_PASSWORD: ${NEO4J_PASSWORD:-changeme}
-      EMBEDDING_API_URL: ${EMBEDDING_API_URL}
-      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY}
-      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-v4}
-      LLM_API_URL: ${LLM_API_URL}
-      LLM_API_KEY: ${LLM_API_KEY}
-      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+      # 模型端点/密钥统一由模型管理页（kb_model）配置，不再注入 EMBEDDING_*/LLM_* 环境变量
       RAG_ADMIN_USERNAME: ${RAG_ADMIN_USERNAME:-admin}
       RAG_ADMIN_PASSWORD: ${RAG_ADMIN_PASSWORD:-admin123456}
       RAG_CHATBOT_WEBSEARCH_TIMEOUT_MS: ${RAG_CHATBOT_WEB_SEARCH_TIMEOUT_MS:-${RAG_CHATBOT_WEBSEARCH_TIMEOUT_MS:-15000}}
